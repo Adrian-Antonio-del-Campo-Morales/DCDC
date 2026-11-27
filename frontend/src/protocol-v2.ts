@@ -1,0 +1,142 @@
+/** Shared JSON wire contract v2: the two-floor expedition.
+ *
+ * Source of truth: `contracts/expedition-v2.json` (messages) and `docs/protocol-v2.md`
+ * (semantics). The shapes mirror `engine/include/simulation.hpp` `GameView`, which the core
+ * agent owns; the host serializes exactly these fields.
+ *
+ * Rules a client must enforce before touching its baseline:
+ *   * a delta is applied only when `session`, `runId`, `floorId` and `baseRevision` match the
+ *     baseline and `revision` is newer; otherwise ask for a snapshot with `resync`;
+ *   * a floor change, a phase change or a new run always arrives as a full snapshot, so a
+ *     delta from the previous floor can never reach the new one;
+ *   * ids, ticks, revisions and sequences are nonnegative safe integers; ids start at one.
+ *
+ * `src/game.ts` imports and re-exports these declarations, so the browser reads one copy of the
+ * shapes.
+ */
+
+export const PROTOCOL_VERSION = 2 as const;
+
+export type GamePhase = "selection" | "running" | "victory" | "defeat";
+export type ActorKind = "player" | "enemy";
+export type WeaponKind = "melee" | "ranged";
+
+/** An actor on the active floor. `boss` is engine-owned, never derived by the client. */
+export type GameActor = {
+  id: number;
+  kind: ActorKind;
+  boss: boolean;
+  definition: string;
+  x: number;
+  y: number;
+  hp: number;
+};
+
+/** One loadout slot. `cooldownTicks` is that weapon's cadence in ticks, fixed by content. */
+export type Weapon = {
+  slot: number;
+  definition: string;
+  kind: WeaponKind;
+  damage: number;
+  range: number;
+  cooldownTicks: number;
+};
+
+export type Floor = { rows: string[] };
+
+/** The complete game state a snapshot carries. */
+export type GameView = {
+  phase: GamePhase;
+  floor: Floor | null;
+  playerId: number | null;
+  characters: string[];
+  entities: GameActor[];
+  weapons: Weapon[];
+  /** Selected slot, `-1` when the player holds no weapon. */
+  activeWeaponSlot: number;
+  playerHealth: number;
+  /** Ticks left before another attack is accepted; `0` means ready. */
+  ticksUntilAttack: number;
+  /** True once the floor boss is defeated; the player then chooses when to leave. */
+  exitAvailable: boolean;
+};
+
+/** Fields every server message repeats, so a stale message is recognisable on its own. */
+export type GameEnvelope = {
+  session: number;
+  runId: number | null;
+  floorId: number | null;
+  tick: number;
+  revision: number;
+  ack: number;
+};
+
+export type Snapshot = GameEnvelope & GameView & { type: "snapshot" };
+
+/** The fields a delta may carry; actors travel only in `upsert` and `remove`. */
+export type DeltaView = Omit<Partial<GameView>, "entities">;
+
+/** A delta carries actor changes plus only the view fields that changed. */
+export type Delta = GameEnvelope & {
+  type: "delta";
+  baseRevision: number;
+  upsert: GameActor[];
+  remove: number[];
+  /** Changed fields; an omitted field keeps its previous value. */
+  view: DeltaView | null;
+};
+
+export type ServerMessage =
+  | Snapshot
+  | Delta
+  | { type: "error"; code: "unsupportedVersion" | "invalidMessage" };
+
+export type Intent =
+  | { kind: "selectCharacter"; definition: string }
+  | { kind: "setMovement"; dx: number; dy: number }
+  | { kind: "attack"; dx: number; dy: number }
+  | { kind: "selectWeapon"; slot: number }
+  | { kind: "advanceFloor" }
+  | { kind: "returnToSelection" };
+
+export type ClientMessage =
+  | { type: "hello"; version: typeof PROTOCOL_VERSION }
+  | { type: "resync"; session: number }
+  | { type: "command"; session: number; runId: number | null; seq: number; intent: Intent };
+
+/** Merge one delta into a snapshot, or return null when its baseline is incompatible. */
+export function applyDelta(current: Snapshot, delta: Delta): Snapshot | null {
+  if (delta.session !== current.session) return null;
+  if (delta.runId !== current.runId) return null;
+  // A delta from another floor is never applied to this baseline.
+  if (delta.floorId !== current.floorId) return null;
+  if (delta.baseRevision !== current.revision) return null;
+  if (delta.revision <= current.revision) return null;
+
+  const changed: DeltaView = delta.view ?? {};
+  const removed = new Set(delta.remove);
+  const incoming = new Map<number, GameActor>();
+  for (const actor of delta.upsert) incoming.set(actor.id, actor);
+
+  const entities: GameActor[] = [];
+  for (const actor of current.entities) {
+    if (removed.has(actor.id)) continue;
+    const replacement = incoming.get(actor.id);
+    if (replacement) {
+      incoming.delete(actor.id);
+      entities.push({ ...replacement });
+    } else {
+      entities.push(actor);
+    }
+  }
+  for (const actor of incoming.values()) entities.push({ ...actor });
+
+  return {
+    ...current,
+    ...changed,
+    entities,
+    tick: delta.tick,
+    revision: delta.revision,
+    ack: Math.max(current.ack, delta.ack),
+  };
+}

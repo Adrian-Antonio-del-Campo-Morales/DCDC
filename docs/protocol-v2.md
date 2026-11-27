@@ -1,0 +1,192 @@
+# Protocol v2: the two-floor expedition
+
+Owner: the host agent. This contract is the wire between `dcdc_host` and the browser for the
+expedition. Its messages live in [`contracts/expedition-v2.json`](../contracts/expedition-v2.json),
+its TypeScript types in [`frontend/src/protocol-v2.ts`](../frontend/src/protocol-v2.ts), and the
+native view it mirrors is `GameView` in `engine/include/simulation.hpp` (owner: the core agent).
+The first-delivery contract of `contracts/first-slice.json` and `docs/parallel-start.md` stays
+valid and unchanged: the fixture scenario still speaks it.
+
+## Launch
+
+```sh
+build/host-agent/dcdc_host.exe --content data --scenario expedition --seed 1 --port 8765
+```
+
+The endpoint is `ws://127.0.0.1:8765/` and only listens on loopback. The client opens it with
+the `dcdc` WebSocket subprotocol and announces the wire version in the first message:
+
+```ts
+const socket = new WebSocket("ws://127.0.0.1:8765/", "dcdc");
+socket.send(JSON.stringify({ type: "hello", version: 2 }));
+```
+
+`--scenario fixture` serves the first-slice sandbox and is the only mode that also accepts
+`version: 1`; `--scenario expedition` refuses version 1 with `unsupportedVersion` because v1
+cannot express the phases, loadout, boss flag or exit. See `engine/HOST.md` for every option.
+
+## Version negotiation
+
+`hello` starts a session. The host answers with one complete snapshot at `revision` 1 and
+`ack` 0, and every later publication follows this contract. A hello on a live connection
+supersedes the previous session; the run itself is untouched.
+
+## Client to server
+
+| Message | Shape |
+| --- | --- |
+| hello | `{"type":"hello","version":2}` |
+| resync | `{"type":"resync","session":1}` |
+| command | `{"type":"command","session":1,"runId":1,"seq":3,"intent":{...}}` |
+
+`seq` starts at one and grows within a session. `runId` is `null` before a run exists and the
+run id afterwards; the host compares it with the run it currently holds.
+
+| intent | Shape | Accepted when |
+| --- | --- | --- |
+| `selectCharacter` | `{"kind":"selectCharacter","definition":"wanderer"}` | the session is in `selection` and the catalogue defines that player |
+| `setMovement` | `{"kind":"setMovement","dx":1,"dy":0}` | one cardinal step or `0,0`; the direction is retained until replaced |
+| `attack` | `{"kind":"attack","dx":0,"dy":1}` | exactly one cardinal direction; the engine resolves the target from the active weapon |
+| `selectWeapon` | `{"kind":"selectWeapon","slot":1}` | a loadout slot of the player; out-of-range slots are ignored by the engine |
+| `returnToSelection` | `{"kind":"returnToSelection"}` | victory or defeat; publish a selection snapshot, allocate a new run ID on the next selection |
+| `advanceFloor` | `{"kind":"advanceFloor"}` | the floor boss is defeated (`exitAvailable`) |
+
+The host rejects a malformed envelope (missing or non-integer `session`/`seq`, missing `runId`,
+unknown intent kind, diagonal or non-unit movement, non-cardinal attack, a negative slot or one
+above 31) with `invalidMessage`.
+An intent the engine ignores is still consumed and acknowledged: acceptance means "delivered to
+the tick", never "had an effect".
+
+## Server to client
+
+### Snapshot
+
+A complete baseline. `contracts/expedition-v2.json` `selection`, `running`, `floorTwo`,
+`victory` and `defeat` are examples.
+
+```json
+{
+  "type": "snapshot", "session": 1, "runId": 1, "floorId": 1, "tick": 4,
+  "revision": 2, "ack": 1, "phase": "running",
+  "floor": { "rows": ["#####", "#...#", "#.#.#", "#...#", "#####"] },
+  "playerId": 1, "characters": ["wanderer"],
+  "entities": [
+    { "id": 1, "kind": "player", "boss": false, "definition": "wanderer", "x": 1, "y": 1, "hp": 10 },
+    { "id": 2, "kind": "enemy", "boss": false, "definition": "sentinel", "x": 3, "y": 1, "hp": 5 },
+    { "id": 3, "kind": "enemy", "boss": true, "definition": "warden", "x": 2, "y": 1, "hp": 16 }
+  ],
+  "weapons": [
+    { "slot": 0, "definition": "blade", "kind": "melee", "damage": 3, "range": 1, "cooldownTicks": 12 },
+    { "slot": 1, "definition": "wand", "kind": "ranged", "damage": 2, "range": 5, "cooldownTicks": 18 }
+  ],
+  "activeWeaponSlot": 0, "playerHealth": 10, "ticksUntilAttack": 0, "exitAvailable": false
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `session` | Connection session, positive and increasing; a reconnection opens a new one |
+| `runId` | Current run, `null` in `selection`; a floor change keeps it |
+| `floorId` | Current floor, `null` in `selection` |
+| `tick` | Completed fixed ticks of the simulation |
+| `revision` | Publication counter of this session; starts at 1 and grows by one per message |
+| `ack` | Highest client `seq` the simulation consumed |
+| `phase` | `selection`, `running`, `victory` or `defeat` |
+| `floor.rows` | Square-ish tile rows; `#` is solid, actors are published separately |
+| `entities` | Live actors with `id`, `kind`, engine-owned `boss`, `definition`, `x`, `y`, `hp` |
+| `weapons` | Loadout slots in slot order; `cooldownTicks` is that weapon's cadence, fixed by content |
+| `activeWeaponSlot` | Selected slot, `-1` without a weapon |
+| `playerHealth` | The player's hit points, `0` without a run |
+| `ticksUntilAttack` | Ticks left before the next attack with the active weapon, `0` when ready |
+| `exitAvailable` | True once the floor boss is defeated; `advanceFloor` is then accepted |
+
+### Delta
+
+A delta carries the actors that changed and only the view fields that changed. `attacked`,
+`switched` and `bossDefeated` in the fixture are examples.
+
+```json
+{
+  "type": "delta", "session": 1, "runId": 1, "floorId": 1, "tick": 7,
+  "revision": 3, "ack": 3, "baseRevision": 2,
+  "upsert": [{ "id": 3, "kind": "enemy", "boss": true, "definition": "warden", "x": 2, "y": 1, "hp": 11 }],
+  "remove": [],
+  "view": { "ticksUntilAttack": 12 }
+}
+```
+
+* `baseRevision` is the `revision` of the last message the host sent to this session, so it is
+  exactly the revision of the client's current baseline. A delta whose `baseRevision` does not
+  match the baseline must be discarded and followed by `resync`.
+* `upsert` holds complete actor records (never partial), `remove` holds ids that left the view.
+  A dead enemy, a boss included, leaves through `remove`.
+* `view` is `null` when only actors changed. It carries `weapons`, `activeWeaponSlot`,
+  `playerHealth`, `ticksUntilAttack` and `exitAvailable`, and only the ones that changed; an
+  omitted field keeps its previous value. Nothing else travels in `view`: a change of `phase`,
+  `floor`, `playerId`, `characters` or `entities` forces a snapshot, so a delta never carries
+  them, and actors move only through `upsert`/`remove`.
+* `session`, `runId` and `floorId` repeat the baseline's; a mismatch means the message belongs
+  to another baseline: discard it. In particular **a delta from the previous floor is never
+  applied to the new floor**, and the host never emits one (`staleFloorDelta` in the fixture is
+  a negative example).
+
+### Error
+
+`{"type":"error","code":"unsupportedVersion"}` and `{"type":"error","code":"invalidMessage"}`.
+`unsupportedVersion` is followed by a close. `invalidMessage` never ends the session: the client
+may keep sending commands on the same socket.
+
+## Publication rules
+
+1. The simulation runs at 60 fixed ticks per second and publishes every third completed tick.
+2. A snapshot replaces a delta when the message cannot be incremental: hello, resync, a new
+   session, a phase change (`running` to `victory`/`defeat`), a new run, a new floor, a new
+   player, a change of `characters`, or a change of the floor rows.
+3. **A floor transition always produces a snapshot** even though `runId` and `session` stay the
+   same: geometry, ids and the exit state all change at once.
+   `contracts/expedition-v2.json` `floorTwo` shows the shape: `runId` 1, `floorId` 2, ids
+   continuing from the previous floor, health and loadout retained.
+4. `revision` advances only when the message was accepted into that connection's ordered
+   outbound queue. A message the transport refused is retried as a snapshot.
+5. Deltas are diffed against the last delivered baseline, never against the latest tick alone.
+
+## Session lifecycle
+
+* **Reconnection.** A hello supersedes the live session: the run, floor, phase, health, loadout,
+  boss and enemy state are all preserved, because the simulation never restarts. The new
+  session starts at `revision` 1, `ack` 0 with a full snapshot. The held movement direction is
+  cleared and the superseded session's queued commands are dropped, so nothing is replayed into
+  the new session.
+* **Late close.** A closing socket only releases the session it owns. The close of a superseded
+  socket never touches its successor, its input or its run.
+* **Recoverable faults.** Malformed JSON, an unknown message type, a duplicate `seq`, an old
+  `seq`, a foreign `session` and a `runId` that no longer matches are all ignored or answered
+  with `invalidMessage` while the session stays usable. `resync` answers from the last committed
+  tick with a fresh snapshot at the next revision.
+* **Slow client.** The host queues at most 128 publications per connection. Past that it drops
+  the backlog and rebuilds the session from a snapshot, so a client that stops reading can
+  neither stall the fixed-step clock nor wedge the session; the run itself keeps advancing and
+  a later reconnection sees the true state.
+
+## Provenance
+
+`engine/tests/host_tests.cpp` checks the codec message by message against this fixture, then
+replays the session lifecycle, the floor-change snapshot rule and the delta baseline rule over
+loopback with an injected expedition double. The real engine is driven through the same wire
+from selection to victory: combat, the loadout switch, a reconnection, the generated boss kill
+and the exit, which lands as the floor-two snapshot described above, and then the second boss,
+whose death is the victory snapshot.
+
+`floorTwo`, `victory` and `defeat` are captured verbatim from `dcdc_host.exe` driving the real
+engine: the floor change and the victory come from one expedition (seed 2, ticks 185 and 329)
+and the defeat from another run that reached floor 2 and died there (seed 8, tick 277). The
+codec checks rebuild those three views and compare them field by field.
+
+The entries are replayed and checked against the real engine by
+`node engine/tools/capture-expedition.mjs` (see `engine/HOST.md`); the replay compares the
+engine-owned structure, because ticks, revisions and actor positions differ on every live run.
+
+The browser reads these same declarations — `frontend/src/protocol-v2.ts` is the single copy of
+the shapes and `frontend/src/game.ts` imports and re-exports it — so a fixture change reaches the
+client through one file. `engine/HOST.md` reports which routes were completed against the real
+engine and which against the injected double.

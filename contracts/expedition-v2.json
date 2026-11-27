@@ -1,0 +1,619 @@
+{
+  "_meta": {
+    "protocol": 2,
+    "name": "DCDC two-floor expedition wire contract",
+    "status": "checked by the host codec tests; floorTwo, victory and defeat are captured from the real engine",
+    "checked_by": "engine/tests/host_tests.cpp compares these messages with encode_snapshot_v2 and encode_delta_v2",
+    "same_shape_as": "engine/include/simulation.hpp GameView (owner: the core agent)"
+  },
+  "_provenance": {
+    "selection": "host codec; the view is the real engine's selection phase",
+    "running": "host codec; floor rows are drawn to match the fixture floor used by the checks",
+    "attacked": "host codec; describes a melee hit on the boss",
+    "switched": "host codec; describes a loadout switch to the ranged slot",
+    "bossDefeated": "host codec; describes the boss leaving the view and the exit opening",
+    "floorTwo": "captured from dcdc_host.exe with the real engine, seed 2, tick 185; replayed by node engine/tools/capture-expedition.mjs",
+    "victory": "captured from dcdc_host.exe with the real engine, seed 2, tick 329; replayed by node engine/tools/capture-expedition.mjs",
+    "defeat": "captured from dcdc_host.exe with the real engine, seed 8, tick 277; replayed by node engine/tools/capture-expedition.mjs",
+    "staleFloorDelta": "negative example: a client must reject it, the host never sends it"
+  },
+  "hello": {
+    "type": "hello",
+    "version": 2
+  },
+  "resync": {
+    "type": "resync",
+    "session": 1
+  },
+  "select": {
+    "type": "command",
+    "session": 1,
+    "runId": null,
+    "seq": 1,
+    "intent": {
+      "kind": "selectCharacter",
+      "definition": "wanderer"
+    }
+  },
+  "move": {
+    "type": "command",
+    "session": 1,
+    "runId": 1,
+    "seq": 2,
+    "intent": {
+      "kind": "setMovement",
+      "dx": 1,
+      "dy": 0
+    }
+  },
+  "attack": {
+    "type": "command",
+    "session": 1,
+    "runId": 1,
+    "seq": 3,
+    "intent": {
+      "kind": "attack",
+      "dx": 1,
+      "dy": 0
+    }
+  },
+  "switchWeapon": {
+    "type": "command",
+    "session": 1,
+    "runId": 1,
+    "seq": 4,
+    "intent": {
+      "kind": "selectWeapon",
+      "slot": 1
+    }
+  },
+  "advanceFloor": {
+    "type": "command",
+    "session": 1,
+    "runId": 1,
+    "seq": 5,
+    "intent": {
+      "kind": "advanceFloor"
+    }
+  },
+  "selection": {
+    "type": "snapshot",
+    "session": 1,
+    "runId": null,
+    "floorId": null,
+    "tick": 0,
+    "revision": 1,
+    "ack": 0,
+    "phase": "selection",
+    "floor": null,
+    "playerId": null,
+    "characters": [
+      "wanderer"
+    ],
+    "entities": [],
+    "weapons": [],
+    "activeWeaponSlot": -1,
+    "playerHealth": 0,
+    "ticksUntilAttack": 0,
+    "exitAvailable": false
+  },
+  "running": {
+    "type": "snapshot",
+    "session": 1,
+    "runId": 1,
+    "floorId": 1,
+    "tick": 4,
+    "revision": 2,
+    "ack": 1,
+    "phase": "running",
+    "floor": {
+      "rows": [
+        "#####",
+        "#...#",
+        "#.#.#",
+        "#...#",
+        "#####"
+      ]
+    },
+    "playerId": 1,
+    "characters": [
+      "wanderer"
+    ],
+    "entities": [
+      {
+        "id": 1,
+        "kind": "player",
+        "boss": false,
+        "definition": "wanderer",
+        "x": 1,
+        "y": 1,
+        "hp": 10
+      },
+      {
+        "id": 2,
+        "kind": "enemy",
+        "boss": false,
+        "definition": "sentinel",
+        "x": 3,
+        "y": 1,
+        "hp": 5
+      },
+      {
+        "id": 3,
+        "kind": "enemy",
+        "boss": true,
+        "definition": "warden",
+        "x": 2,
+        "y": 1,
+        "hp": 16
+      }
+    ],
+    "weapons": [
+      {
+        "slot": 0,
+        "definition": "blade",
+        "kind": "melee",
+        "damage": 3,
+        "range": 1,
+        "cooldownTicks": 12
+      },
+      {
+        "slot": 1,
+        "definition": "wand",
+        "kind": "ranged",
+        "damage": 2,
+        "range": 5,
+        "cooldownTicks": 18
+      }
+    ],
+    "activeWeaponSlot": 0,
+    "playerHealth": 10,
+    "ticksUntilAttack": 0,
+    "exitAvailable": false
+  },
+  "attacked": {
+    "type": "delta",
+    "session": 1,
+    "runId": 1,
+    "floorId": 1,
+    "tick": 7,
+    "revision": 3,
+    "ack": 3,
+    "baseRevision": 2,
+    "upsert": [
+      {
+        "id": 3,
+        "kind": "enemy",
+        "boss": true,
+        "definition": "warden",
+        "x": 2,
+        "y": 1,
+        "hp": 11
+      }
+    ],
+    "remove": [],
+    "view": {
+      "ticksUntilAttack": 12
+    }
+  },
+  "switched": {
+    "type": "delta",
+    "session": 1,
+    "runId": 1,
+    "floorId": 1,
+    "tick": 10,
+    "revision": 4,
+    "ack": 4,
+    "baseRevision": 3,
+    "upsert": [],
+    "remove": [],
+    "view": {
+      "activeWeaponSlot": 1,
+      "ticksUntilAttack": 0
+    }
+  },
+  "bossDefeated": {
+    "type": "delta",
+    "session": 1,
+    "runId": 1,
+    "floorId": 1,
+    "tick": 13,
+    "revision": 5,
+    "ack": 5,
+    "baseRevision": 4,
+    "upsert": [],
+    "remove": [
+      3
+    ],
+    "view": {
+      "playerHealth": 8,
+      "exitAvailable": true
+    }
+  },
+  "floorTwo": {
+    "type": "snapshot",
+    "session": 1,
+    "runId": 1,
+    "floorId": 2,
+    "tick": 185,
+    "revision": 90,
+    "ack": 39,
+    "phase": "running",
+    "floor": {
+      "rows": [
+        "#############################################",
+        "#############################################",
+        "#############################################",
+        "#########################........############",
+        "#########################........############",
+        "############.......######........############",
+        "############............................#####",
+        "############.......#######.......######.#####",
+        "############.#.....#######.#.....###.......##",
+        "############.......##########.#.####.......##",
+        "###############.#############.....##......###",
+        "#############.....###########.....##....#..##",
+        "#############.....#####.................#####",
+        "#############.....................#####.#####",
+        "#############.....#####.#####.....#####.#####",
+        "#######################.###############.#####",
+        "#######################.###############.#####",
+        "#######################.###########........##",
+        "#######################.###########.#......##",
+        "#######################.###########........##",
+        "#######################.###########........##",
+        "#######################.############.......##",
+        "#######################.#####################",
+        "#######################.#####################",
+        "###################.#......##################",
+        "###################..#.....##################",
+        "###################........##################",
+        "###################........##################",
+        "#############################################",
+        "#############################################",
+        "#############################################"
+      ]
+    },
+    "playerId": 1,
+    "characters": [
+      "wanderer"
+    ],
+    "entities": [
+      {
+        "id": 1,
+        "kind": "player",
+        "boss": false,
+        "definition": "wanderer",
+        "x": 23,
+        "y": 26,
+        "hp": 6
+      },
+      {
+        "id": 6,
+        "kind": "enemy",
+        "boss": false,
+        "definition": "sentinel",
+        "x": 31,
+        "y": 11,
+        "hp": 5
+      },
+      {
+        "id": 7,
+        "kind": "enemy",
+        "boss": false,
+        "definition": "sentinel",
+        "x": 16,
+        "y": 13,
+        "hp": 5
+      },
+      {
+        "id": 8,
+        "kind": "enemy",
+        "boss": false,
+        "definition": "sentinel",
+        "x": 28,
+        "y": 6,
+        "hp": 5
+      },
+      {
+        "id": 9,
+        "kind": "enemy",
+        "boss": false,
+        "definition": "sentinel",
+        "x": 38,
+        "y": 19,
+        "hp": 5
+      },
+      {
+        "id": 10,
+        "kind": "enemy",
+        "boss": true,
+        "definition": "warden",
+        "x": 40,
+        "y": 10,
+        "hp": 16
+      }
+    ],
+    "weapons": [
+      {
+        "slot": 0,
+        "definition": "blade",
+        "kind": "melee",
+        "damage": 3,
+        "range": 1,
+        "cooldownTicks": 12
+      },
+      {
+        "slot": 1,
+        "definition": "wand",
+        "kind": "ranged",
+        "damage": 2,
+        "range": 5,
+        "cooldownTicks": 18
+      }
+    ],
+    "activeWeaponSlot": 0,
+    "playerHealth": 6,
+    "ticksUntilAttack": 0,
+    "exitAvailable": false
+  },
+  "staleFloorDelta": {
+    "type": "delta",
+    "session": 1,
+    "runId": 1,
+    "floorId": 1,
+    "tick": 186,
+    "revision": 91,
+    "ack": 39,
+    "baseRevision": 90,
+    "upsert": [
+      {
+        "id": 1,
+        "kind": "player",
+        "boss": false,
+        "definition": "wanderer",
+        "x": 24,
+        "y": 26,
+        "hp": 6
+      }
+    ],
+    "remove": [],
+    "view": null
+  },
+  "victory": {
+    "type": "snapshot",
+    "session": 1,
+    "runId": 1,
+    "floorId": 2,
+    "tick": 329,
+    "revision": 161,
+    "ack": 71,
+    "phase": "victory",
+    "floor": {
+      "rows": [
+        "#############################################",
+        "#############################################",
+        "#############################################",
+        "#########################........############",
+        "#########################........############",
+        "############.......######........############",
+        "############............................#####",
+        "############.......#######.......######.#####",
+        "############.#.....#######.#.....###.......##",
+        "############.......##########.#.####.......##",
+        "###############.#############.....##......###",
+        "#############.....###########.....##....#..##",
+        "#############.....#####.................#####",
+        "#############.....................#####.#####",
+        "#############.....#####.#####.....#####.#####",
+        "#######################.###############.#####",
+        "#######################.###############.#####",
+        "#######################.###########........##",
+        "#######################.###########.#......##",
+        "#######################.###########........##",
+        "#######################.###########........##",
+        "#######################.############.......##",
+        "#######################.#####################",
+        "#######################.#####################",
+        "###################.#......##################",
+        "###################..#.....##################",
+        "###################........##################",
+        "###################........##################",
+        "#############################################",
+        "#############################################",
+        "#############################################"
+      ]
+    },
+    "playerId": 1,
+    "characters": [
+      "wanderer"
+    ],
+    "entities": [
+      {
+        "id": 1,
+        "kind": "player",
+        "boss": false,
+        "definition": "wanderer",
+        "x": 23,
+        "y": 12,
+        "hp": 3
+      },
+      {
+        "id": 6,
+        "kind": "enemy",
+        "boss": false,
+        "definition": "sentinel",
+        "x": 23,
+        "y": 13,
+        "hp": 5
+      },
+      {
+        "id": 7,
+        "kind": "enemy",
+        "boss": false,
+        "definition": "sentinel",
+        "x": 22,
+        "y": 13,
+        "hp": 5
+      },
+      {
+        "id": 8,
+        "kind": "enemy",
+        "boss": false,
+        "definition": "sentinel",
+        "x": 28,
+        "y": 8,
+        "hp": 5
+      },
+      {
+        "id": 9,
+        "kind": "enemy",
+        "boss": false,
+        "definition": "sentinel",
+        "x": 35,
+        "y": 17,
+        "hp": 5
+      }
+    ],
+    "weapons": [
+      {
+        "slot": 0,
+        "definition": "blade",
+        "kind": "melee",
+        "damage": 3,
+        "range": 1,
+        "cooldownTicks": 12
+      },
+      {
+        "slot": 1,
+        "definition": "wand",
+        "kind": "ranged",
+        "damage": 2,
+        "range": 5,
+        "cooldownTicks": 18
+      }
+    ],
+    "activeWeaponSlot": 0,
+    "playerHealth": 3,
+    "ticksUntilAttack": 12,
+    "exitAvailable": false
+  },
+  "defeat": {
+    "type": "snapshot",
+    "session": 1,
+    "runId": 1,
+    "floorId": 2,
+    "tick": 277,
+    "revision": 135,
+    "ack": 52,
+    "phase": "defeat",
+    "floor": {
+      "rows": [
+        "#############################################",
+        "###########........##########################",
+        "###########........##########################",
+        "###########.....#..##########################",
+        "###########.......###########################",
+        "###############.#############################",
+        "###############.################.....#.######",
+        "###############.################.......######",
+        "###############.########.............#.######",
+        "###############.########.#######.....#.######",
+        "###############.########.#######.......######",
+        "############.##......###.#######.##.#########",
+        "############.......#.###.#######.##.#########",
+        "############.........###.#######.##.#########",
+        "############.........###.#######.##.#########",
+        "##........###......#.###.#######.##.#########",
+        "##........#####..#######.#######.##.#########",
+        "##.................#####.#######.##.#########",
+        "##........#........###.....#####.##.#########",
+        "######.....................#####.##.#########",
+        "###########........###.....#####.##.#########",
+        "###############..................##.#########",
+        "######################.....#####.##.#########",
+        "#######################.#..##.......#########",
+        "######################.....##.......#########",
+        "########################............#########",
+        "#############################.......#########",
+        "#############################################",
+        "#############################################",
+        "#############################################",
+        "#############################################"
+      ]
+    },
+    "playerId": 1,
+    "characters": [
+      "wanderer"
+    ],
+    "entities": [
+      {
+        "id": 6,
+        "kind": "enemy",
+        "boss": false,
+        "definition": "sentinel",
+        "x": 15,
+        "y": 20,
+        "hp": 5
+      },
+      {
+        "id": 7,
+        "kind": "enemy",
+        "boss": false,
+        "definition": "sentinel",
+        "x": 16,
+        "y": 21,
+        "hp": 5
+      },
+      {
+        "id": 8,
+        "kind": "enemy",
+        "boss": false,
+        "definition": "sentinel",
+        "x": 14,
+        "y": 20,
+        "hp": 5
+      },
+      {
+        "id": 9,
+        "kind": "enemy",
+        "boss": false,
+        "definition": "sentinel",
+        "x": 32,
+        "y": 20,
+        "hp": 5
+      },
+      {
+        "id": 10,
+        "kind": "enemy",
+        "boss": true,
+        "definition": "warden",
+        "x": 15,
+        "y": 18,
+        "hp": 16
+      }
+    ],
+    "weapons": [
+      {
+        "slot": 0,
+        "definition": "blade",
+        "kind": "melee",
+        "damage": 3,
+        "range": 1,
+        "cooldownTicks": 12
+      },
+      {
+        "slot": 1,
+        "definition": "wand",
+        "kind": "ranged",
+        "damage": 2,
+        "range": 5,
+        "cooldownTicks": 18
+      }
+    ],
+    "activeWeaponSlot": 1,
+    "playerHealth": 0,
+    "ticksUntilAttack": 0,
+    "exitAvailable": false
+  }
+}
