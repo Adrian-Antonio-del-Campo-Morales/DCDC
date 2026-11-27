@@ -1,8 +1,19 @@
-// Planned engine implementation for the weapons, equipment, and passive items a character
-// has in a run.
-//
-// Handle equipment choices, enforce the two-weapon limit, and switch the active weapon. Keep
-// the character's current loadout distinct from the reusable item definitions loaded by
-// content.cpp.
-//
-// The module boundary is described in engine/include/equipment.hpp.
+#include "equipment.hpp"
+
+namespace dcdc {
+
+const Item* weapon_at(const Loadout& loadout, unsigned slot) {
+    if (slot >= loadout.weapons.size()) return nullptr;
+    if (!loadout.weapons[slot]) return nullptr;
+    return &*loadout.weapons[slot];
+}
+
+bool switch_weapon(Loadout& loadout, unsigned slot) {
+    if (weapon_at(loadout, slot) == nullptr) return false;
+    loadout.active_slot = slot;
+    return true;
+}
+
+const Item* active_weapon(const Loadout& loadout) { return weapon_at(loadout, loadout.active_slot); }
+
+} // namespace dcdc

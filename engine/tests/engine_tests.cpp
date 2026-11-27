@@ -1,6 +1,1219 @@
-// Engine verification entry point. Exercise simulation and content rules independently of
-// browser rendering.
-//
-// Use reproducible inputs to check floor reachability, determinism, thread-count
-// equivalence, effect resolution, and persistent upgrades. The acceptance targets are
-// recorded in docs/verification.md.
+// Native verification for the first playable slice: catalogue loading, character selection,
+// fixed-step movement, collision, detached views, and replay determinism.
+
+#include "content.hpp"
+#include "dungeon.hpp"
+#include "movement.hpp"
+#include "run.hpp"
+#include "simulation.hpp"
+#include "test_arena.hpp"
+#include "test_navigation.hpp"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#ifdef _WIN32
+#include <direct.h>
+#else
+#include <sys/stat.h>
+#include <sys/types.h>
+#endif
+
+#ifndef DCDC_DATA_DIR
+#define DCDC_DATA_DIR "data"
+#endif
+
+namespace {
+
+int g_failures = 0;
+std::string g_content_directory = DCDC_DATA_DIR;
+
+void check(bool condition, const std::string& expression, int line) {
+    if (condition) return;
+    std::cerr << "engine_tests.cpp:" << line << ": check failed: " << expression << "\n";
+    ++g_failures;
+}
+
+template <typename Actual, typename Expected>
+void check_equal(const Actual& actual, const Expected& expected, const std::string& expression, int line) {
+    if (actual == expected) return;
+    std::cerr << "engine_tests.cpp:" << line << ": check failed: " << expression << "\n"
+              << "  actual:   " << actual << "\n"
+              << "  expected: " << expected << "\n";
+    ++g_failures;
+}
+
+#define CHECK(condition) check((condition), #condition, __LINE__)
+#define CHECK_EQ(actual, expected) check_equal((actual), (expected), #actual, __LINE__)
+
+std::unique_ptr<dcdc::Simulation> new_simulation(std::uint64_t seed = 1) {
+    dcdc::SimulationConfig config;
+    config.content_directory = g_content_directory;
+    config.seed = seed;
+    return dcdc::make_simulation(config);
+}
+
+const dcdc::ActorView* find_actor(const dcdc::GameView& view, dcdc::Id id) {
+    for (const dcdc::ActorView& actor : view.entities) {
+        if (actor.id == id) return &actor;
+    }
+    return nullptr;
+}
+
+void advance(dcdc::Simulation& simulation, int ticks,
+             const std::vector<dcdc::Command>& first_batch = std::vector<dcdc::Command>()) {
+    for (int index = 0; index < ticks; ++index) {
+        simulation.step(index == 0 ? first_batch : std::vector<dcdc::Command>());
+    }
+}
+
+std::string canonical(const dcdc::GameView& view) {
+    std::ostringstream out;
+    out << "phase=" << (view.phase == dcdc::Phase::selection ? "selection" : "running") << " tick=" << view.tick
+        << " run=" << (view.run_id ? std::to_string(*view.run_id) : std::string("null"))
+        << " floor=" << (view.floor_id ? std::to_string(*view.floor_id) : std::string("null"))
+        << " player=" << (view.player_id ? std::to_string(*view.player_id) : std::string("null"));
+    for (const dcdc::ActorView& actor : view.entities) {
+        out << " | " << actor.id << ':' << actor.definition << '@' << actor.x << ',' << actor.y << " hp" << actor.hp;
+        if (actor.boss) out << " boss";
+    }
+    out << " player_hp=" << view.player_health << " ready=" << view.ticks_until_attack
+        << " slot=" << view.active_weapon_slot << " exit=" << (view.exit_available ? 1 : 0);
+    return out.str();
+}
+
+void check_player_at(const dcdc::GameView& view, int x, int y, int line) {
+    const dcdc::ActorView* player = find_actor(view, 1);
+    if (player == nullptr) {
+        std::cerr << "engine_tests.cpp:" << line << ": player 1 is missing from the view\n";
+        ++g_failures;
+        return;
+    }
+    if (player->x != x || player->y != y) {
+        std::cerr << "engine_tests.cpp:" << line << ": player 1 is at (" << player->x << ", " << player->y
+                  << "), expected (" << x << ", " << y << ")\n";
+        ++g_failures;
+    }
+}
+
+#define CHECK_PLAYER_AT(view, x, y) check_player_at((view), (x), (y), __LINE__)
+
+bool make_directory(const std::string& path) {
+#ifdef _WIN32
+    return _mkdir(path.c_str()) == 0;
+#else
+    return ::mkdir(path.c_str(), 0755) == 0;
+#endif
+}
+
+void remove_directory(const std::string& path) {
+#ifdef _WIN32
+    _rmdir(path.c_str());
+#else
+    ::rmdir(path.c_str());
+#endif
+}
+
+void write_text(const std::string& path, const std::string& text) {
+    std::ofstream output(path.c_str(), std::ios::out | std::ios::binary | std::ios::trunc);
+    output << text;
+}
+
+std::string expect_catalogue_error(const std::string& directory, bool& threw) {
+    threw = false;
+    try {
+        (void)dcdc::load_catalogue(directory);
+    } catch (const std::runtime_error& error) {
+        threw = true;
+        return error.what();
+    }
+    return "";
+}
+
+void test_catalogue() {
+    const dcdc::Catalogue catalogue = dcdc::load_catalogue(g_content_directory);
+    CHECK_EQ(catalogue.actors.size(), static_cast<std::size_t>(3));
+    CHECK_EQ(catalogue.weapons.size(), static_cast<std::size_t>(2));
+    CHECK_EQ(catalogue.passives.size(), static_cast<std::size_t>(1));
+
+    const auto wanderer = catalogue.actors.find("wanderer");
+    CHECK(wanderer != catalogue.actors.end());
+    if (wanderer != catalogue.actors.end()) {
+        CHECK(wanderer->second.kind == dcdc::ActorKind::player);
+        CHECK_EQ(wanderer->second.initial_hp, 10);
+        CHECK_EQ(wanderer->second.weapons.size(), static_cast<std::size_t>(2));
+        CHECK_EQ(wanderer->second.passives.size(), static_cast<std::size_t>(1));
+    }
+
+    const auto sentinel = catalogue.actors.find("sentinel");
+    CHECK(sentinel != catalogue.actors.end());
+    if (sentinel != catalogue.actors.end()) {
+        CHECK(sentinel->second.kind == dcdc::ActorKind::enemy);
+        CHECK_EQ(sentinel->second.initial_hp, 5);
+        CHECK_EQ(sentinel->second.attack_damage, 1);
+        CHECK_EQ(sentinel->second.attack_range, 1);
+    }
+
+    const auto warden = catalogue.actors.find("warden");
+    CHECK(warden != catalogue.actors.end());
+    if (warden != catalogue.actors.end()) {
+        CHECK(warden->second.kind == dcdc::ActorKind::enemy);
+        CHECK_EQ(warden->second.initial_hp, 16);
+    }
+}
+
+void test_fixture_floor() {
+    const dcdc::Floor floor = dcdc::make_fixture_floor();
+    const std::vector<std::string> rows{"#####", "#...#", "#.#.#", "#...#", "#####"};
+    CHECK(floor.grid.rows == rows);
+    CHECK_EQ(floor.entry.x, 1);
+    CHECK_EQ(floor.entry.y, 1);
+    CHECK_EQ(floor.spawns.size(), static_cast<std::size_t>(1));
+    if (!floor.spawns.empty()) {
+        CHECK_EQ(floor.spawns[0].definition, std::string("sentinel"));
+        CHECK_EQ(floor.spawns[0].tile.x, 3);
+        CHECK_EQ(floor.spawns[0].tile.y, 1);
+    }
+    CHECK(dcdc::is_playable(floor));
+    CHECK(dcdc::spawns_are_valid(floor));
+    // The fixture scenario stays a movement sandbox: no boss spawn.
+    for (const dcdc::Spawn& spawn : floor.spawns) CHECK(!spawn.boss);
+
+    dcdc::Floor sealed = floor;
+    sealed.grid.rows[2] = "#####"; // cuts the lower half off from the entry
+    CHECK(!dcdc::is_playable(sealed));
+}
+
+void test_can_enter_rules() {
+    const dcdc::Floor floor = dcdc::make_fixture_floor();
+    const std::vector<dcdc::ActorView> actors{
+        dcdc::ActorView{1, dcdc::ActorKind::player, "wanderer", 1, 1, 10},
+        dcdc::ActorView{2, dcdc::ActorKind::enemy, "sentinel", 3, 1, 5},
+    };
+    const dcdc::ActorView& player = actors[0];
+    const dcdc::ActorView mover_at_corridor{1, dcdc::ActorKind::player, "wanderer", 2, 1, 10};
+
+    CHECK(dcdc::can_enter(floor.grid, actors, player, dcdc::SetMovement{0, 0}));
+    CHECK(dcdc::can_enter(floor.grid, actors, player, dcdc::SetMovement{1, 0}));
+    CHECK(!dcdc::can_enter(floor.grid, actors, player, dcdc::SetMovement{-1, 0})); // wall at (0,1)
+    CHECK(!dcdc::can_enter(floor.grid, actors, player, dcdc::SetMovement{0, -1})); // wall at (1,0)
+    CHECK(dcdc::can_enter(floor.grid, actors, player, dcdc::SetMovement{0, 1}));   // (1,2) is open
+    CHECK(!dcdc::can_enter(floor.grid, actors, mover_at_corridor, dcdc::SetMovement{1, 0})); // enemy at (3,1)
+    CHECK(!dcdc::can_enter(floor.grid, actors, mover_at_corridor, dcdc::SetMovement{0, 1})); // wall at (2,2)
+    CHECK(!dcdc::can_enter(floor.grid, actors, player, dcdc::SetMovement{1, 1}));  // diagonals are illegal
+    CHECK(!dcdc::can_enter(floor.grid, actors, player, dcdc::SetMovement{2, 0}));  // one tile only
+
+    // Bounds come from the grid itself: stepping off an open edge is blocked.
+    const dcdc::FloorView bounds{std::vector<std::string>{"..", ".."}};
+    const dcdc::ActorView edge{7, dcdc::ActorKind::player, "wanderer", 1, 0, 10};
+    CHECK(!dcdc::can_enter(bounds, std::vector<dcdc::ActorView>{edge}, edge, dcdc::SetMovement{1, 0}));
+    CHECK(dcdc::can_enter(bounds, std::vector<dcdc::ActorView>{edge}, edge, dcdc::SetMovement{0, 1}));
+}
+
+void test_initial_selection_view() {
+    const std::unique_ptr<dcdc::Simulation> simulation = new_simulation();
+    const dcdc::GameView view = simulation->view();
+    CHECK(view.phase == dcdc::Phase::selection);
+    CHECK_EQ(view.tick, dcdc::Id{0});
+    CHECK(!view.run_id);
+    CHECK(!view.floor_id);
+    CHECK(!view.floor);
+    CHECK(!view.player_id);
+    CHECK(view.entities.empty());
+    CHECK(view.characters == std::vector<std::string>{"wanderer"});
+}
+
+void test_selection_starts_fixture_run() {
+    const std::unique_ptr<dcdc::Simulation> simulation = new_simulation();
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+
+    const dcdc::GameView view = simulation->view();
+    CHECK(view.phase == dcdc::Phase::running);
+    CHECK_EQ(view.tick, dcdc::Id{1});
+    CHECK(view.run_id.has_value());
+    CHECK(view.floor_id.has_value());
+    CHECK(view.player_id.has_value());
+    if (view.run_id) CHECK_EQ(*view.run_id, dcdc::Id{1});
+    if (view.floor_id) CHECK_EQ(*view.floor_id, dcdc::Id{1});
+    if (view.player_id) CHECK_EQ(*view.player_id, dcdc::Id{1});
+
+    const std::vector<std::string> rows{"#####", "#...#", "#.#.#", "#...#", "#####"};
+    CHECK(view.floor.has_value());
+    if (view.floor) CHECK(view.floor->rows == rows);
+    CHECK(view.characters == std::vector<std::string>{"wanderer"});
+
+    CHECK_EQ(view.entities.size(), static_cast<std::size_t>(2));
+    const dcdc::ActorView* player = find_actor(view, 1);
+    const dcdc::ActorView* enemy = find_actor(view, 2);
+    CHECK(player != nullptr);
+    CHECK(enemy != nullptr);
+    if (player) {
+        CHECK(player->kind == dcdc::ActorKind::player);
+        CHECK_EQ(player->definition, std::string("wanderer"));
+        CHECK_EQ(player->x, 1);
+        CHECK_EQ(player->y, 1);
+        CHECK_EQ(player->hp, 10);
+    }
+    if (enemy) {
+        CHECK(enemy->kind == dcdc::ActorKind::enemy);
+        CHECK_EQ(enemy->definition, std::string("sentinel"));
+        CHECK_EQ(enemy->x, 3);
+        CHECK_EQ(enemy->y, 1);
+        CHECK_EQ(enemy->hp, 5);
+    }
+    if (view.entities.size() == 2) {
+        // Published in ID order.
+        CHECK_EQ(view.entities[0].id, dcdc::Id{1});
+        CHECK_EQ(view.entities[1].id, dcdc::Id{2});
+    }
+}
+
+void test_invalid_selection_is_ignored() {
+    const std::unique_ptr<dcdc::Simulation> simulation = new_simulation();
+    simulation->step({dcdc::SelectCharacter{"blacksmith"}}); // unknown definition
+    CHECK(simulation->view().phase == dcdc::Phase::selection);
+    CHECK_EQ(simulation->view().tick, dcdc::Id{1});
+
+    simulation->step({dcdc::SelectCharacter{"sentinel"}}); // enemy definitions are not selectable
+    CHECK(simulation->view().phase == dcdc::Phase::selection);
+    CHECK_EQ(simulation->view().tick, dcdc::Id{2});
+
+    simulation->step({dcdc::SetMovement{1, 0}}); // ignored outside the running phase
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    CHECK(simulation->view().phase == dcdc::Phase::running);
+    CHECK_EQ(simulation->view().tick, dcdc::Id{4});
+
+    advance(*simulation, 2); // ticks 5 and 6: the ignored movement is not retained
+    const dcdc::GameView view = simulation->view();
+    CHECK_EQ(view.tick, dcdc::Id{6});
+    CHECK_PLAYER_AT(view, 1, 1);
+}
+
+void test_movement_reaches_tile() {
+    const std::unique_ptr<dcdc::Simulation> simulation = new_simulation();
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});   // tick 1
+    simulation->step({});                                    // tick 2
+    simulation->step({dcdc::SetMovement{1, 0}});             // tick 3: retained, not applied
+
+    const dcdc::GameView retained = simulation->view();
+    CHECK_EQ(retained.tick, dcdc::Id{3});
+    CHECK_PLAYER_AT(retained, 1, 1);
+
+    advance(*simulation, 3); // ticks 4, 5 and 6: the sixth tick attempts one tile
+    const dcdc::GameView moved = simulation->view();
+    CHECK_EQ(moved.tick, dcdc::Id{6});
+    CHECK_PLAYER_AT(moved, 2, 1);
+
+    // A selection outside the selection phase must leave the active run untouched.
+    simulation->step({dcdc::SelectCharacter{"wanderer"}}); // tick 7
+    const dcdc::GameView reselected = simulation->view();
+    CHECK_EQ(reselected.tick, dcdc::Id{7});
+    CHECK_PLAYER_AT(reselected, 2, 1);
+}
+
+void test_enemy_blocks_tile() {
+    const std::unique_ptr<dcdc::Simulation> simulation = new_simulation();
+    simulation->step({dcdc::SelectCharacter{"wanderer"}}); // tick 1
+    simulation->step({dcdc::SetMovement{1, 0}});          // tick 2
+    advance(*simulation, 4);                              // ticks 3 to 6, moves to (2,1)
+    CHECK_PLAYER_AT(simulation->view(), 2, 1);
+
+    advance(*simulation, 6); // tick 12: (3,1) is occupied by the sentinel
+    const dcdc::GameView blocked = simulation->view();
+    CHECK_EQ(blocked.tick, dcdc::Id{12});
+    CHECK_PLAYER_AT(blocked, 2, 1);
+    const dcdc::ActorView* enemy = find_actor(blocked, 2);
+    CHECK(enemy != nullptr);
+    if (enemy) CHECK_EQ(enemy->hp, 5);
+
+    advance(*simulation, 6); // tick 18: the held direction stays blocked
+    CHECK_PLAYER_AT(simulation->view(), 2, 1);
+}
+
+void test_wall_blocks_tile() {
+    const std::unique_ptr<dcdc::Simulation> simulation = new_simulation();
+    simulation->step({dcdc::SelectCharacter{"wanderer"}}); // tick 1
+    simulation->step({dcdc::SetMovement{1, 0}});          // tick 2
+    advance(*simulation, 4);                              // tick 6, moves to (2,1)
+    CHECK_PLAYER_AT(simulation->view(), 2, 1);
+
+    simulation->step({dcdc::SetMovement{0, 1}}); // tick 7: down into the wall at (2,2)
+    advance(*simulation, 5);                     // tick 12
+    const dcdc::GameView blocked = simulation->view();
+    CHECK_EQ(blocked.tick, dcdc::Id{12});
+    CHECK_PLAYER_AT(blocked, 2, 1);
+
+    // The open tile below the start proves the block comes from the wall, not the cadence.
+    const std::unique_ptr<dcdc::Simulation> open = new_simulation();
+    open->step({dcdc::SelectCharacter{"wanderer"}});
+    open->step({dcdc::SetMovement{0, 1}});
+    advance(*open, 4); // tick 6
+    CHECK_PLAYER_AT(open->view(), 1, 2);
+}
+
+void test_clear_input_stops_movement() {
+    const std::unique_ptr<dcdc::Simulation> simulation = new_simulation();
+    simulation->step({dcdc::SelectCharacter{"wanderer"}}); // tick 1
+    simulation->step({dcdc::SetMovement{1, 0}});          // tick 2
+    advance(*simulation, 3);                              // ticks 3, 4 and 5
+
+    simulation->clear_input();
+    CHECK_EQ(simulation->view().tick, dcdc::Id{5}); // no tick was consumed
+    advance(*simulation, 1);                        // tick 6: the pending move is gone
+    const dcdc::GameView stopped = simulation->view();
+    CHECK_EQ(stopped.tick, dcdc::Id{6});
+    CHECK_PLAYER_AT(stopped, 1, 1);
+
+    // Movement gathered again moves, and clearing input keeps the reached tile.
+    simulation->step({dcdc::SetMovement{1, 0}}); // tick 7
+    advance(*simulation, 5);                     // tick 12
+    CHECK_PLAYER_AT(simulation->view(), 2, 1);
+    simulation->clear_input();
+    advance(*simulation, 6); // tick 18
+    CHECK_PLAYER_AT(simulation->view(), 2, 1);
+
+    // clear_input in the selection phase leaves the clock alone too.
+    const std::unique_ptr<dcdc::Simulation> idle = new_simulation();
+    idle->clear_input();
+    CHECK_EQ(idle->view().tick, dcdc::Id{0});
+    CHECK(idle->view().phase == dcdc::Phase::selection);
+}
+
+void test_view_is_detached() {
+    const std::unique_ptr<dcdc::Simulation> simulation = new_simulation();
+    simulation->step({dcdc::SelectCharacter{"wanderer"}}); // tick 1
+    simulation->step({dcdc::SetMovement{1, 0}});          // tick 2
+    advance(*simulation, 1);                              // tick 3
+
+    dcdc::GameView earlier = simulation->view();
+    CHECK_EQ(earlier.tick, dcdc::Id{3});
+    CHECK_PLAYER_AT(earlier, 1, 1);
+
+    advance(*simulation, 3); // tick 6 moves the player
+    CHECK_PLAYER_AT(simulation->view(), 2, 1);
+
+    // The older view keeps its contents after the simulation advances.
+    CHECK_EQ(earlier.tick, dcdc::Id{3});
+    CHECK_PLAYER_AT(earlier, 1, 1);
+
+    // Mutating a returned view cannot reach simulation state.
+    earlier.entities.clear();
+    earlier.characters.clear();
+    const dcdc::GameView current = simulation->view();
+    CHECK_EQ(current.entities.size(), static_cast<std::size_t>(2));
+    CHECK_EQ(current.characters.size(), static_cast<std::size_t>(1));
+    CHECK_PLAYER_AT(current, 2, 1);
+}
+
+std::vector<std::string> run_script(std::uint64_t seed) {
+    const std::unique_ptr<dcdc::Simulation> simulation = new_simulation(seed);
+    std::vector<std::string> states;
+    states.push_back(canonical(simulation->view()));
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    states.push_back(canonical(simulation->view()));
+    simulation->step({dcdc::SetMovement{1, 0}});
+    states.push_back(canonical(simulation->view()));
+    for (int index = 0; index < 12; ++index) {
+        simulation->step({});
+        states.push_back(canonical(simulation->view()));
+    }
+    simulation->step({dcdc::SetMovement{0, 1}});
+    states.push_back(canonical(simulation->view()));
+    for (int index = 0; index < 6; ++index) {
+        simulation->step({});
+        states.push_back(canonical(simulation->view()));
+    }
+    simulation->clear_input();
+    states.push_back(canonical(simulation->view()));
+    for (int index = 0; index < 6; ++index) {
+        simulation->step({});
+        states.push_back(canonical(simulation->view()));
+    }
+    return states;
+}
+
+void test_replay_is_deterministic() {
+    const std::vector<std::string> first = run_script(1);
+    const std::vector<std::string> second = run_script(1);
+    CHECK_EQ(first.size(), second.size());
+    for (std::size_t index = 0; index < first.size() && index < second.size(); ++index) {
+        if (first[index] == second[index]) continue;
+        std::cerr << "engine_tests.cpp: replay diverged at tick " << index << "\n"
+                  << "  first:  " << first[index] << "\n"
+                  << "  second: " << second[index] << "\n";
+        ++g_failures;
+        break;
+    }
+    CHECK(!first.empty());
+    if (!first.empty()) {
+        // The scripted route ends on (2,1): right into the sentinel and down into the wall.
+        CHECK(first.back().find("@2,1") != std::string::npos);
+    }
+}
+
+void test_invalid_catalogue_is_rejected() {
+    const std::string directory = "dcdc_core_test_content";
+    remove_directory(directory);
+    if (!make_directory(directory)) {
+        std::cerr << "engine_tests.cpp: cannot create " << directory << " for the invalid content checks\n";
+        ++g_failures;
+        return;
+    }
+    const std::string path = directory + "/catalogue.json";
+
+    // A missing field must name the file and the field.
+    write_text(path, "{\"actors\":[{\"id\":\"wanderer\",\"kind\":\"player\"}]}");
+    bool threw = false;
+    const std::string missing = expect_catalogue_error(directory, threw);
+    CHECK(threw);
+    CHECK(missing.find("catalogue.json") != std::string::npos);
+    CHECK(missing.find("initial_hp") != std::string::npos);
+
+    // Malformed JSON reports its position.
+    write_text(path, "{\"actors\": [");
+    threw = false;
+    const std::string malformed = expect_catalogue_error(directory, threw);
+    CHECK(threw);
+    CHECK(malformed.find("catalogue.json:") != std::string::npos);
+
+    // Duplicate IDs are rejected.
+    write_text(path,
+               "{\"weapons\":[{\"id\":\"blade\",\"kind\":\"melee\",\"damage\":3,\"range\":1,\"cooldown_ticks\":12}],"
+               "\"actors\":["
+               "{\"id\":\"wanderer\",\"kind\":\"player\",\"initial_hp\":10,\"weapons\":[\"blade\"]},"
+               "{\"id\":\"wanderer\",\"kind\":\"player\",\"initial_hp\":10,\"weapons\":[\"blade\"]}]}");
+    threw = false;
+    const std::string duplicate = expect_catalogue_error(directory, threw);
+    CHECK(threw);
+    CHECK(duplicate.find("duplicate") != std::string::npos);
+
+    // Unknown fields are rejected instead of silently ignored.
+    write_text(path, "{\"actors\":[{\"id\":\"wanderer\",\"kind\":\"player\",\"initial_hp\":10,\"speed\":2}]}");
+    threw = false;
+    const std::string unknown = expect_catalogue_error(directory, threw);
+    CHECK(threw);
+    CHECK(unknown.find("speed") != std::string::npos);
+
+    // A catalogue without a player definition cannot start a run.
+    write_text(path,
+               "{\"actors\":[{\"id\":\"sentinel\",\"kind\":\"enemy\",\"initial_hp\":5,"
+               "\"attack_damage\":1,\"attack_range\":1,\"attack_cooldown_ticks\":60}]}");
+    threw = false;
+    const std::string no_player = expect_catalogue_error(directory, threw);
+    CHECK(threw);
+    CHECK(no_player.find("player") != std::string::npos);
+
+    // A missing catalogue file is reported with its path.
+    threw = false;
+    const std::string absent = expect_catalogue_error("dcdc_core_test_absent", threw);
+    CHECK(threw);
+    CHECK(absent.find("catalogue.json") != std::string::npos);
+
+    std::remove(path.c_str());
+    remove_directory(directory);
+}
+
+// --- Floor generation ---------------------------------------------------------------
+
+bool floor_is_walkable(const dcdc::Floor& floor, dcdc::Tile tile) {
+    if (tile.y < 0 || static_cast<std::size_t>(tile.y) >= floor.grid.rows.size()) return false;
+    const std::string& row = floor.grid.rows[static_cast<std::size_t>(tile.y)];
+    if (tile.x < 0 || static_cast<std::size_t>(tile.x) >= row.size()) return false;
+    return row[static_cast<std::size_t>(tile.x)] != '#';
+}
+
+std::string canonical_floor(const dcdc::Floor& floor) {
+    std::ostringstream out;
+    out << "entry=" << floor.entry.x << ',' << floor.entry.y << " boss=" << floor.boss.x << ',' << floor.boss.y;
+    for (const std::string& row : floor.grid.rows) out << '\n' << row;
+    for (const dcdc::Tile& tile : floor.mandatory) out << " m" << tile.x << ',' << tile.y;
+    for (const dcdc::Spawn& spawn : floor.spawns) out << " s" << spawn.definition << '@' << spawn.tile.x << ',' << spawn.tile.y;
+    return out.str();
+}
+
+// Independent spawn-tile check; it does not call dcdc::spawns_are_valid.
+bool spawn_tiles_are_valid(const dcdc::Floor& floor) {
+    std::vector<dcdc::Tile> used;
+    for (const dcdc::Spawn& spawn : floor.spawns) {
+        if (spawn.definition.empty()) return false;
+        if (!floor_is_walkable(floor, spawn.tile)) return false;
+        if (spawn.tile.x == floor.entry.x && spawn.tile.y == floor.entry.y) return false;
+        if (spawn.tile.x == floor.boss.x && spawn.tile.y == floor.boss.y) return false;
+        for (const dcdc::Tile& goal : floor.mandatory) {
+            if (goal.x == spawn.tile.x && goal.y == spawn.tile.y) return false;
+        }
+        for (const dcdc::Tile& tile : used) {
+            if (tile.x == spawn.tile.x && tile.y == spawn.tile.y) return false;
+        }
+        used.push_back(spawn.tile);
+    }
+    return true;
+}
+
+// Independent flood fill with every spawn blocking its tile. It deliberately does not call
+// dcdc::is_playable, so a broken acceptance rule cannot hide behind the module under test.
+struct Reachability {
+    std::size_t width = 0;
+    std::size_t height = 0;
+    std::vector<char> reached;
+
+    bool at(dcdc::Tile tile) const {
+        if (tile.x < 0 || tile.y < 0) return false;
+        if (static_cast<std::size_t>(tile.x) >= width || static_cast<std::size_t>(tile.y) >= height) return false;
+        return reached[static_cast<std::size_t>(tile.y) * width + static_cast<std::size_t>(tile.x)] != 0;
+    }
+};
+
+Reachability flood_from_entry(const dcdc::Floor& floor) {
+    Reachability result;
+    const std::vector<std::string>& rows = floor.grid.rows;
+    if (rows.empty() || rows.front().empty()) return result;
+    result.width = rows.front().size();
+    result.height = rows.size();
+    result.reached.assign(result.width * result.height, 0);
+
+    auto solid = [&rows](dcdc::Tile tile) {
+        if (tile.y < 0 || static_cast<std::size_t>(tile.y) >= rows.size()) return true;
+        const std::string& row = rows[static_cast<std::size_t>(tile.y)];
+        if (tile.x < 0 || static_cast<std::size_t>(tile.x) >= row.size()) return true;
+        return row[static_cast<std::size_t>(tile.x)] == '#';
+    };
+    auto blocked = [&floor](dcdc::Tile tile) {
+        for (const dcdc::Spawn& spawn : floor.spawns) {
+            if (spawn.tile.x == tile.x && spawn.tile.y == tile.y) return true;
+        }
+        return false;
+    };
+
+    if (solid(floor.entry) || blocked(floor.entry)) return result;
+    std::vector<dcdc::Tile> pending{floor.entry};
+    result.reached[static_cast<std::size_t>(floor.entry.y) * result.width +
+                   static_cast<std::size_t>(floor.entry.x)] = 1;
+    while (!pending.empty()) {
+        const dcdc::Tile current = pending.back();
+        pending.pop_back();
+        const dcdc::Tile neighbours[4] = {dcdc::Tile{current.x + 1, current.y}, dcdc::Tile{current.x - 1, current.y},
+                                          dcdc::Tile{current.x, current.y + 1}, dcdc::Tile{current.x, current.y - 1}};
+        for (const dcdc::Tile& next : neighbours) {
+            if (solid(next) || blocked(next)) continue;
+            if (result.at(next)) continue;
+            result.reached[static_cast<std::size_t>(next.y) * result.width + static_cast<std::size_t>(next.x)] = 1;
+            pending.push_back(next);
+        }
+    }
+    return result;
+}
+
+std::uint64_t fnv1a(std::uint64_t hash, const std::string& text) {
+    for (const char character : text) {
+        hash ^= static_cast<unsigned char>(character);
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+struct GenerationStats {
+    unsigned floors = 0;
+    unsigned first_attempt = 0;
+    unsigned retried = 0;
+    unsigned fallback = 0;
+    unsigned invalid_spawn_tiles = 0;
+    unsigned floors_with_blocked_mandatory = 0;
+    unsigned floors_with_blocked_boss = 0;
+    unsigned validation_mismatch = 0;
+    std::uint64_t checksum = 1469598103934665603ULL;
+};
+
+GenerationStats collect_generation_stats() {
+    GenerationStats stats;
+    for (unsigned difficulty = 1; difficulty <= 5; ++difficulty) {
+        for (std::uint64_t seed = 1; seed <= 2000; ++seed) {
+            const dcdc::FloorGeneration result = dcdc::generate_floor_with_report(seed, difficulty);
+            const dcdc::Floor& floor = result.floor;
+            ++stats.floors;
+
+            const bool spawns_ok = spawn_tiles_are_valid(floor);
+            if (!spawns_ok) ++stats.invalid_spawn_tiles;
+
+            // Independently test reachability with every spawn blocking its tile.
+            const Reachability reach = flood_from_entry(floor);
+            bool mandatory_blocked = false;
+            for (const dcdc::Tile& tile : floor.mandatory) {
+                if (!reach.at(tile)) mandatory_blocked = true;
+            }
+            const bool boss_blocked = !reach.at(floor.boss);
+            if (mandatory_blocked) ++stats.floors_with_blocked_mandatory;
+            if (boss_blocked) ++stats.floors_with_blocked_boss;
+
+            // The module must agree with the independent verdict on every floor.
+            const bool module_ok = dcdc::spawns_are_valid(floor) && dcdc::is_playable(floor);
+            if (module_ok != (spawns_ok && !mandatory_blocked && !boss_blocked)) ++stats.validation_mismatch;
+
+            if (result.source == dcdc::FloorSource::fallback) {
+                ++stats.fallback;
+                if (result.attempts != dcdc::kFloorAttempts) ++stats.validation_mismatch;
+            } else {
+                if (result.attempts == 1) {
+                    ++stats.first_attempt;
+                } else {
+                    ++stats.retried;
+                }
+                if (result.attempts == 0 || result.attempts > dcdc::kFloorAttempts) ++stats.validation_mismatch;
+            }
+            stats.checksum = fnv1a(stats.checksum, canonical_floor(floor));
+        }
+    }
+    return stats;
+}
+
+void test_generation_of_ten_thousand_floors() {
+    const GenerationStats first = collect_generation_stats();
+    std::cout << "floor generation: " << first.floors << " floors across difficulties 1-5\n"
+              << "  valid on first attempt: " << first.first_attempt << "\n"
+              << "  needed retries:         " << first.retried << "\n"
+              << "  used the fallback:      " << first.fallback << "\n"
+              << "  blocked mandatory goal: " << first.floors_with_blocked_mandatory << "\n"
+              << "  blocked boss:           " << first.floors_with_blocked_boss << "\n"
+              << "  invalid spawn tiles:    " << first.invalid_spawn_tiles << "\n"
+              << "  validation mismatches:  " << first.validation_mismatch << "\n";
+
+    CHECK_EQ(first.floors, 10000u);
+    CHECK_EQ(first.first_attempt + first.retried + first.fallback, first.floors);
+    CHECK_EQ(first.invalid_spawn_tiles, 0u);
+    CHECK_EQ(first.floors_with_blocked_mandatory, 0u);
+    CHECK_EQ(first.floors_with_blocked_boss, 0u);
+    CHECK_EQ(first.validation_mismatch, 0u);
+
+    // A second pass over the same inputs must reproduce every floor byte for byte.
+    const GenerationStats second = collect_generation_stats();
+    CHECK_EQ(second.checksum, first.checksum);
+    CHECK_EQ(second.first_attempt, first.first_attempt);
+    CHECK_EQ(second.retried, first.retried);
+    CHECK_EQ(second.fallback, first.fallback);
+
+    // Individual repeats, including that generate_floor matches the reported floor.
+    unsigned mismatches = 0;
+    for (unsigned difficulty = 1; difficulty <= 5; ++difficulty) {
+        for (std::uint64_t seed = 1; seed <= 2000; seed += 53) {
+            const dcdc::FloorGeneration once = dcdc::generate_floor_with_report(seed, difficulty);
+            const dcdc::FloorGeneration twice = dcdc::generate_floor_with_report(seed, difficulty);
+            if (canonical_floor(once.floor) != canonical_floor(twice.floor)) ++mismatches;
+            if (once.attempts != twice.attempts) ++mismatches;
+            if (once.source != twice.source) ++mismatches;
+            if (canonical_floor(dcdc::generate_floor(seed, difficulty)) != canonical_floor(once.floor)) ++mismatches;
+        }
+    }
+    CHECK_EQ(mismatches, 0u);
+}
+
+void test_generated_floor_shape() {
+    const dcdc::FloorGeneration result = dcdc::generate_floor_with_report(7, 3);
+    CHECK(result.source == dcdc::FloorSource::generated);
+    const dcdc::Floor& floor = result.floor;
+    CHECK(dcdc::is_playable(floor));
+    CHECK(floor.grid.rows.size() > 3);
+    const std::size_t width = floor.grid.rows.front().size();
+    for (const std::string& row : floor.grid.rows) CHECK_EQ(row.size(), width);
+    CHECK(floor.boss.x != floor.entry.x || floor.boss.y != floor.entry.y);
+    CHECK(floor.mandatory.size() >= 3);
+    CHECK(!floor.spawns.empty());
+    unsigned bosses = 0;
+    for (const dcdc::Spawn& spawn : floor.spawns) {
+        if (spawn.boss) ++bosses;
+    }
+    CHECK_EQ(bosses, 1u);
+    CHECK(spawn_tiles_are_valid(floor));
+    CHECK(dcdc::spawns_are_valid(floor));
+    CHECK(dcdc::is_playable(floor));
+
+    // Enemies never stand on the entry, the boss or a mandatory room centre.
+    for (const dcdc::Spawn& spawn : floor.spawns) {
+        CHECK(!(spawn.tile.x == floor.entry.x && spawn.tile.y == floor.entry.y));
+        CHECK(!(spawn.tile.x == floor.boss.x && spawn.tile.y == floor.boss.y));
+        for (const dcdc::Tile& tile : floor.mandatory) {
+            CHECK(!(spawn.tile.x == tile.x && spawn.tile.y == tile.y));
+        }
+    }
+}
+
+void test_forced_fallback() {
+    // A zero attempt budget isolates the fallback policy from the generator itself.
+    const dcdc::FloorGeneration forced = dcdc::generate_floor_with_report(42, 3, 0);
+    CHECK(forced.source == dcdc::FloorSource::fallback);
+    CHECK_EQ(forced.attempts, 0u);
+    CHECK(dcdc::is_playable(forced.floor));
+    CHECK(dcdc::spawns_are_valid(forced.floor));
+    CHECK(spawn_tiles_are_valid(forced.floor));
+    CHECK(!forced.floor.mandatory.empty());
+    const Reachability forced_reach = flood_from_entry(forced.floor);
+    CHECK(forced_reach.at(forced.floor.boss));
+    for (const dcdc::Tile& tile : forced.floor.mandatory) CHECK(forced_reach.at(tile));
+
+    const dcdc::FloorGeneration repeated = dcdc::generate_floor_with_report(42, 3, 0);
+    CHECK(canonical_floor(forced.floor) == canonical_floor(repeated.floor));
+}
+
+void test_is_playable_rejects_isolated_boss() {
+    // A solid column at x = 2 seals the boss away from the entry.
+    dcdc::Floor isolated;
+    isolated.grid.rows = {"#####", "#.#.#", "#.#.#", "#.#.#", "#####"};
+    isolated.entry = dcdc::Tile{1, 1};
+    isolated.boss = dcdc::Tile{3, 3};
+    isolated.mandatory = {isolated.entry, isolated.boss};
+    CHECK(!dcdc::is_playable(isolated));
+
+    // Removing the dividing wall makes entry and boss reachable.
+    dcdc::Floor connected = isolated;
+    connected.grid.rows = {"#####", "#...#", "#...#", "#...#", "#####"};
+    CHECK(dcdc::is_playable(connected));
+
+    // A spawn standing on a wall is not a valid appearance, even though it blocks nothing.
+    dcdc::Floor walled_spawn = connected;
+    walled_spawn.spawns.push_back(dcdc::Spawn{"sentinel", dcdc::Tile{0, 2}});
+    CHECK(!dcdc::spawns_are_valid(walled_spawn));
+
+    // A spawn on the entry leaves no tile to stand on.
+    dcdc::Floor entry_blocked = connected;
+    entry_blocked.spawns.push_back(dcdc::Spawn{"sentinel", connected.entry});
+    CHECK(!dcdc::spawns_are_valid(entry_blocked));
+    CHECK(!dcdc::is_playable(entry_blocked));
+
+    // A mandatory room centre behind the wall is unreachable too.
+    dcdc::Floor unreachable_room = connected;
+    unreachable_room.grid.rows = {"#####", "#.#.#", "#.#.#", "#.#.#", "#####"};
+    unreachable_room.mandatory.push_back(dcdc::Tile{3, 1});
+    CHECK(!dcdc::is_playable(unreachable_room));
+
+    // A solid entry cannot be stood on.
+    dcdc::Floor solid_entry = connected;
+    solid_entry.grid.rows[1][1] = '#';
+    CHECK(!dcdc::is_playable(solid_entry));
+}
+
+void test_regression_seed_three_difficulty_one() {
+    // Reported case: seed 3 at difficulty 1 used to accept a floor whose boss was sealed
+    // once its sentinels occupied their tiles.
+    const dcdc::FloorGeneration result = dcdc::generate_floor_with_report(3, 1);
+    const dcdc::Floor& floor = result.floor;
+    CHECK(spawn_tiles_are_valid(floor));
+    CHECK(dcdc::spawns_are_valid(floor));
+    CHECK(dcdc::is_playable(floor));
+
+    const Reachability reach = flood_from_entry(floor);
+    CHECK(reach.at(floor.boss));
+    for (const dcdc::Tile& tile : floor.mandatory) CHECK(reach.at(tile));
+}
+
+void test_sentinel_on_the_only_approach_blocks_the_boss() {
+    // The boss at (4,2) has a single neighbour, (3,2), so a sentinel there seals the pocket.
+    dcdc::Floor sealed;
+    sealed.grid.rows = {"######", "#...##", "###..#", "######"};
+    sealed.entry = dcdc::Tile{1, 1};
+    sealed.boss = dcdc::Tile{4, 2};
+    sealed.mandatory = {sealed.entry, sealed.boss};
+    sealed.spawns.push_back(dcdc::Spawn{"sentinel", dcdc::Tile{3, 2}});
+
+    CHECK(dcdc::spawns_are_valid(sealed)); // a free, walkable tile
+    CHECK(!dcdc::is_playable(sealed));     // but it occupies the only step to the boss
+    CHECK(!flood_from_entry(sealed).at(sealed.boss));
+
+    // Opening (4,1) gives the boss a second approach, so the same sentinel no longer seals it.
+    dcdc::Floor opened = sealed;
+    opened.grid.rows = {"######", "#....#", "###..#", "######"};
+    CHECK(dcdc::spawns_are_valid(opened));
+    CHECK(dcdc::is_playable(opened));
+    CHECK(flood_from_entry(opened).at(opened.boss));
+
+    // Without the sentinel the sealed layout is also fine, proving the spawn is the cause.
+    dcdc::Floor unguarded = sealed;
+    unguarded.spawns.clear();
+    CHECK(dcdc::is_playable(unguarded));
+}
+
+// --- Expedition: two-weapon combat, boss, exit and floor transitions -----------------
+
+dcdc::Floor make_arena(const std::vector<std::string>& rows, dcdc::Tile entry, dcdc::Tile boss,
+                       std::vector<dcdc::Spawn> spawns) {
+    dcdc::Floor floor;
+    floor.grid.rows = rows;
+    floor.entry = entry;
+    floor.boss = boss;
+    floor.mandatory.push_back(entry);
+    floor.mandatory.push_back(boss);
+    floor.spawns = std::move(spawns);
+    return floor;
+}
+
+dcdc::SimulationConfig expedition_config(const std::string& content_directory, std::uint64_t seed,
+                                         unsigned participants) {
+    dcdc::SimulationConfig config;
+    config.content_directory = content_directory;
+    config.seed = seed;
+    config.scenario = dcdc::Scenario::expedition;
+    config.participants = participants;
+    return config;
+}
+
+std::unique_ptr<dcdc::Simulation> arena_simulation(const std::vector<dcdc::Floor>& floors,
+                                                   const std::string& content_directory = std::string(),
+                                                   std::uint64_t seed = 1, unsigned participants = 1) {
+    return dcdc::make_arena_simulation(
+        expedition_config(content_directory.empty() ? g_content_directory : content_directory, seed, participants),
+        floors);
+}
+
+const dcdc::ActorView* find_boss(const dcdc::GameView& view) {
+    for (const dcdc::ActorView& actor : view.entities) {
+        if (actor.boss) return &actor;
+    }
+    return nullptr;
+}
+
+int actor_hp(const dcdc::GameView& view, dcdc::Id id) {
+    const dcdc::ActorView* actor = find_actor(view, id);
+    return actor == nullptr ? 0 : actor->hp;
+}
+
+void test_attack_rules_and_weapon_switch() {
+    const std::vector<dcdc::Floor> floors{make_arena({"########", "#......#", "########"}, {1, 1}, {6, 1},
+                                                     {dcdc::Spawn{"sentinel", dcdc::Tile{4, 1}}})};
+    const auto simulation = arena_simulation(floors);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+
+    // Melee into an empty tile is a no-op and does not start the cadence.
+    simulation->step({dcdc::AttackAt{1, 0}});
+    dcdc::GameView view = simulation->view();
+    CHECK_EQ(view.ticks_until_attack, 0u);
+    CHECK_EQ(actor_hp(view, 2), 5);
+
+    // Stationary and diagonal intents are invalid too.
+    simulation->step({dcdc::AttackAt{0, 0}});
+    simulation->step({dcdc::AttackAt{1, 1}});
+    view = simulation->view();
+    CHECK_EQ(view.ticks_until_attack, 0u);
+    CHECK_EQ(actor_hp(view, 2), 5);
+
+    // Slot 1 is the ranged weapon and reaches the sentinel on the same row.
+    simulation->step({dcdc::SelectWeapon{1}});
+    CHECK_EQ(simulation->view().active_weapon_slot, 1);
+    simulation->step({dcdc::AttackAt{1, 0}});
+    view = simulation->view();
+    CHECK_EQ(actor_hp(view, 2), 1); // wand 2 + keen_edge 2
+    CHECK_EQ(view.ticks_until_attack, 18u);
+    const dcdc::ActorView* player = find_actor(view, 1);
+    CHECK(player != nullptr);
+    if (player) CHECK_EQ(player->hp, 10); // the sentinel is still out of reach
+
+    // The cadence blocks an immediate follow-up.
+    simulation->step({dcdc::AttackAt{1, 0}});
+    CHECK_EQ(actor_hp(simulation->view(), 2), 1);
+
+    // An out-of-range slot is ignored and a valid one takes effect.
+    simulation->step({dcdc::SelectWeapon{9}});
+    CHECK_EQ(simulation->view().active_weapon_slot, 1);
+    simulation->step({dcdc::SelectWeapon{0}});
+    CHECK_EQ(simulation->view().active_weapon_slot, 0);
+}
+
+void test_ranged_attack_out_of_range_is_ignored() {
+    const std::vector<dcdc::Floor> floors{make_arena({"#########", "#.......#", "#########"}, {1, 1}, {7, 1},
+                                                     {dcdc::Spawn{"sentinel", dcdc::Tile{7, 1}}})};
+    const auto simulation = arena_simulation(floors);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    simulation->step({dcdc::SelectWeapon{1}});
+    simulation->step({dcdc::AttackAt{1, 0}}); // distance 6 against a range of 5
+    const dcdc::GameView view = simulation->view();
+    CHECK_EQ(actor_hp(view, 2), 5);
+    CHECK_EQ(view.ticks_until_attack, 0u);
+}
+
+void test_attack_cadence() {
+    const std::vector<dcdc::Floor> floors{make_arena({"#####", "#...#", "#####"}, {1, 1}, {3, 1},
+                                                     {dcdc::Spawn{"warden", dcdc::Tile{2, 1}, true}})};
+    const auto simulation = arena_simulation(floors);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    simulation->step({dcdc::AttackAt{1, 0}});
+    dcdc::GameView view = simulation->view();
+    CHECK_EQ(actor_hp(view, 2), 11); // blade 3 + keen_edge 2
+    CHECK_EQ(view.ticks_until_attack, 12u);
+
+    simulation->step({dcdc::AttackAt{1, 0}}); // still on cooldown
+    CHECK_EQ(actor_hp(simulation->view(), 2), 11);
+
+    advance(*simulation, 12);
+    CHECK_EQ(simulation->view().ticks_until_attack, 0u);
+    simulation->step({dcdc::AttackAt{1, 0}});
+    CHECK_EQ(actor_hp(simulation->view(), 2), 6);
+}
+
+void test_passive_bonus_changes_damage() {
+    const std::string directory = "dcdc_no_passive_content";
+    remove_directory(directory);
+    if (!make_directory(directory)) {
+        std::cerr << "engine_tests.cpp: cannot create " << directory << " for the passive check\n";
+        ++g_failures;
+        return;
+    }
+    write_text(directory + "/catalogue.json",
+               "{\"version\":1,"
+               "\"weapons\":[{\"id\":\"blade\",\"kind\":\"melee\",\"damage\":3,\"range\":1,\"cooldown_ticks\":12}],"
+               "\"actors\":["
+               "{\"id\":\"wanderer\",\"kind\":\"player\",\"initial_hp\":10,\"weapons\":[\"blade\"]},"
+               "{\"id\":\"warden\",\"kind\":\"enemy\",\"initial_hp\":16,\"attack_damage\":2,"
+               "\"attack_range\":1,\"attack_cooldown_ticks\":45}]}");
+
+    const std::vector<dcdc::Floor> floors{make_arena({"#####", "#...#", "#####"}, {1, 1}, {3, 1},
+                                                     {dcdc::Spawn{"warden", dcdc::Tile{2, 1}, true}})};
+
+    const auto with_passive = arena_simulation(floors);
+    with_passive->step({dcdc::SelectCharacter{"wanderer"}});
+    with_passive->step({dcdc::AttackAt{1, 0}});
+
+    const auto without_passive = arena_simulation(floors, directory);
+    without_passive->step({dcdc::SelectCharacter{"wanderer"}});
+    without_passive->step({dcdc::AttackAt{1, 0}});
+
+    // Same weapon; the catalogue passive is the only difference.
+    CHECK_EQ(actor_hp(with_passive->view(), 2), 11);
+    CHECK_EQ(actor_hp(without_passive->view(), 2), 13);
+
+    std::remove((directory + "/catalogue.json").c_str());
+    remove_directory(directory);
+}
+
+void test_dead_enemy_does_not_act() {
+    const std::vector<dcdc::Floor> floors{make_arena({"#####", "#...#", "#####"}, {1, 1}, {3, 1},
+                                                     {dcdc::Spawn{"sentinel", dcdc::Tile{2, 1}}})};
+    const auto simulation = arena_simulation(floors);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    simulation->step({dcdc::AttackAt{1, 0}});
+    CHECK(find_actor(simulation->view(), 2) == nullptr); // 5 damage removes the sentinel
+    CHECK_EQ(simulation->view().player_health, 10);
+
+    advance(*simulation, 300);
+    const dcdc::GameView view = simulation->view();
+    CHECK_EQ(view.player_health, 10);
+    CHECK(find_actor(view, 2) == nullptr);
+}
+
+void test_exit_requires_boss_and_carries_player() {
+    const std::vector<std::string> rows{"########", "#......#", "########"};
+    const std::vector<dcdc::Floor> floors{
+        make_arena(rows, {1, 1}, {6, 1}, {dcdc::Spawn{"warden", dcdc::Tile{5, 1}, true}}),
+        make_arena(rows, {1, 1}, {6, 1}, {dcdc::Spawn{"warden", dcdc::Tile{5, 1}, true}})};
+    const auto simulation = arena_simulation(floors, "", 3);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+
+    // The exit stays locked before the first boss dies.
+    simulation->step({dcdc::AdvanceFloor{}});
+    CHECK_EQ(simulation->view().floor_id.value_or(0), 1);
+    CHECK(!simulation->view().exit_available);
+
+    simulation->step({dcdc::SetMovement{1, 0}});
+    for (int tick = 0; tick < 300 && !simulation->view().exit_available; ++tick) {
+        simulation->step({dcdc::AttackAt{1, 0}});
+    }
+    CHECK(simulation->view().exit_available);
+    CHECK_EQ(simulation->view().floor_id.value_or(0), 1);
+
+    const dcdc::GameView before = simulation->view();
+    const int health_before = before.player_health;
+    dcdc::Id highest = 0;
+    for (const dcdc::ActorView& actor : before.entities) {
+        if (actor.id > highest) highest = actor.id;
+    }
+    CHECK_EQ(before.weapons.size(), static_cast<std::size_t>(2));
+
+    simulation->step({dcdc::SelectWeapon{1}});
+    CHECK_EQ(simulation->view().active_weapon_slot, 1);
+    simulation->step({dcdc::AdvanceFloor{}});
+
+    const dcdc::GameView after = simulation->view();
+    CHECK_EQ(after.floor_id.value_or(0), 2);
+    CHECK_EQ(after.player_health, health_before);
+    CHECK_EQ(after.active_weapon_slot, 1);
+    CHECK_EQ(after.weapons.size(), static_cast<std::size_t>(2));
+    CHECK(!after.exit_available);
+    for (const dcdc::ActorView& actor : after.entities) {
+        if (actor.kind == dcdc::ActorKind::player) continue;
+        CHECK(actor.id > highest); // no identifier is reused inside the expedition
+    }
+
+    // The kept ranged weapon clears the second floor; its boss defeat is victory.
+    for (int tick = 0; tick < 2000 && simulation->view().phase == dcdc::Phase::running; ++tick) {
+        simulation->step({dcdc::AttackAt{1, 0}});
+    }
+    CHECK(simulation->view().phase == dcdc::Phase::victory);
+}
+
+void test_player_death_is_defeat() {
+    const std::vector<dcdc::Floor> floors{make_arena({"#####", "#...#", "#####"}, {1, 1}, {3, 1},
+                                                     {dcdc::Spawn{"sentinel", dcdc::Tile{2, 1}}})};
+    const auto simulation = arena_simulation(floors);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    for (int tick = 0; tick < 2000 && simulation->view().phase == dcdc::Phase::running; ++tick) {
+        simulation->step({});
+    }
+    const dcdc::GameView view = simulation->view();
+    CHECK(view.phase == dcdc::Phase::defeat);
+    CHECK_EQ(view.player_health, 0);
+    CHECK(find_actor(view, 1) == nullptr);
+}
+
+std::vector<std::string> record_expedition(unsigned participants) {
+    const std::vector<dcdc::Floor> floors{make_arena(
+        {"#########", "#.......#", "#.......#", "#.......#", "#########"}, {1, 1}, {7, 3},
+        {dcdc::Spawn{"sentinel", dcdc::Tile{5, 1}}, dcdc::Spawn{"sentinel", dcdc::Tile{6, 2}},
+         dcdc::Spawn{"sentinel", dcdc::Tile{3, 3}}, dcdc::Spawn{"warden", dcdc::Tile{7, 2}, true}})};
+    const auto simulation = arena_simulation(floors, "", 11, participants);
+    std::vector<std::string> states;
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    states.push_back(canonical(simulation->view()));
+    for (int tick = 0; tick < 240; ++tick) {
+        std::vector<dcdc::Command> batch;
+        if (tick % 7 == 3) batch.push_back(dcdc::SelectWeapon{1});
+        if (tick % 7 == 5) batch.push_back(dcdc::SelectWeapon{0});
+        if (tick % 5 == 0) batch.push_back(dcdc::AttackAt{1, 0});
+        if (tick % 11 == 0) batch.push_back(dcdc::AttackAt{0, 1});
+        if (tick % 6 == 0) batch.push_back(dcdc::SetMovement{1, 0});
+        simulation->step(batch);
+        states.push_back(canonical(simulation->view()));
+    }
+    return states;
+}
+
+void test_participant_counts_are_equivalent() {
+    const std::vector<std::string> single = record_expedition(1);
+    const std::vector<std::string> pair = record_expedition(2);
+    const std::vector<std::string> quad = record_expedition(4);
+    CHECK_EQ(single.size(), pair.size());
+    CHECK_EQ(single.size(), quad.size());
+    unsigned mismatches = 0;
+    for (std::size_t index = 0; index < single.size(); ++index) {
+        if (single[index] != pair[index]) ++mismatches;
+        if (single[index] != quad[index]) ++mismatches;
+    }
+    CHECK_EQ(mismatches, 0u);
+}
+
+bool drive_expedition(std::uint64_t seed, std::size_t& ticks_used) {
+    const auto simulation = dcdc::make_simulation(expedition_config(g_content_directory, seed, 1));
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    std::optional<dcdc::SetMovement> held;
+
+    for (std::size_t tick = 0; tick < 40000; ++tick) {
+        const dcdc::GameView view = simulation->view();
+        if (view.phase == dcdc::Phase::victory) {
+            ticks_used = tick;
+            return true;
+        }
+        if (view.phase == dcdc::Phase::defeat || !view.floor || !view.player_id) return false;
+
+        const dcdc::ActorView* player = find_actor(view, *view.player_id);
+        if (player == nullptr) return false;
+
+        if (view.exit_available) {
+            held.reset();
+            simulation->step({dcdc::AdvanceFloor{}});
+            continue;
+        }
+
+        const dcdc::ActorView* adjacent = nullptr;
+        for (const dcdc::ActorView& actor : view.entities) {
+            if (actor.kind != dcdc::ActorKind::enemy) continue;
+            if (std::abs(actor.x - player->x) + std::abs(actor.y - player->y) != 1) continue;
+            if (adjacent == nullptr || actor.id < adjacent->id) adjacent = &actor;
+        }
+        if (adjacent != nullptr) {
+            simulation->step({dcdc::AttackAt{adjacent->x - player->x, adjacent->y - player->y}});
+            continue;
+        }
+
+        const dcdc::ActorView* boss = find_boss(view);
+        if (boss == nullptr) {
+            simulation->step({});
+            continue;
+        }
+        // The route search is shared with the host suite; see engine/src/test_navigation.hpp.
+        std::optional<dcdc::SetMovement> direction;
+        if (const std::optional<dcdc::test::Step> step =
+                dcdc::test::first_step(view.floor->rows, player->x, player->y, boss->x, boss->y)) {
+            direction = dcdc::SetMovement{step->dx, step->dy};
+        }
+        std::vector<dcdc::Command> batch;
+        if (!direction) {
+            simulation->step(batch);
+            continue;
+        }
+        if (!held || held->dx != direction->dx || held->dy != direction->dy) {
+            batch.push_back(*direction);
+            held = direction;
+        }
+        simulation->step(batch);
+    }
+    ticks_used = 40000;
+    return false;
+}
+
+void test_generated_expedition_completes() {
+    std::size_t ticks = 0;
+    const bool won = drive_expedition(5, ticks);
+    CHECK(won);
+    std::cout << "generated expedition: seed 5 finished in " << ticks << " ticks\n";
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc > 1) g_content_directory = argv[1];
+
+    try {
+        test_catalogue();
+        test_fixture_floor();
+        test_can_enter_rules();
+        test_initial_selection_view();
+        test_selection_starts_fixture_run();
+        test_invalid_selection_is_ignored();
+        test_movement_reaches_tile();
+        test_enemy_blocks_tile();
+        test_wall_blocks_tile();
+        test_clear_input_stops_movement();
+        test_view_is_detached();
+        test_replay_is_deterministic();
+        test_invalid_catalogue_is_rejected();
+        test_generated_floor_shape();
+        test_forced_fallback();
+        test_is_playable_rejects_isolated_boss();
+        test_regression_seed_three_difficulty_one();
+        test_sentinel_on_the_only_approach_blocks_the_boss();
+        test_attack_rules_and_weapon_switch();
+        test_ranged_attack_out_of_range_is_ignored();
+        test_attack_cadence();
+        test_passive_bonus_changes_damage();
+        test_dead_enemy_does_not_act();
+        test_exit_requires_boss_and_carries_player();
+        test_player_death_is_defeat();
+        test_participant_counts_are_equivalent();
+        test_generated_expedition_completes();
+        test_generation_of_ten_thousand_floors();
+    } catch (const std::exception& error) {
+        std::cerr << "engine_tests: unexpected exception: " << error.what() << "\n";
+        return 1;
+    }
+
+    if (g_failures == 0) {
+        std::cout << "dcdc engine tests: all checks passed\n";
+        return 0;
+    }
+    std::cerr << "dcdc engine tests: " << g_failures << " check(s) failed\n";
+    return 1;
+}

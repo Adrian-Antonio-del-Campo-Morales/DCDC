@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "weapons": [
+    {
+      "id": "blade",
+      "kind": "melee",
+      "damage": 3,
+      "range": 1,
+      "cooldown_ticks": 12
+    },
+    {
+      "id": "wand",
+      "kind": "ranged",
+      "damage": 2,
+      "range": 5,
+      "cooldown_ticks": 18
+    }
+  ],
+  "passives": [
+    {
+      "id": "keen_edge",
+      "damage_bonus": 2
+    }
+  ],
+  "actors": [
+    {
+      "id": "wanderer",
+      "kind": "player",
+      "initial_hp": 10,
+      "weapons": [
+        "blade",
+        "wand"
+      ],
+      "passives": [
+        "keen_edge"
+      ]
+    },
+    {
+      "id": "sentinel",
+      "kind": "enemy",
+      "initial_hp": 5,
+      "attack_damage": 1,
+      "attack_range": 1,
+      "attack_cooldown_ticks": 60
+    },
+    {
+      "id": "warden",
+      "kind": "enemy",
+      "initial_hp": 16,
+      "attack_damage": 2,
+      "attack_range": 1,
+      "attack_cooldown_ticks": 45
+    }
+  ]
+}

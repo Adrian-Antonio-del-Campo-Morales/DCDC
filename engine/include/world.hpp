@@ -4,8 +4,20 @@
 #include <map>
 
 namespace dcdc {
-// One live actor; health and position belong to this instance.
-struct Entity { Id id; std::string definition; ActorKind kind; Tile position; int hp; };
+// One live actor; health, position and combat state belong to this instance.
+struct Entity {
+    Id id;
+    std::string definition;
+    ActorKind kind;
+    Tile position;
+    int hp;
+    // Combat stats copied from the catalogue definition when the actor is created.
+    int attack_damage = 0;
+    int attack_range = 0;
+    unsigned attack_cooldown = 0;
+    unsigned cooldown_remaining = 0;
+    bool boss = false;
+};
 // Active floor and entities in stable ID order. The run allocates IDs across floors.
 struct World { Floor floor; std::map<Id, Entity> entities; };
 // Construct a live actor from its catalogue definition and an assigned ID.

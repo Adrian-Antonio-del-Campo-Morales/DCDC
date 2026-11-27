@@ -13,6 +13,8 @@ struct Loadout {
 };
 // Select an occupied weapon slot. Return false and preserve the loadout on invalid input.
 bool switch_weapon(Loadout& loadout, unsigned slot);
+// Return the weapon in a slot, or nullptr when the slot is empty or out of range.
+const Item* weapon_at(const Loadout& loadout, unsigned slot);
 // Return the currently equipped weapon or nullptr for an empty slot.
 const Item* active_weapon(const Loadout& loadout);
 } // namespace dcdc

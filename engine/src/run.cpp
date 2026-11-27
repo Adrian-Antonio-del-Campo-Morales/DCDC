@@ -1,7 +1,162 @@
-// Planned engine implementation for the lifecycle of a run from character selection to the
-// final boss.
-//
-// Coordinate character setup, shops, difficulty progression, and floor transitions. Use
-// dungeon generation for each new floor and hand permanent rewards to metaprogression.cpp.
-//
-// The module boundary is described in engine/include/run.hpp.
+#include "run.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace dcdc {
+namespace {
+
+std::string describe_tile(Tile tile) {
+    return "(" + std::to_string(tile.x) + ", " + std::to_string(tile.y) + ")";
+}
+
+void validate_floor(const Floor& floor, const char* caller) {
+    if (floor.grid.rows.empty()) {
+        throw std::runtime_error(std::string(caller) + ": the floor has no grid rows");
+    }
+    if (is_solid(floor.grid, floor.entry)) {
+        throw std::runtime_error(std::string(caller) + ": the floor entry " + describe_tile(floor.entry) + " is not walkable");
+    }
+    if (is_solid(floor.grid, floor.boss)) {
+        throw std::runtime_error(std::string(caller) + ": the floor boss tile " + describe_tile(floor.boss) + " is not walkable");
+    }
+    unsigned bosses = 0;
+    for (const Spawn& spawn : floor.spawns) {
+        if (is_solid(floor.grid, spawn.tile)) {
+            throw std::runtime_error(std::string(caller) + ": spawn '" + spawn.definition + "' at " +
+                                     describe_tile(spawn.tile) + " is not walkable");
+        }
+        if (spawn.boss) ++bosses;
+    }
+    if (bosses > 1) {
+        throw std::runtime_error(std::string(caller) + ": a floor can define at most one boss spawn");
+    }
+}
+
+const ActorDefinition& require_definition(const Catalogue& catalogue, const std::string& id) {
+    const auto found = catalogue.actors.find(id);
+    if (found == catalogue.actors.end()) {
+        throw std::runtime_error("run: floor spawn references unknown definition '" + id + "'");
+    }
+    return found->second;
+}
+
+// Instantiate the floor's spawn list in declared order, allocating IDs monotonically.
+void add_spawns(World& world, const Catalogue& catalogue, Id& next_entity_id) {
+    for (const Spawn& spawn : world.floor.spawns) {
+        const ActorDefinition& definition = require_definition(catalogue, spawn.definition);
+        if (definition.kind != ActorKind::enemy) {
+            throw std::runtime_error("run: floor spawn '" + spawn.definition + "' is not an enemy definition");
+        }
+        // Earlier spawns are already in the map, so this also rejects two spawns on one tile.
+        for (const auto& entry : world.entities) {
+            if (same_tile(entry.second.position, spawn.tile)) {
+                throw std::runtime_error("run: spawn '" + spawn.definition + "' at " + describe_tile(spawn.tile) +
+                                         " overlaps another actor");
+            }
+        }
+        Entity entity = spawn_entity(next_entity_id++, definition, spawn.tile);
+        entity.boss = spawn.boss;
+        world.entities.emplace(entity.id, entity);
+    }
+}
+
+void initialize_loadout(Run& run, const ActorDefinition& character) {
+    run.loadout.active_slot = 0;
+    for (std::size_t index = 0; index < character.weapons.size() && index < run.loadout.weapons.size(); ++index) {
+        Item item;
+        item.id = static_cast<Id>(index + 1);
+        item.definition = character.weapons[index];
+        run.loadout.weapons[index] = item;
+    }
+}
+
+} // namespace
+
+Run start_run(Id id, std::uint64_t seed, const ActorDefinition& character,
+              const Catalogue& catalogue, Floor floor) {
+    if (character.kind != ActorKind::player) {
+        throw std::runtime_error("run: character '" + character.id + "' is not a player definition");
+    }
+    validate_floor(floor, "run");
+
+    Run run{};
+    run.id = id;
+    run.floor_id = 1;
+    run.seed = seed;
+    run.world.floor = std::move(floor);
+    run.next_entity_id = 1;
+    run.player_id = run.next_entity_id++;
+
+    const Entity player = spawn_entity(run.player_id, character, run.world.floor.entry);
+    run.world.entities.emplace(player.id, player);
+    initialize_loadout(run, character);
+    add_spawns(run.world, catalogue, run.next_entity_id);
+    return run;
+}
+
+void advance_floor(Run& run, const Catalogue& catalogue, Floor next) {
+    validate_floor(next, "run");
+    const auto player = run.world.entities.find(run.player_id);
+    if (player == run.world.entities.end()) {
+        throw std::runtime_error("run: the active run has no player to carry to the next floor");
+    }
+
+    // Health, definition, loadout and ID allocation survive the transition.
+    Entity carried = player->second;
+    carried.position = next.entry;
+    carried.cooldown_remaining = 0;
+
+    run.world.entities.clear();
+    run.world.entities.emplace(carried.id, carried);
+    run.world.floor = std::move(next);
+    ++run.floor_id;
+    run.player_attack_cooldown = 0;
+    run.floor_cleared = false;
+    add_spawns(run.world, catalogue, run.next_entity_id);
+}
+
+GameView describe_run(const Run& run, const Catalogue& catalogue, Id tick,
+                      const std::vector<std::string>& characters, Phase phase) {
+    GameView view;
+    view.phase = phase;
+    view.tick = tick;
+    view.run_id = run.id;
+    view.floor_id = run.floor_id;
+    view.floor = run.world.floor.grid;
+    view.player_id = run.player_id;
+    view.characters = characters;
+    view.entities.reserve(run.world.entities.size());
+    // std::map iteration publishes actors in ascending ID order.
+    for (const auto& entry : run.world.entities) view.entities.push_back(describe_entity(entry.second));
+
+    for (unsigned slot = 0; slot < run.loadout.weapons.size(); ++slot) {
+        const Item* item = weapon_at(run.loadout, slot);
+        if (item == nullptr) continue;
+        const WeaponDefinition* weapon = find_weapon(catalogue, item->definition);
+        if (weapon == nullptr) continue;
+        WeaponView entry;
+        entry.slot = slot;
+        entry.definition = weapon->id;
+        entry.kind = weapon->kind;
+        entry.damage = weapon->damage;
+        entry.range = weapon->range;
+        entry.cooldown_ticks = weapon->cooldown_ticks;
+        view.weapons.push_back(entry);
+    }
+
+    view.active_weapon_slot =
+        active_weapon(run.loadout) == nullptr ? -1 : static_cast<int>(run.loadout.active_slot);
+
+    const auto player = run.world.entities.find(run.player_id);
+    view.player_health = player == run.world.entities.end() ? 0 : player->second.hp;
+    view.ticks_until_attack = run.player_attack_cooldown;
+    view.exit_available = exit_unlocked(run);
+    return view;
+}
+
+} // namespace dcdc
