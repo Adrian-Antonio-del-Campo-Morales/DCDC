@@ -1,0 +1,303 @@
+import type { Decoded } from "./connection";
+import { applyDelta as mergeSharedDelta } from "./protocol-v2";
+import type {
+  ClientMessage, Delta, Floor, GameActor, GameEnvelope, GamePhase, GameView, Intent, Snapshot, Weapon,
+} from "./protocol-v2";
+
+
+/** Browser side of the v2 game contract for the two-floor expedition.
+ *
+ * The wire shapes live in src/protocol-v2.ts, whose fixtures are contracts/expedition-v2.json;
+ * that module is the single copy of the contract. This one adds the strict decoder, the delta
+ * merge entry point and the view helpers the renderer, input and HUD share.
+ *
+ * Missing v2 fields are treated as absent, so the current v1 host still decodes: such a view
+ * has no weapons, no exit and only the selection/running phases. Combat controls stay
+ * disabled because the server never advertises a weapon.
+ */
+
+export { PROTOCOL_VERSION } from "./protocol-v2";
+export type { Floor, GameActor, GamePhase, GameView, Weapon } from "./protocol-v2";
+
+export type GameSnapshot = Snapshot;
+export type GameDelta = Delta;
+export type GameMessage = Snapshot | Delta;
+export type GameIntent = Intent;
+export type GameClientMessage = ClientMessage;
+
+const LABELS: Readonly<Record<string, string>> = {
+  wanderer: "Wanderer",
+  sentinel: "Sentinel",
+  warden: "Warden",
+  "iron-sword": "Iron sword",
+  "short-bow": "Short bow",
+};
+
+/** Human label for a character, enemy or weapon definition published by the engine. */
+export function labelFor(definition: string): string {
+  const known = LABELS[definition];
+  if (known !== undefined) return known;
+  return definition.charAt(0).toUpperCase() + definition.slice(1).replace(/[-_]+/g, " ");
+}
+
+type JsonObject = { [key: string]: unknown };
+
+function fail(path: string, expectation: string): never {
+  throw new Error(`Invalid server message: ${path} must be ${expectation}`);
+}
+
+function asObject(value: unknown, path: string): JsonObject {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) fail(path, "an object");
+  return value as JsonObject;
+}
+
+function asArray(value: unknown, path: string): unknown[] {
+  if (!Array.isArray(value)) fail(path, "an array");
+  return value;
+}
+
+function asInteger(value: unknown, path: string, minimum: number): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < minimum) {
+    fail(path, `a safe integer >= ${minimum}`);
+  }
+  return value;
+}
+
+function asText(value: unknown, path: string): string {
+  if (typeof value !== "string" || value.length === 0) fail(path, "a non-empty string");
+  return value;
+}
+
+function asBoolean(value: unknown, path: string): boolean {
+  if (typeof value !== "boolean") fail(path, "a boolean");
+  return value;
+}
+
+function optional<T>(value: unknown, read: (input: unknown) => T, fallback: T): T {
+  return value === undefined || value === null ? fallback : read(value);
+}
+
+function decodeActor(value: unknown, path: string): GameActor {
+  const actor = asObject(value, path);
+  const kind = actor.kind;
+  if (kind !== "player" && kind !== "enemy") fail(`${path}.kind`, '"player" or "enemy"');
+  return {
+    id: asInteger(actor.id, `${path}.id`, 1),
+    kind,
+    boss: actor.boss === undefined ? false : asBoolean(actor.boss, `${path}.boss`),
+    definition: asText(actor.definition, `${path}.definition`),
+    x: asInteger(actor.x, `${path}.x`, 0),
+    y: asInteger(actor.y, `${path}.y`, 0),
+    hp: asInteger(actor.hp, `${path}.hp`, 0),
+  };
+}
+
+function decodeFloor(value: unknown, path: string): Floor {
+  const floor = asObject(value, path);
+  const rows = asArray(floor.rows, `${path}.rows`).map((entry, index) => {
+    if (typeof entry !== "string" || entry.length === 0) {
+      fail(`${path}.rows[${index}]`, "a non-empty string");
+    }
+    return entry;
+  });
+  if (rows.length === 0) fail(`${path}.rows`, "at least one row");
+  const columns = rows[0].length;
+  for (const [index, row] of rows.entries()) {
+    if (row.length !== columns) fail(`${path}.rows[${index}]`, `a row of ${columns} tiles`);
+  }
+  return { rows };
+}
+
+function decodeWeapon(value: unknown, path: string): Weapon {
+  const weapon = asObject(value, path);
+  const kind = weapon.kind;
+  if (kind !== "melee" && kind !== "ranged") fail(`${path}.kind`, '"melee" or "ranged"');
+  return {
+    slot: asInteger(weapon.slot, `${path}.slot`, 0),
+    definition: asText(weapon.definition, `${path}.definition`),
+    kind,
+    damage: asInteger(weapon.damage, `${path}.damage`, 0),
+    range: asInteger(weapon.range, `${path}.range`, 0),
+    cooldownTicks: asInteger(weapon.cooldownTicks, `${path}.cooldownTicks`, 0),
+  };
+}
+
+function decodePhase(value: unknown): GamePhase {
+  if (value !== "selection" && value !== "running" && value !== "victory" && value !== "defeat") {
+    fail("phase", '"selection", "running", "victory" or "defeat"');
+  }
+  return value;
+}
+
+function decodeEnvelope(message: JsonObject): GameEnvelope {
+  const nullable = (value: unknown, path: string): number | null =>
+    value === null ? null : asInteger(value, path, 0);
+  return {
+    session: asInteger(message.session, "session", 1),
+    runId: nullable(message.runId, "runId"),
+    floorId: nullable(message.floorId, "floorId"),
+    tick: asInteger(message.tick, "tick", 0),
+    revision: asInteger(message.revision, "revision", 1),
+    ack: asInteger(message.ack, "ack", 0),
+  };
+}
+
+function decodeView(message: JsonObject): GameView {
+  const entities = asArray(message.entities, "entities")
+    .map((entry, index) => decodeActor(entry, `entities[${index}]`));
+  const playerId = message.playerId === null || message.playerId === undefined
+    ? null
+    : asInteger(message.playerId, "playerId", 1);
+  const player = playerId === null ? null : entities.find((actor) => actor.id === playerId) ?? null;
+  return {
+    phase: decodePhase(message.phase),
+    floor: message.floor === null || message.floor === undefined ? null : decodeFloor(message.floor, "floor"),
+    playerId,
+    characters: asArray(message.characters, "characters")
+      .map((entry, index) => asText(entry, `characters[${index}]`)),
+    entities,
+    weapons: optional(message.weapons, (value) =>
+      asArray(value, "weapons").map((entry, index) => decodeWeapon(entry, `weapons[${index}]`)), []),
+    activeWeaponSlot: optional(message.activeWeaponSlot, (value) =>
+      asInteger(value, "activeWeaponSlot", -1), -1),
+    playerHealth: optional(message.playerHealth, (value) =>
+      asInteger(value, "playerHealth", 0), player?.hp ?? 0),
+    ticksUntilAttack: optional(message.ticksUntilAttack, (value) =>
+      asInteger(value, "ticksUntilAttack", 0), 0),
+    exitAvailable: optional(message.exitAvailable, (value) => asBoolean(value, "exitAvailable"), false),
+  };
+}
+
+function decodeViewDelta(value: unknown): Partial<GameView> {
+  const view = asObject(value, "delta.view");
+  const partial: Partial<GameView> = {};
+  if (view.phase !== undefined) partial.phase = decodePhase(view.phase);
+  if (view.floor !== undefined) {
+    partial.floor = view.floor === null ? null : decodeFloor(view.floor, "delta.view.floor");
+  }
+  if (view.playerId !== undefined) {
+    partial.playerId = view.playerId === null ? null : asInteger(view.playerId, "delta.view.playerId", 1);
+  }
+  if (view.characters !== undefined) {
+    partial.characters = asArray(view.characters, "delta.view.characters")
+      .map((entry, index) => asText(entry, `delta.view.characters[${index}]`));
+  }
+  if (view.entities !== undefined) {
+    partial.entities = asArray(view.entities, "delta.view.entities")
+      .map((entry, index) => decodeActor(entry, `delta.view.entities[${index}]`));
+  }
+  if (view.weapons !== undefined) {
+    partial.weapons = asArray(view.weapons, "delta.view.weapons")
+      .map((entry, index) => decodeWeapon(entry, `delta.view.weapons[${index}]`));
+  }
+  if (view.activeWeaponSlot !== undefined) {
+    partial.activeWeaponSlot = asInteger(view.activeWeaponSlot, "delta.view.activeWeaponSlot", -1);
+  }
+  if (view.playerHealth !== undefined) {
+    partial.playerHealth = asInteger(view.playerHealth, "delta.view.playerHealth", 0);
+  }
+  if (view.ticksUntilAttack !== undefined) {
+    partial.ticksUntilAttack = asInteger(view.ticksUntilAttack, "delta.view.ticksUntilAttack", 0);
+  }
+  if (view.exitAvailable !== undefined) {
+    partial.exitAvailable = asBoolean(view.exitAvailable, "delta.view.exitAvailable");
+  }
+  return partial;
+}
+
+/** Decode one socket payload into a validated game message or a transport fault. */
+export function decodeGameMessage(text: string): Decoded<GameMessage> {
+  if (typeof text !== "string") throw new Error("Invalid server message: payload must be text");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error("Invalid server message: payload must be JSON");
+  }
+  const message = asObject(parsed, "message");
+  switch (message.type) {
+    case "snapshot": {
+      const envelope = decodeEnvelope(message);
+      const snapshot: GameSnapshot = { type: "snapshot", ...envelope, ...decodeView(message) };
+      return { kind: "snapshot", session: envelope.session, ack: envelope.ack, message: snapshot };
+    }
+    case "delta": {
+      const envelope = decodeEnvelope(message);
+      const delta: GameDelta = {
+        type: "delta",
+        ...envelope,
+        baseRevision: asInteger(message.baseRevision, "delta.baseRevision", 0),
+        upsert: asArray(message.upsert, "delta.upsert")
+          .map((entry, index) => decodeActor(entry, `delta.upsert[${index}]`)),
+        remove: asArray(message.remove, "delta.remove")
+          .map((entry, index) => asInteger(entry, `delta.remove[${index}]`, 1)),
+        view: message.view === undefined || message.view === null ? null : decodeViewDelta(message.view),
+      };
+      return { kind: "delta", session: envelope.session, message: delta };
+    }
+    case "error": {
+      const code = message.code;
+      if (code !== "unsupportedVersion" && code !== "invalidMessage") {
+        fail("error.code", '"unsupportedVersion" or "invalidMessage"');
+      }
+      return { kind: "error", code, message: null };
+    }
+    default:
+      return fail("message.type", '"snapshot", "delta" or "error"');
+  }
+}
+
+/** Apply one decoded delta atomically. Return null if its baseline is incompatible.
+ * The shared contract owns the merge rule: session, run, floor, base revision and a newer
+ * revision must all agree before any field is replaced.
+ */
+export function applyGameDelta(current: GameSnapshot, delta: GameDelta): GameSnapshot | null {
+  return mergeSharedDelta(current, delta);
+}
+
+/** Keep the last two coherent views and ask for one snapshot after a mismatch. */
+export class GameClientState {
+  private history: GameSnapshot[] = [];
+  private awaitingSnapshot = false;
+
+  /** Install a full baseline. New geometry and a new phase discard interpolation history. */
+  replace(snapshot: GameSnapshot): void {
+    this.history = [snapshot];
+    this.awaitingSnapshot = false;
+  }
+
+  /** Return requestResync only on the first mismatch until replace() succeeds. */
+  update(delta: GameDelta): "applied" | "requestResync" | "waiting" {
+    if (this.awaitingSnapshot) return "waiting";
+    const current = this.history[this.history.length - 1];
+    if (!current) {
+      this.awaitingSnapshot = true;
+      return "requestResync";
+    }
+    const next = applyGameDelta(current, delta);
+    if (!next) {
+      this.awaitingSnapshot = true;
+      return "requestResync";
+    }
+    this.history = [current, next];
+    return "applied";
+  }
+
+  /** Return the previous and latest accepted views, oldest first. */
+  views(): readonly GameSnapshot[] {
+    return this.history;
+  }
+}
+
+export function playerOf(view: GameView): GameActor | null {
+  if (view.playerId === null) return null;
+  return view.entities.find((actor) => actor.id === view.playerId) ?? null;
+}
+
+export function bossOf(view: GameView): GameActor | null {
+  return view.entities.find((actor) => actor.boss) ?? null;
+}
+
+export function activeWeaponOf(view: GameView): Weapon | null {
+  return view.weapons.find((weapon) => weapon.slot === view.activeWeaponSlot) ?? null;
+}

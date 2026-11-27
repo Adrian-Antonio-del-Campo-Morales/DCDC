@@ -1,7 +1,25 @@
-<!--
-Browser entry page for the local game client. Provide the HTML canvas for the isometric
-world and the page elements used by menus and indicators.
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>DCDC — Expedition</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <main class="stage">
+      <canvas id="world" aria-label="Isometric dungeon view"></canvas>
+      <aside id="hud"></aside>
+      <div id="screen" class="screen" hidden></div>
+    </main>
+    <script type="module">
+      import { startClient } from "/src/main.ts";
 
-The TypeScript client connects these elements to input and engine updates. styles.css
-controls their layout.
--->
+      // The host listens on loopback. Override with ?ws=ws://host:port/ for a test peer.
+      const query = new URLSearchParams(window.location.search);
+      const url = query.get("ws") ?? "ws://127.0.0.1:8765/";
+      const shutdown = startClient(document, url);
+      window.addEventListener("pagehide", shutdown, { once: true });
+    </script>
+  </body>
+</html>

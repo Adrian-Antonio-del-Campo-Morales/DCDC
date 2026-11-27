@@ -1,0 +1,185 @@
+# Browser client
+
+TypeScript client for DCDC. It plays the two-floor expedition (selection, exploration,
+combat, weapon switching, the floor boss, the exit, victory and defeat) and still speaks the
+v1 first-slice contract when pointed at the older fixture-only host.
+
+The canvas draws only what the server publishes. The keyboard never moves the player locally:
+it sends intents and every position, health value, death and weapon change arrives in a
+published view. See [docs/parallel-start.md](../docs/parallel-start.md) for the shared
+contract and [docs/protocol-v2.md](../docs/protocol-v2.md) for the v2 semantics.
+
+## Play
+
+Two terminals, both from `frontend/`:
+
+```sh
+npm ci
+npm run host:demo   # stand-in host on ws://127.0.0.1:8765/
+npm run dev         # client on http://127.0.0.1:5173/
+```
+
+Open <http://127.0.0.1:5173/>, pick `Wanderer` and play. `host:demo` is a scripted stand-in
+(`tests/dev-host.ts` over `tests/host-sim.ts`), not the engine: it exists so the expedition is
+playable in a browser without building the native host. Point the page elsewhere with
+`?ws=ws://127.0.0.1:9000/`.
+
+## Controls
+
+| Key | Action |
+| --- | --- |
+| `W A S D` or arrows | Move one tile in that direction. |
+| `Space` or `J` | Attack in the direction the player last moved (the facing direction). |
+| `1` / `2` | Select the weapon in that slot; `Q` cycles through the loadout. |
+| `Enter` or `F` | Use the exit, which turns from `SEALED` to `EXIT` once the floor is cleared. |
+| `Play again` | After victory or defeat, reload into a fresh selection. |
+
+The HUD repeats the same legend, so the page is playable without this file. It shows phase,
+session, run, floor and tick, the player and tile, health with a bar, the loadout with the
+active slot highlighted, attack readiness, exit state, boss health and the threat count.
+
+Movement is intent based and cardinal: holding a key keeps the same direction and repeats
+until it is released, and releasing a key, blurring the window or hiding the tab sends
+`setMovement(0, 0)` so nothing keeps moving in the background.
+
+## Commands
+
+Run from `frontend/`:
+
+| Command | Purpose |
+| --- | --- |
+| `npm ci` | Install the toolchain and test dependencies. |
+| `npm run dev` | Serve the client on <http://127.0.0.1:5173>. |
+| `npm run host:demo` | Scripted stand-in host on `ws://127.0.0.1:8765/` for playing in a browser. |
+| `npm run host:native` | Real engine host from `build/host-agent/`, with the MSYS2 runtime on `PATH`. Arguments after `--` go to `dcdc_host`, e.g. `-- --scenario expedition --seed 8`. |
+| `npm run typecheck` | TypeScript in strict mode, no emit. |
+| `npm run build` | Type-check, then produce the static bundle in `dist/`. |
+| `npm test` | Playwright suite; starts a Vite dev server and a scripted WebSocket peer. |
+| `npm run test:native` | Playwright route against the real host socket. Skips with a message when no host is listening. |
+| `npm run test:browsers` | Download the Chromium build Playwright uses. |
+
+## Layout
+
+| File | Responsibility |
+| --- | --- |
+| `src/protocol-v2.ts` | Shared v2 wire contract and the delta merge rule (`Snapshot`, `Delta`, `GameView`, intents). Owned with the fixtures, not by this client. |
+| `src/game.ts` | Re-exports the shared v2 shapes for the browser, adds the strict decoder for untrusted payloads, `GameClientState` (two coherent views, one resync per mismatch), the merge entry point and the view helpers (`playerOf`, `bossOf`, `activeWeaponOf`, `labelFor`). |
+| `src/connection.ts` | One session-bound socket: versioned `hello`, sequenced commands, one resync, reconnect with 500 ms backoff up to 4 s. The payload decoder is injected, so this module never learns the game shapes. |
+| `src/input.ts` | Maps key transitions to intents (movement, attack with the facing direction, weapon slot, exit) and releases held movement on key-up, blur and tab hide. |
+| `src/renderer.ts` | 2:1 isometric projection, a camera that follows the player and clamps to the floor, tile culling, procedural floor and walls, depth-sorted actors with a tie-breaker, boss crown and nameplate, health badges, and the `SEALED`/`EXIT` gate. |
+| `src/ui.ts` | HUD, control legend and the selection/victory/defeat screens. Rebuilds only the parts that changed, so repeated updates do not accumulate handlers. |
+| `src/main.ts` | Wires socket, state, input, HUD and animation frame; falls back to protocol v1 once when a pre-v2 host rejects the handshake. |
+| `tests/page.ts` | Shared harness for the browser specs: the `data-role` HUD locator, the `peer` fixture that starts and closes one scripted peer per test, the `openGame`/`selectWanderer` steps and the `snapshotOf`/`deltaOf` decoders. It holds no assertions. |
+
+## Contract notes
+
+- Messages are processed by identity and revision: a delta applies only when `session`,
+  `runId`, `floorId` and `baseRevision` match the baseline and `revision` is newer. Anything
+  else produces exactly one `resync` request and deltas are ignored until the snapshot arrives.
+- A floor change, a phase change and a new run always arrive as full snapshots, so the
+  renderer replaces the geometry and drops the interpolation history instead of blending
+  actors across floors.
+- The availability of actions comes from the server. `ticksUntilAttack > 0` shows a cooldown,
+  a missing weapon disables attacking, and the exit legend only invites `Enter` once
+  `exitAvailable` is true.
+- **Known contract gap:** `GameView` carries `exitAvailable` but no exit coordinates. The
+  native engine allows advancement from any tile after the first boss falls. The HUD shows availability. The scripted demo can also draw an exit glyph.
+
+- A v1 host still decodes: the v2 decoder treats missing `weapons`, `playerHealth`,
+  `ticksUntilAttack` and `exitAvailable` as absent, so such a view has no loadout, a sealed
+  exit and only the `selection`/`running` phases. Combat controls stay inert because the
+  server never advertises a weapon.
+- One decoder and one client state serve both versions. The v1 sandbox is decoded by the same
+  tolerant v2 decoder and merged by the same revision rules, so there is no second copy of the
+  contract to keep in step.
+
+## Tests
+
+`npm test` runs Chromium against `tests/test-peer.ts`, a scripted WebSocket host over
+`tests/host-sim.ts`. It is a test double, not the real host: it publishes one delta per
+accepted intent instead of the native tick cadence, and it lets a test push an exact delta,
+hurt the player or drop the socket.
+
+Both browser specs import `tests/page.ts`, the shared harness: the `hud` locator for a
+`data-role` field, the `peer` fixture that starts one scripted peer per test and closes it
+afterwards, the `openGame` and `selectWanderer` opening steps, and the `snapshotOf`/`deltaOf`
+decoders that run a payload through `decodeGameMessage` and unwrap it for the assertions.
+Because the peer is a fixture, the unit checks that need no socket never start one.
+
+`tests/game.spec.ts` keeps the eight first-slice checks: message validation, one resync on a
+mismatch, the isometric projection, character selection and floor drawing, movement that only
+follows published positions, stale-delta recovery, held-key release on blur, and reconnection
+that keeps the run and discards old input. The two unit checks replay the frozen v1 messages of
+`contracts/first-slice.json` through the decoder and client state the page actually runs, which
+is also the path the v1 fallback takes.
+
+`tests/expedition.spec.ts` adds the expedition checks:
+
+- Weapon switching and killing the sentinel with two melee hits; the enemy colour disappears
+  from the canvas.
+- The exit stays `Sealed` until the floor is cleared, then opens; walking into it and pressing
+  `Enter` reaches floor 2, and clearing the boss wins the expedition.
+- The defeat screen appears when the engine publishes `defeat`.
+- Reconnection in the middle of combat keeps health and the active weapon, and a key held
+  across the cut is dropped instead of replayed into the new session.
+- (unit) A floor change replaces the geometry, keeps one view, and rejects a delta from the
+  previous floor.
+- (unit) The shared fixtures in `contracts/expedition-v2.json` decode, merge in order
+  (`running` → `attacked` → `switched` → `bossDefeated`), reject the stale floor delta and
+  satisfy the client-message types.
+- (unit) Malformed payloads (unknown phase, weapon kind or damage, negative health, ragged
+  floor, unknown actor kind, non-JSON) are rejected before they reach the client.
+
+## Native-host route (`npm run test:native`)
+
+`tests/native.spec.ts` runs the same browser against the real host socket at
+`ws://127.0.0.1:8765/` (override with `DCDC_HOST_URL`) and reads only what the engine
+publishes. It never starts a peer, so nothing is scripted or assumed about positions beyond
+the frozen fixture floor.
+
+Start the engine in one terminal with `npm run host:native`, which runs
+`build/host-agent/dcdc_host.exe` from the repository root with `C:/msys64/mingw64/bin` on
+`PATH`, so `libwebsockets.dll` resolves:
+
+```sh
+npm run host:native                                  # fixture floor, seed 1, port 8765
+npm run host:native -- --scenario expedition --seed 8
+```
+
+With no arguments it starts the fixture floor this route expects. Then run `npm run test:native`
+in another terminal. The route selects a character and plays, so the host keeps that run: stop
+it with `Ctrl+C` and start it again before every rerun, or the route fails at the selection
+precondition.
+
+Preconditions: the host is running, and it is in the selection phase. The scripted
+`npm run host:demo` binds the same URL and keeps its run, so stop it before this route:
+otherwise it answers and the route fails at the selection precondition instead of skipping.
+
+What it does:
+
+1. Selects `wanderer`, then checks run 1, floor 1 and the player at (1, 1) from the published
+   view.
+2. Holds right and waits for the HUD tile to become (2, 1), then asserts the published tick
+   advanced first: the client cannot move itself, so the step came from the engine.
+3. Keeps right held against the sentinel at (3, 1) and waits for **12 published ticks** (two
+   movement attempts at the real six-tick cadence) before confirming the tile is still
+   (2, 1). Checks are synchronised with published ticks, not wall-clock sleeps.
+4. Walks to the corridor at (1, 3), where two free tiles lie to the right, and holds right
+   there while closing the live socket from inside the page. The socket is tracked by a test
+   `addInitScript` wrapper, so the client needs no test hook.
+5. Waits for a new session, checks the run is still 1, and takes the recovery position from
+   the snapshot itself, because the tick at which the cut lands can vary. The player may have
+   one legitimate step in flight; a direction that survived the drop would have run the
+   two-tile corridor to its end during the reconnect delay, so recovery must stay within one
+   tile of the pre-cut position.
+6. Watches the tile for two more movement opportunities without sending input, and fails as
+   soon as the player moves.
+7. Releases the held key, presses a fresh direction, and requires exactly one step in
+   response.
+
+Without a listening host the suite prints the URL it tried and reports one skipped test, so a
+missing binary is obvious instead of a 30-second timeout.
+
+## Expedition integration test
+
+Run `npm run test:expedition` after building the native host. The scenario launches its own process, plays both generated floors using keyboard input, checks victory, returns to selection, and starts a second run. The default seed is 2. Set `DCDC_HOST_EXE` to the absolute binary path when building outside `build/host-agent/`. The fixed-floor route above uses a separately running host. Run `npm run test:browsers` once to provision Chromium.

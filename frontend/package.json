@@ -1,0 +1,25 @@
+{
+  "name": "dcdc-frontend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "host:demo": "node tests/dev-host.ts",
+    "host:native": "node tests/native-host.ts",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "playwright test",
+    "test:native": "playwright test --config playwright.native.config.ts",
+    "test:expedition": "playwright test --config playwright.expedition.config.ts",
+    "test:browsers": "playwright install chromium"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.56.1",
+    "@types/node": "^24.10.1",
+    "@types/ws": "^8.18.1",
+    "typescript": "^5.9.3",
+    "vite": "^7.1.12",
+    "ws": "^8.18.3"
+  }
+}

@@ -1,0 +1,314 @@
+// Expedition checks: weapon switching, combat damage, the floor exit, the boss fight, the
+// victory and defeat screens, and reconnection in the middle of combat. They run against the
+// scripted peer in test-peer.ts, which owns the rules the client must not.
+
+import { readFileSync } from "node:fs";
+
+import type { Page } from "@playwright/test";
+import {
+  GameClientState, applyGameDelta, bossOf, decodeGameMessage,
+  type GameClientMessage, type GameDelta, type GameSnapshot,
+} from "../src/game";
+import {
+  deltaOf, expect, hud, openGame, selectWanderer, snapshotOf, test,
+} from "./page";
+
+/** Count canvas pixels for one actor colour, so removal is visible in the drawing too. */
+async function countColour(page: Page, colour: "enemy" | "boss"): Promise<number> {
+  return page.evaluate((name) => {
+    const canvas = document.querySelector<HTMLCanvasElement>("#world");
+    const context = canvas?.getContext("2d");
+    if (!canvas || !context) return 0;
+    const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
+    let count = 0;
+    for (let index = 0; index < data.length; index += 4) {
+      if (data[index + 3] === 0) continue;
+      const r = data[index];
+      const g = data[index + 1];
+      const b = data[index + 2];
+      if (name === "enemy" && r > 190 && g < 160 && b < 150) count += 1;
+      if (name === "boss" && r > 220 && g > 170 && b < 120) count += 1;
+    }
+    return count;
+  }, colour);
+}
+
+test("switches weapons and cuts down the sentinel", async ({ page, peer }) => {
+  await openGame(page, peer);
+  await selectWanderer(page);
+
+  await test.step("shows the loadout the server published", async () => {
+    await expect(hud(page, "weapon")).toHaveText("Iron sword");
+    await expect(hud(page, "weapons")).toContainText("Iron sword");
+    await expect(hud(page, "weapons")).toContainText("Short bow");
+    await expect(hud(page, "attack")).toHaveText("Ready");
+  });
+
+  await test.step("switches with the number keys and with Q", async () => {
+    await page.keyboard.press("2");
+    await expect(hud(page, "weapon")).toHaveText("Short bow");
+    expect(peer.view().activeWeaponSlot).toBe(1);
+
+    await page.keyboard.press("q");
+    await expect(hud(page, "weapon")).toHaveText("Iron sword");
+    expect(peer.view().activeWeaponSlot).toBe(0);
+  });
+
+  await test.step("damages and then removes the enemy", async () => {
+    await page.keyboard.press("ArrowRight");
+    await expect(hud(page, "tile")).toHaveText("2, 1");
+    const enemy = () => peer.view().entities.find((actor) => actor.kind === "enemy");
+    expect(enemy()?.hp).toBe(5);
+
+    await page.keyboard.press("Space");
+    await expect.poll(() => enemy()?.hp).toBe(1);
+    await expect(hud(page, "threats")).toHaveText("1");
+    await expect.poll(() => countColour(page, "enemy")).toBeGreaterThan(20);
+
+    await page.keyboard.press("Space");
+    await expect.poll(() => peer.view().entities.some((actor) => actor.kind === "enemy")).toBe(false);
+    await expect(hud(page, "threats")).toHaveText("0");
+    await expect.poll(() => countColour(page, "enemy")).toBe(0);
+  });
+});
+
+test("keeps the exit sealed until the floor is cleared, then wins the expedition", async ({ page, peer }) => {
+  await openGame(page, peer);
+  await selectWanderer(page);
+
+  await test.step("ignores the exit command while the floor is sealed", async () => {
+    await expect(hud(page, "exit")).toHaveText("Sealed");
+    peer.clearReceived();
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(100);
+    expect(peer.commands().filter((command) => command.intent.kind === "advanceFloor")).toHaveLength(0);
+  });
+
+  await test.step("opens the exit when the floor is cleared", async () => {
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("Space");
+    await page.keyboard.press("Space");
+    await expect.poll(() => peer.view().entities.some((actor) => actor.kind === "enemy")).toBe(false);
+    await expect(hud(page, "exit")).toHaveText("Open — press Enter");
+  });
+
+  await test.step("replaces floor one without residual actors", async () => {
+    await page.keyboard.press("Enter");
+    await expect(hud(page, "floor")).toHaveText("2");
+    await expect(hud(page, "tile")).toHaveText("1, 1");
+    // Only floor two's boss and sentinel remain; the floor-one sentinel is gone.
+    await expect(hud(page, "threats")).toHaveText("2");
+    await expect(hud(page, "boss")).toHaveText("Warden · 12 HP");
+    expect(peer.view().entities.map((actor) => actor.id).sort()).toEqual([1, 3, 4]);
+    await expect.poll(() => countColour(page, "boss")).toBeGreaterThan(20);
+  });
+
+  await test.step("fights the boss and takes the exit", async () => {
+    for (let step = 0; step < 3; step += 1) await page.keyboard.press("ArrowRight");
+    await expect(hud(page, "tile")).toHaveText("4, 1");
+    await page.keyboard.press("ArrowRight");
+    await expect(hud(page, "tile")).toHaveText("4, 1");
+
+    const bossHp = () => peer.view().entities.find((actor) => actor.boss)?.hp;
+    await page.keyboard.press("Space");
+    await expect.poll(bossHp).toBe(8);
+    await page.keyboard.press("Space");
+    await expect.poll(bossHp).toBe(4);
+    await page.keyboard.press("Space");
+    await expect.poll(() => peer.view().entities.some((actor) => actor.boss)).toBe(false);
+    await expect(hud(page, "phase")).toHaveText("Victory");
+    await expect(page.locator("#screen")).toBeVisible();
+    await expect(hud(page, "screen-title")).toHaveText("Victory");
+    await page.getByRole("button", { name: "Play again" }).click();
+    await expect(hud(page, "phase")).toHaveText("Selection");
+    await selectWanderer(page);
+    await expect(hud(page, "run")).toHaveText("2");
+  });
+});
+
+test("shows the defeat screen when the engine publishes it", async ({ page, peer }) => {
+  await openGame(page, peer);
+  await selectWanderer(page);
+  await expect(hud(page, "health")).toHaveText("10");
+
+  peer.hurtPlayer(4);
+  await expect(hud(page, "health")).toHaveText("6");
+
+  peer.hurtPlayer(6);
+  await expect(hud(page, "phase")).toHaveText("Defeat");
+  await expect(hud(page, "health")).toHaveText("0");
+  await expect(page.locator("#screen")).toBeVisible();
+  await expect(hud(page, "screen-title")).toHaveText("Defeat");
+});
+
+test("keeps health and weapon across a reconnect and drops the held key", async ({ page, peer }) => {
+  await openGame(page, peer);
+  await selectWanderer(page);
+
+  await page.keyboard.press("2");
+  await expect(hud(page, "weapon")).toHaveText("Short bow");
+  peer.hurtPlayer(3);
+  await expect(hud(page, "health")).toHaveText("7");
+
+  await page.keyboard.press("Space");
+  await expect.poll(() => peer.view().entities.find((actor) => actor.kind === "enemy")?.hp).toBe(2);
+
+  const sessionBefore = peer.currentSession;
+  await page.keyboard.down("ArrowRight");
+  await expect(hud(page, "tile")).toHaveText("2, 1");
+
+  peer.terminate();
+  await expect.poll(() => peer.currentSession, { timeout: 15_000 }).toBeGreaterThan(sessionBefore);
+  await expect(hud(page, "status")).toHaveText("Connected", { timeout: 15_000 });
+
+  // Confirmed state survives: health, weapon slot and position.
+  await expect(hud(page, "health")).toHaveText("7");
+  await expect(hud(page, "weapon")).toHaveText("Short bow");
+  await expect(hud(page, "tile")).toHaveText("2, 1");
+  // The held direction is discarded: nothing is replayed into the new session.
+  expect(peer.commands().filter((command) => command.session === peer.currentSession)).toHaveLength(0);
+
+  await page.keyboard.up("ArrowRight");
+  await expect.poll(
+    () => peer.commands().filter((command) => command.session === peer.currentSession).length,
+  ).toBe(1);
+  const release = peer.commands().find((command) => command.session === peer.currentSession);
+  expect(release).toMatchObject({ seq: 1, runId: 1, intent: { kind: "setMovement", dx: 0, dy: 0 } });
+
+  await page.keyboard.press("ArrowLeft");
+  await expect(hud(page, "tile")).toHaveText("1, 1");
+});
+
+test.describe("expedition contract", () => {
+  const base = {
+    type: "snapshot",
+    session: 1,
+    runId: 1,
+    floorId: 1,
+    tick: 4,
+    revision: 3,
+    ack: 2,
+    phase: "running",
+    floor: { rows: ["#####", "#...#", "#.#.#", "#...#", "#####"] },
+    playerId: 1,
+    characters: ["wanderer"],
+    entities: [
+      { id: 1, kind: "player", boss: false, definition: "wanderer", x: 1, y: 1, hp: 10 },
+      { id: 2, kind: "enemy", boss: true, definition: "sentinel", x: 3, y: 1, hp: 5 },
+    ],
+    weapons: [{ slot: 0, definition: "iron-sword", kind: "melee", damage: 4, range: 1, cooldownTicks: 0 }],
+    activeWeaponSlot: 0,
+    playerHealth: 10,
+    ticksUntilAttack: 0,
+    exitAvailable: false,
+  };
+
+  function snapshot(patch: Record<string, unknown> = {}): GameSnapshot {
+    return snapshotOf({ ...base, ...patch }, "contract snapshot");
+  }
+
+  function delta(patch: Record<string, unknown> = {}): GameDelta {
+    return deltaOf({
+      type: "delta",
+      session: 1,
+      runId: 1,
+      floorId: 1,
+      tick: 4,
+      revision: 4,
+      ack: 2,
+      baseRevision: 3,
+      upsert: [],
+      remove: [],
+      ...patch,
+    }, "contract delta");
+  }
+
+  test("replaces geometry and clears interpolation when the floor changes", () => {
+    const state = new GameClientState();
+    state.replace(snapshot());
+    expect(state.views()).toHaveLength(1);
+
+    expect(state.update(delta({ upsert: [{ ...base.entities[0], x: 2, y: 1 }] }))).toBe("applied");
+    expect(state.views()).toHaveLength(2);
+    expect(state.views()[0]?.revision).toBe(3);
+
+    const secondFloor = snapshot({
+      floorId: 2,
+      revision: 9,
+      tick: 30,
+      floor: { rows: ["#######", "#.....#", "#.#...#", "#######"] },
+      entities: [{ id: 7, kind: "player", boss: false, definition: "wanderer", x: 1, y: 1, hp: 7 }],
+      playerId: 7,
+      playerHealth: 7,
+    });
+    state.replace(secondFloor);
+    expect(state.views()).toHaveLength(1);
+    expect(state.views()[0]?.entities.map((actor) => actor.id)).toEqual([7]);
+
+    // A delta from the previous floor cannot reach the new baseline.
+    expect(applyGameDelta(secondFloor, delta())).toBeNull();
+    expect(state.update(delta())).toBe("requestResync");
+    expect(state.update(delta())).toBe("waiting");
+  });
+
+  test("decodes the shared v2 fixtures and applies their deltas", () => {
+    const fixture = JSON.parse(
+      readFileSync(new URL("../../contracts/expedition-v2.json", import.meta.url), "utf8"),
+    ) as Record<string, unknown>;
+
+    expect(snapshotOf(fixture.selection).phase).toBe("selection");
+    expect(snapshotOf(fixture.selection).runId).toBeNull();
+
+    const running = snapshotOf(fixture.running);
+    expect(running.weapons.map((weapon) => weapon.slot)).toEqual([0, 1]);
+    expect(running.exitAvailable).toBe(false);
+    expect(bossOf(running)?.definition).toBe("warden");
+
+    let view = running;
+    for (const key of ["attacked", "switched", "bossDefeated"]) {
+      const next = applyGameDelta(view, deltaOf(fixture[key], key));
+      if (!next) throw new Error(`${key} must merge into the running view`);
+      view = next;
+    }
+    expect(view.entities.map((actor) => actor.id)).toEqual([1, 2]);
+    expect(view.activeWeaponSlot).toBe(1);
+    expect(view.playerHealth).toBe(8);
+    expect(view.exitAvailable).toBe(true);
+
+    const floorTwo = snapshotOf(fixture.floorTwo);
+    expect(floorTwo.floorId).toBe(2);
+    expect(floorTwo.floor?.rows).toEqual((fixture.floorTwo as GameSnapshot).floor?.rows);
+    // A delta from floor one never reaches the new floor's baseline.
+    expect(applyGameDelta(floorTwo, deltaOf(fixture.staleFloorDelta))).toBeNull();
+
+    expect(snapshotOf(fixture.victory).phase).toBe("victory");
+    expect(snapshotOf(fixture.defeat).phase).toBe("defeat");
+
+    const client = (["hello", "resync", "select", "move", "attack", "switchWeapon", "advanceFloor"] as const)
+      .map((key) => fixture[key] as GameClientMessage);
+    expect(client.map((message) => message.type)).toEqual([
+      "hello", "resync", "command", "command", "command", "command", "command",
+    ]);
+    expect(client[0]).toEqual({ type: "hello", version: 2 });
+    const select = client[2];
+    expect(select.type === "command" ? select.intent : null).toEqual({
+      kind: "selectCharacter", definition: "wanderer",
+    });
+  });
+
+  test("rejects payloads that break the expedition contract", () => {
+    const malformed: Record<string, unknown>[] = [
+      { ...base, phase: "paused" },
+      { ...base, weapons: [{ slot: 0, definition: "iron-sword", kind: "thrown", damage: 4, range: 1, cooldownTicks: 0 }] },
+      { ...base, weapons: [{ slot: 0, definition: "iron-sword", kind: "melee", damage: -1, range: 1, cooldownTicks: 0 }] },
+      { ...base, exitAvailable: "yes" },
+      { ...base, floor: { rows: ["####", "##"] } },
+      { ...base, entities: [{ id: 1, kind: "ghost", boss: false, definition: "wanderer", x: 1, y: 1, hp: 10 }] },
+      { ...base, playerHealth: -2 },
+    ];
+    for (const payload of malformed) {
+      expect(() => decodeGameMessage(JSON.stringify(payload)), JSON.stringify(payload)).toThrow(/Invalid server message/);
+    }
+    expect(() => decodeGameMessage("not json")).toThrow(/Invalid server message/);
+  });
+});

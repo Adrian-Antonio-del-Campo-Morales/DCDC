@@ -1,7 +1,358 @@
-import type { Intent, Snapshot } from "./protocol";
+import type { GameIntent, GameSnapshot, GameView, Weapon } from "./game";
+import { activeWeaponOf, bossOf, labelFor, playerOf } from "./game";
+
+type Layout = {
+  status: HTMLElement;
+  phase: HTMLElement;
+  session: HTMLElement;
+  run: HTMLElement;
+  floor: HTMLElement;
+  tick: HTMLElement;
+  player: HTMLElement;
+  tile: HTMLElement;
+  health: HTMLElement;
+  healthBar: HTMLElement;
+  healthTrack: HTMLElement;
+  weapon: HTMLElement;
+  weapons: HTMLElement;
+  attack: HTMLElement;
+  exit: HTMLElement;
+  boss: HTMLElement;
+  threats: HTMLElement;
+};
+
+type Screen = {
+  overlay: HTMLElement;
+  title: HTMLElement;
+  detail: HTMLElement;
+  characters: HTMLElement;
+  restart: HTMLElement;
+};
+
+const layouts = new WeakMap<HTMLElement, Layout>();
+const screens = new WeakMap<HTMLElement, Screen>();
+const healthPeaks = new WeakMap<HTMLElement, { runId: number | null; max: number }>();
+
+function describeStatus(status: string): string {
+  switch (status) {
+    case "connecting": return "Connecting to the engine…";
+    case "connected": return "Connected";
+    case "reconnecting": return "Connection lost. Recovering the expedition…";
+    case "disconnected": return "Disconnected";
+    case "error:unsupportedVersion": return "Unsupported protocol version.";
+    case "error:invalidMessage": return "The engine rejected a message.";
+    default: return status;
+  }
+}
+
+function connectionTone(status: string): string {
+  if (status === "connected") return "online";
+  if (status.startsWith("error:")) return "error";
+  if (status === "disconnected") return "offline";
+  return "pending";
+}
+
+function describeWeapon(weapon: Weapon): string {
+  const reach = weapon.kind === "melee" ? "reach" : "range";
+  return `${labelFor(weapon.definition)} — ${weapon.kind}, ${weapon.damage} dmg, ${reach} ${weapon.range}`;
+}
+
+function addField(doc: Document, list: HTMLDListElement, role: string, label: string): HTMLElement {
+  const row = doc.createElement("div");
+  row.className = "field";
+  row.dataset.field = role;
+  const term = doc.createElement("dt");
+  term.textContent = label;
+  const value = doc.createElement("dd");
+  value.dataset.role = role;
+  value.textContent = "—";
+  row.append(term, value);
+  list.append(row);
+  return value;
+}
+
+function section(doc: Document, title: string): { element: HTMLElement; body: HTMLElement } {
+  const element = doc.createElement("section");
+  element.className = "block";
+  const heading = doc.createElement("h2");
+  heading.textContent = title;
+  const body = doc.createElement("div");
+  body.className = "block__body";
+  element.append(heading, body);
+  return { element, body };
+}
+
+function createLayout(root: HTMLElement): Layout {
+  const doc = root.ownerDocument;
+  // The root is the dedicated HUD container; it never holds the canvas.
+  root.replaceChildren();
+  root.classList.add("hud");
+
+  const panel = doc.createElement("div");
+  panel.className = "panel";
+
+  const header = doc.createElement("header");
+  header.className = "masthead";
+  const title = doc.createElement("h1");
+  title.textContent = "DCDC";
+  const status = doc.createElement("p");
+  status.className = "status";
+  status.dataset.role = "status";
+  status.setAttribute("role", "status");
+  status.setAttribute("aria-live", "polite");
+  header.append(title, status);
+
+  const expedition = section(doc, "Expedition");
+  const details = doc.createElement("dl");
+  const phase = addField(doc, details, "phase", "Phase");
+  const session = addField(doc, details, "session", "Session");
+  const run = addField(doc, details, "run", "Run");
+  const floor = addField(doc, details, "floor", "Floor");
+  const tick = addField(doc, details, "tick", "Tick");
+  const player = addField(doc, details, "player", "Player");
+  const tile = addField(doc, details, "tile", "Tile");
+  expedition.body.append(details);
+
+  const vitals = section(doc, "Health");
+  const healthRow = doc.createElement("div");
+  healthRow.className = "health";
+  const health = doc.createElement("span");
+  health.className = "health__value";
+  health.dataset.role = "health";
+  health.textContent = "—";
+  const healthTrack = doc.createElement("div");
+  healthTrack.className = "health__track";
+  healthTrack.setAttribute("role", "progressbar");
+  healthTrack.setAttribute("aria-label", "Player health");
+  const healthBar = doc.createElement("div");
+  healthBar.className = "health__fill";
+  healthBar.dataset.role = "health-bar";
+  healthTrack.append(healthBar);
+  healthRow.append(health, healthTrack);
+  vitals.body.append(healthRow);
+
+  const armory = section(doc, "Weapons");
+  const weaponLine = doc.createElement("p");
+  weaponLine.className = "active-weapon";
+  const weapon = doc.createElement("span");
+  weapon.dataset.role = "weapon";
+  weapon.textContent = "—";
+  weaponLine.append("Active: ", weapon);
+  const weapons = doc.createElement("ol");
+  weapons.className = "weapons";
+  weapons.dataset.role = "weapons";
+  armory.body.append(weaponLine, weapons);
+
+  const objective = section(doc, "Objective");
+  const objectiveList = doc.createElement("dl");
+  const attack = addField(doc, objectiveList, "attack", "Attack");
+  const exit = addField(doc, objectiveList, "exit", "Exit");
+  const boss = addField(doc, objectiveList, "boss", "Boss");
+  const threats = addField(doc, objectiveList, "threats", "Threats");
+  objective.body.append(objectiveList);
+
+  const controls = section(doc, "Controls");
+  const controlList = doc.createElement("ul");
+  controlList.className = "controls";
+  for (const [keys, action] of [
+    ["WASD / arrows", "Move"],
+    ["Space or J", "Attack in the facing direction"],
+    ["1 / 2 or Q", "Switch weapon"],
+    ["Enter or F", "Use the exit when it opens"],
+  ] as const) {
+    const item = doc.createElement("li");
+    const kbd = doc.createElement("kbd");
+    kbd.textContent = keys;
+    item.append(kbd, ` ${action}`);
+    controlList.append(item);
+  }
+  controls.body.append(controlList);
+  controls.element.classList.add("block--controls");
+
+  // Vitals, loadout, objective and controls come first: they stay on screen in small
+  // windows, while the diagnostic details sink to the bottom.
+  expedition.element.classList.add("block--details");
+  panel.append(header, vitals.element, armory.element, objective.element, controls.element, expedition.element);
+  root.append(panel);
+
+  const layout: Layout = {
+    status, phase, session, run, floor, tick, player, tile,
+    health, healthBar, healthTrack, weapon, weapons, attack, exit, boss, threats,
+  };
+  layouts.set(root, layout);
+  return layout;
+}
+
+function createScreen(overlay: HTMLElement, emit: (intent: GameIntent) => void): Screen {
+  const doc = overlay.ownerDocument;
+  overlay.replaceChildren();
+  overlay.classList.add("screen");
+  overlay.addEventListener("click", (event) => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    if (target.closest("[data-action=\"restart\"]")) {
+      emit({ kind: "returnToSelection" });
+      return;
+    }
+    const button = target.closest<HTMLElement>("[data-character]");
+    const definition = button?.dataset.character;
+    if (!button || !definition || button.hasAttribute("disabled")) return;
+    emit({ kind: "selectCharacter", definition });
+  });
+
+  const card = doc.createElement("div");
+  card.className = "screen__card";
+  const title = doc.createElement("h2");
+  title.className = "screen__title";
+  title.dataset.role = "screen-title";
+  const detail = doc.createElement("p");
+  detail.className = "screen__detail";
+  detail.dataset.role = "screen-detail";
+  const characters = doc.createElement("div");
+  characters.className = "characters";
+  characters.dataset.role = "characters";
+  const restart = doc.createElement("button");
+  restart.type = "button";
+  restart.className = "character";
+  restart.dataset.action = "restart";
+  restart.dataset.role = "restart";
+  restart.textContent = "Play again";
+  restart.hidden = true;
+  card.append(title, detail, characters, restart);
+  overlay.append(card);
+
+  const screen: Screen = { overlay, title, detail, characters, restart };
+  screens.set(overlay, screen);
+  return screen;
+}
+
+function renderCharacters(container: HTMLElement, characters: readonly string[], selectable: boolean): void {
+  const key = `${selectable ? "on" : "off"}:${characters.join("\u0000")}`;
+  if (container.dataset.list === key) return;
+  container.dataset.list = key;
+  container.replaceChildren();
+  for (const definition of characters) {
+    const button = container.ownerDocument.createElement("button");
+    button.type = "button";
+    button.className = "character";
+    button.dataset.character = definition;
+    button.textContent = labelFor(definition);
+    button.disabled = !selectable;
+    container.append(button);
+  }
+  if (characters.length === 0) {
+    const empty = container.ownerDocument.createElement("p");
+    empty.className = "empty";
+    empty.textContent = "Waiting for the character catalogue…";
+    container.append(empty);
+  }
+}
+
+function renderWeapons(list: HTMLElement, view: GameView): void {
+  const key = view.weapons
+    .map((weapon) => `${weapon.slot}:${weapon.definition}:${weapon.slot === view.activeWeaponSlot ? "on" : "off"}`)
+    .join("|");
+  if (list.dataset.list === key) return;
+  list.dataset.list = key;
+  list.replaceChildren();
+  for (const weapon of view.weapons) {
+    const item = list.ownerDocument.createElement("li");
+    item.dataset.slot = String(weapon.slot);
+    if (weapon.slot === view.activeWeaponSlot) item.dataset.active = "true";
+    item.textContent = `${weapon.slot + 1} · ${describeWeapon(weapon)}`;
+    list.append(item);
+  }
+  if (view.weapons.length === 0) {
+    const item = list.ownerDocument.createElement("li");
+    item.className = "empty";
+    item.textContent = "No weapon equipped";
+    list.append(item);
+  }
+}
+
+/** The overlay copy for one phase, or null while the dungeon is being played. */
+type Story = { title: string; detail: string; restart: boolean };
+
+function describeScreen(view: GameSnapshot | null, status: string): Story | null {
+  if (!view) return { title: "DCDC", detail: describeStatus(status), restart: false };
+  switch (view.phase) {
+    case "selection":
+      return { title: "DCDC", detail: "Choose a character to enter the dungeon.", restart: false };
+    case "victory":
+      return { title: "Victory", detail: "Both floors are cleared. The wanderer leaves the dungeon.", restart: true };
+    case "defeat":
+      return {
+        title: "Defeat",
+        detail: `The wanderer fell on floor ${view.floorId ?? 1}. The dungeon keeps its secrets.`,
+        restart: true,
+      };
+    default:
+      return null;
+  }
+}
 
 /** Refresh connection status, character choices, and run indicators.
  * Menu actions go through emit; repeated updates must not accumulate handlers.
  */
-export declare function renderUI(root: HTMLElement, state: Snapshot | null, status: string,
-                                 emit: (intent: Intent) => void): void;
+export function renderUI(root: HTMLElement, screen: HTMLElement, view: GameSnapshot | null, status: string,
+                         emit: (intent: GameIntent) => void): void {
+  const layout = layouts.get(root) ?? createLayout(root);
+  const overlay = screens.get(screen) ?? createScreen(screen, emit);
+
+  root.dataset.connection = connectionTone(status);
+  layout.status.textContent = describeStatus(status);
+
+  const characters = view?.characters ?? [];
+  renderCharacters(overlay.characters, characters, view?.phase === "selection");
+
+  const story = describeScreen(view, status);
+  overlay.overlay.hidden = story === null;
+  overlay.title.textContent = story?.title ?? "";
+  overlay.detail.textContent = story?.detail ?? "";
+  overlay.characters.hidden = story?.restart ?? false;
+  overlay.restart.hidden = !(story?.restart ?? false);
+
+  const player = view ? playerOf(view) : null;
+  const health = Math.max(0, view?.playerHealth ?? 0);
+  const peak = healthPeaks.get(root) ?? { runId: null, max: 1 };
+  if (peak.runId !== (view?.runId ?? null) || health > peak.max) {
+    peak.runId = view?.runId ?? null;
+    peak.max = Math.max(1, health);
+  }
+  healthPeaks.set(root, peak);
+
+  layout.phase.textContent = view ? labelFor(view.phase) : "—";
+  layout.session.textContent = String(view?.session ?? "—");
+  layout.run.textContent = String(view?.runId ?? "—");
+  layout.floor.textContent = String(view?.floorId ?? "—");
+  layout.tick.textContent = String(view?.tick ?? "—");
+  layout.player.textContent = player && view ? `${labelFor(player.definition)} · ${view.playerHealth} HP` : "—";
+  layout.tile.textContent = player ? `${player.x}, ${player.y}` : "—";
+
+  layout.health.textContent = player ? String(health) : "—";
+  layout.healthBar.style.width = `${Math.min(100, Math.round((health / peak.max) * 100))}%`;
+  layout.healthTrack.setAttribute("aria-valuenow", String(health));
+  layout.healthTrack.setAttribute("aria-valuemin", "0");
+  layout.healthTrack.setAttribute("aria-valuemax", String(peak.max));
+
+  const activeWeapon = view ? activeWeaponOf(view) : null;
+  layout.weapon.textContent = activeWeapon ? labelFor(activeWeapon.definition) : "—";
+  if (view) renderWeapons(layout.weapons, view);
+  else {
+    layout.weapons.replaceChildren();
+    layout.weapons.dataset.list = "";
+  }
+
+  layout.attack.textContent = !view || view.weapons.length === 0
+    ? "No weapon"
+    : view.ticksUntilAttack > 0 ? `Recovering (${view.ticksUntilAttack})` : "Ready";
+  layout.exit.textContent = view?.exitAvailable
+    ? "Open — press Enter"
+    : view?.phase === "running" ? "Sealed" : "—";
+
+  const boss = view ? bossOf(view) : null;
+  layout.boss.textContent = boss ? `${labelFor(boss.definition)} · ${boss.hp} HP` : view?.phase === "running" ? "None here" : "—";
+  layout.threats.textContent = view
+    ? String(view.entities.filter((actor) => actor.id !== view.playerId).length)
+    : "—";
+}
