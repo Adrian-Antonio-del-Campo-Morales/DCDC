@@ -1,0 +1,183 @@
+{
+  "hello": {
+    "type": "hello",
+    "version": 1
+  },
+  "selection": {
+    "type": "snapshot",
+    "session": 1,
+    "runId": null,
+    "floorId": null,
+    "tick": 0,
+    "revision": 1,
+    "ack": 0,
+    "phase": "selection",
+    "floor": null,
+    "playerId": null,
+    "characters": [
+      "wanderer"
+    ],
+    "entities": []
+  },
+  "select": {
+    "type": "command",
+    "session": 1,
+    "runId": null,
+    "seq": 1,
+    "intent": {
+      "kind": "selectCharacter",
+      "definition": "wanderer"
+    }
+  },
+  "running": {
+    "type": "snapshot",
+    "session": 1,
+    "runId": 1,
+    "floorId": 1,
+    "tick": 1,
+    "revision": 2,
+    "ack": 1,
+    "phase": "running",
+    "floor": {
+      "rows": [
+        "#####",
+        "#...#",
+        "#.#.#",
+        "#...#",
+        "#####"
+      ]
+    },
+    "playerId": 1,
+    "characters": [
+      "wanderer"
+    ],
+    "entities": [
+      {
+        "id": 1,
+        "kind": "player",
+        "definition": "wanderer",
+        "x": 1,
+        "y": 1,
+        "hp": 10
+      },
+      {
+        "id": 2,
+        "kind": "enemy",
+        "definition": "sentinel",
+        "x": 3,
+        "y": 1,
+        "hp": 5
+      }
+    ]
+  },
+  "move": {
+    "type": "command",
+    "session": 1,
+    "runId": 1,
+    "seq": 2,
+    "intent": {
+      "kind": "setMovement",
+      "dx": 1,
+      "dy": 0
+    }
+  },
+  "beforeMove": {
+    "type": "delta",
+    "session": 1,
+    "runId": 1,
+    "floorId": 1,
+    "tick": 3,
+    "revision": 3,
+    "ack": 2,
+    "baseRevision": 2,
+    "upsert": [],
+    "remove": []
+  },
+  "moved": {
+    "type": "delta",
+    "session": 1,
+    "runId": 1,
+    "floorId": 1,
+    "tick": 6,
+    "revision": 4,
+    "ack": 2,
+    "baseRevision": 3,
+    "upsert": [
+      {
+        "id": 1,
+        "kind": "player",
+        "definition": "wanderer",
+        "x": 2,
+        "y": 1,
+        "hp": 10
+      }
+    ],
+    "remove": []
+  },
+  "stale": {
+    "type": "delta",
+    "session": 1,
+    "runId": 1,
+    "floorId": 1,
+    "tick": 6,
+    "revision": 5,
+    "ack": 2,
+    "baseRevision": 2,
+    "upsert": [
+      {
+        "id": 1,
+        "kind": "player",
+        "definition": "wanderer",
+        "x": 2,
+        "y": 1,
+        "hp": 10
+      }
+    ],
+    "remove": []
+  },
+  "resync": {
+    "type": "resync",
+    "session": 1
+  },
+  "recovered": {
+    "type": "snapshot",
+    "session": 1,
+    "runId": 1,
+    "floorId": 1,
+    "tick": 6,
+    "revision": 5,
+    "ack": 2,
+    "phase": "running",
+    "floor": {
+      "rows": [
+        "#####",
+        "#...#",
+        "#.#.#",
+        "#...#",
+        "#####"
+      ]
+    },
+    "playerId": 1,
+    "characters": [
+      "wanderer"
+    ],
+    "entities": [
+      {
+        "id": 1,
+        "kind": "player",
+        "definition": "wanderer",
+        "x": 2,
+        "y": 1,
+        "hp": 10
+      },
+      {
+        "id": 2,
+        "kind": "enemy",
+        "definition": "sentinel",
+        "x": 3,
+        "y": 1,
+        "hp": 5
+      }
+    ]
+  }
+}

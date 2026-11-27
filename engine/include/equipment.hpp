@@ -1,0 +1,18 @@
+#pragma once
+#include "simulation.hpp"
+#include <array>
+
+namespace dcdc {
+// A rolled item keeps a stable identity and refers back to its catalogue definition.
+struct Item { Id id; std::string definition; std::vector<std::string> modifiers; };
+// Build retained across floors; weapon slots use zero-based indices.
+struct Loadout {
+    std::array<std::optional<Item>, 2> weapons;
+    unsigned active_slot;
+    std::vector<Item> armor, passives;
+};
+// Select an occupied weapon slot. Return false and preserve the loadout on invalid input.
+bool switch_weapon(Loadout& loadout, unsigned slot);
+// Return the currently equipped weapon or nullptr for an empty slot.
+const Item* active_weapon(const Loadout& loadout);
+} // namespace dcdc
