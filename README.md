@@ -1,23 +1,25 @@
 # DCDC
 
-A browser-based fantasy roguelite dungeon crawler with 2.5D isometric graphics.
+A single-player fantasy roguelite with an authoritative C++17 simulation and an isometric Canvas 2D browser client. The playable expedition has two procedurally generated floors, two interchangeable weapons, roaming enemies, a boss on each floor, and victory and defeat screens. A separate fixed floor exercises movement and reconnection.
 
-## Repository layout
+## Run locally on Windows
 
-- `engine/src/` contains the C++17 engine source files.
-- `engine/include/` contains the engine headers.
-- `frontend/src/` contains the TypeScript and CSS sources for the HTML5 Canvas 2D client.
-- `frontend/public/assets/` holds client graphics and audio assets.
-- `data/` holds configuration and game content definitions in JSON.
-- `docs/` contains the design and architecture documents.
+From the repository root, use PowerShell with MSYS2 MINGW64 GCC, Ninja, CMake, libwebsockets, and nlohmann/json installed. Install the frontend dependencies with Node.js 24 and npm.
 
-## Documentation
+```powershell
+$env:Path = "C:\msys64\mingw64\bin;$env:Path"
+cmake -S engine -B build/host-agent -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=C:/msys64/mingw64/bin/g++.exe -DCMAKE_PREFIX_PATH=C:/msys64/mingw64
+cmake --build build/host-agent
+npm --prefix frontend ci
+npm --prefix frontend run host:native -- --scenario expedition --seed 2 --content data
+```
 
-- [Design and scope](docs/design.md) describes a run, the minimum content targets, and development milestones.
-- [Architecture](docs/architecture.md) defines state ownership, tick execution, concurrency, the client protocol, and the implementation sequence.
-- [Parallel implementation guide](docs/parallel-start.md) defines the first playable slice and the contracts shared by the engine, WebSocket host, and browser agents.
-- [Verification criteria](docs/verification.md) defines the gameplay and technical acceptance criteria.
+In another terminal run `npm --prefix frontend run dev` and open the local URL printed by Vite. Choose a character and follow the controls shown beside the canvas. After clearing the first boss, press Enter to advance. Defeating the second boss ends the expedition. Reconnecting restores the current run. **Play again** returns to character selection.
 
-## Status
+## Implementation and checks
 
-Development is at the module-scaffolding stage. The engine and browser source files document responsibilities and integration points. Runtime behavior and build targets are still to be implemented.
+- [Engine](engine/CORE.md) covers simulation, procedural generation, and deterministic tests.
+- [Host](engine/HOST.md) covers command-line options, sessions, and loopback verification.
+- [Browser](frontend/README.md) covers controls, rendering, and Playwright tests.
+- [Protocol v2](docs/protocol-v2.md) defines the expedition wire format. The [fixed-floor contract](docs/parallel-start.md) documents v1.
+- [Architecture](docs/architecture.md), [design targets](docs/design.md), and [acceptance criteria](docs/verification.md) describe the current slice and the larger game. Persistent upgrades, shops, and the full content targets are future work.

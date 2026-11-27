@@ -24,18 +24,8 @@ Publish immediately on identity or phase change and on resync, otherwise every t
 
 ## Build and ownership
 
-Run native CMake with engine/ as the source directory. Agent A owns engine/core.cmake defining the dcdc_core library (public include directory and C++17), its native test executable and CTest registration. Agent B owns engine/CMakeLists.txt, enables CTest and includes core.cmake when present. B owns the host library/test target and builds the real host executable when dcdc_core exists. A may exercise core.cmake from a temporary standalone CMake driver before B finishes. B must exercise the real socket endpoint against an injected simulation double while A works. C owns frontend tooling and browser tests and uses a local test WebSocket peer until the native executable exists. Use distinct build directories for A and B. Write setup and launch commands in agent-owned files: engine/CORE.md, engine/HOST.md and frontend/README.md respectively.
-
-Start all three agents from the same scaffold revision. They may share the checkout using the paths in their briefs. Agents leave their edits uncommitted and must never push to the repository.
+The core library and native host build together from `engine/CMakeLists.txt`. See [core tests](../engine/CORE.md), [host setup](../engine/HOST.md) and [browser setup](../frontend/README.md). The fixture remains a regression target alongside the [v2 expedition](protocol-v2.md).
 
 ## Integrated acceptance
 
 Launch the actual host with the catalogue in data/, serve the frontend, select the character, move right to (2,1), and confirm further movement into (3,1) or down into (2,2) is blocked. Drop and restore the connection while moving. The new session must show the same run and a stationary player until fresh input arrives. Run the independent test suites first and report the real browser-to-native check separately.
-
-## Module declarations for each agent
-
-The module files contain declarations only. In TypeScript, replace declare with the implementation in the same file. Implement native declarations in the matching .cpp files. Later gameplay modules have named interfaces for subsequent milestones.
-
-1. **Core**: implement the simulation factory and keep held movement in the concrete simulation. In step, increment the tick, consume the batch in order, then on a movement tick call can_enter from movement.hpp. Commit the position only on success. Use view() for an owned copy.
-2. **Host**: drain the session inbox, call step(batch), capture the completed view, then call choose_publication from connection.hpp. Request a baseline reset on hello, resync, identity/static changes, or an unsent baseline. Advance the sent revision only when the corresponding message is accepted for ordered delivery.
-3. **Browser**: decode and validate the message at the socket boundary. Replace state on a valid snapshot. On a delta call applyDelta from state.ts; on null keep the old state and request one resync. Keep the last two accepted views for rendering. While awaiting a snapshot, suppress further deltas.

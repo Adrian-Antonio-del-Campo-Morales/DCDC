@@ -36,6 +36,8 @@ Use independent deterministic random streams for floor generation, loot, and com
 
 ## Combat and effect resolution
 
+The expedition currently implements cardinal melee and ranged attacks and a flat passive damage bonus. The following trigger ordering and queue limits are design requirements for the wider effects system.
+
 Model attack resolution as a sequence of typed operations within the tick. Melee checks reach against world coordinates. Ranged and magic behaviors can create projectiles or apply a direct hit according to the weapon's C++ behavior. Enemy controllers submit intentions through the same movement and combat rules as the player.
 
 For each hit, gather the applicable modifiers from the active weapon, character ability, equipped armor, passives, and target. Apply flat adjustments first, then multipliers in stable source-instance order, then clamp final damage to a nonnegative value and update health. Record the actual result for on-hit and on-defeat triggers. Resolve follow-up effects through a FIFO queue. Each child inherits the set of trigger instances already used on its causal path; a trigger can fire only once per path. Use stable source order for siblings and a per-root work limit of 256 operations. Exceeding it is a content validation failure: abort the run with the triggering definition IDs and fail the test. This provides a concrete failure case for the 1,000-combination verification target.
@@ -59,9 +61,9 @@ Use JSON messages over one local WebSocket for the single player. Each connectio
 
 Publish at an initial **20 updates per second** (every third tick) plus a full snapshot on connection, explicit resync, or run/floor transition. The simulation hands immutable published views to transport. If transport falls behind, keep the latest view and send a fresh snapshot; do not build a delta against an unsent revision. The browser applies a delta only when session, run, floor, and base revision match its current baseline. On mismatch, suspend delta application and request one full snapshot.
 
-In the frontend, `main.ts` wires input and UI actions to `connection.ts`. Incoming updates go to `state.ts`, which retains the last two coherent views. On each animation frame, `renderer.ts` samples between them one publication interval behind, clamps interpolation at the newest available position, and projects world coordinates into isometric Canvas coordinates. Reset interpolation on a new baseline, floor change, spawn, or removal. `ui.ts` reads discrete values such as health and equipment directly from the latest view.
+In the frontend, `main.ts` wires input and UI actions to `connection.ts`. Incoming updates go to `game.ts`, which retains the last two coherent views. On each animation frame, `renderer.ts` samples between them one publication interval behind, clamps interpolation at the newest available position, and projects world coordinates into isometric Canvas coordinates. Reset interpolation on a new baseline, floor change, spawn, or removal. `ui.ts` reads discrete values such as health and equipment directly from the latest view.
 
-## Permanent rewards
+## Permanent rewards (planned)
 
 Keep permanent unlocks by content ID and permanent upgrade levels by upgrade ID in SQLite. Assign each reward grant a stable key consisting of a unique run identity and a grant ordinal. In one transaction insert the grant key and apply its unlock or upgrade only when the insert is new. A retry of the same grant is harmless. A failed transaction leaves the grant pending in the live run, reports the error, and allows a retry before reporting success. On process restart the profile contains either the whole committed grant or its previous state. Active runs are not saved.
 
@@ -72,4 +74,4 @@ Keep permanent unlocks by content ID and permanent upgrade levels by upgrade ID 
 3. **Combat slice.** Add one enemy controller, weapon switching, one direct attack, and one passive trigger. Compare world state after every tick with 1, 2, and 4 simulation participants before expanding the content catalogue.
 4. **Run lifecycle.** Replace the floor fixture with generation, add boss clearance and transitions, then verify that a permanent reward survives restart and duplicate delivery. Extend the slice to the content and campaign targets in [Design and scope](design.md).
 
-Native checks belong in `engine/tests/`; browser checks belong in `frontend/tests/`. [Verification criteria](verification.md) defines the full acceptance workload, including 10,000 generated floors and the update-time target below 16 ms at approximately 100 entities. The rates and bounds above are implementation defaults. Benchmark them before tuning. Concrete dependency versions remain subject to availability in the target environment.
+Native checks belong in `engine/tests/`; browser checks belong in `frontend/tests/`. [Verification criteria](verification.md) defines the full acceptance workload, including 10,000 generated floors and the update-time target below 16 ms at approximately 100 entities. The rates and bounds above are implementation defaults. Benchmark them before tuning. The current Windows dependencies and build commands are listed in the root README.
