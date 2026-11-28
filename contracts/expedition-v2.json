@@ -4,7 +4,8 @@
     "name": "DCDC two-floor expedition wire contract",
     "status": "checked by the host codec tests; floorTwo, victory and defeat are captured from the real engine",
     "checked_by": "engine/tests/host_tests.cpp compares these messages with encode_snapshot_v2 and encode_delta_v2",
-    "same_shape_as": "engine/include/simulation.hpp GameView (owner: the core agent)"
+    "same_shape_as": "engine/include/simulation.hpp GameView (owner: the core agent)",
+    "economy": "coins and shopOffers are part of every v2 snapshot and travel in a delta view only when they change; a v1 message never carries them. Coin totals of the captured entries were observed in a capture replay; a wall-clock walk varies by a sentinel or two"
   },
   "_provenance": {
     "selection": "host codec; the view is the real engine's selection phase",
@@ -12,9 +13,9 @@
     "attacked": "host codec; describes a melee hit on the boss",
     "switched": "host codec; describes a loadout switch to the ranged slot",
     "bossDefeated": "host codec; describes the boss leaving the view and the exit opening",
-    "floorTwo": "captured from dcdc_host.exe with the real engine, seed 2, tick 185; replayed by node engine/tools/capture-expedition.mjs",
-    "victory": "captured from dcdc_host.exe with the real engine, seed 2, tick 329; replayed by node engine/tools/capture-expedition.mjs",
-    "defeat": "captured from dcdc_host.exe with the real engine, seed 8, tick 277; replayed by node engine/tools/capture-expedition.mjs",
+    "floorTwo": "captured from dcdc_host.exe with the real engine, seed 2, tick 185; replayed by node engine/tools/capture-expedition.mjs; coins observed in that replay",
+    "victory": "captured from dcdc_host.exe with the real engine, seed 2, tick 329; replayed by node engine/tools/capture-expedition.mjs; coins follow the same run (floor-one balance plus the floor-two boss)",
+    "defeat": "captured from dcdc_host.exe with the real engine, seed 8, tick 277; replayed by node engine/tools/capture-expedition.mjs; coins observed in that replay",
     "staleFloorDelta": "negative example: a client must reject it, the host never sends it"
   },
   "hello": {
@@ -76,6 +77,16 @@
       "kind": "advanceFloor"
     }
   },
+  "buyOffer": {
+    "type": "command",
+    "session": 1,
+    "runId": 1,
+    "seq": 6,
+    "intent": {
+      "kind": "buyOffer",
+      "offer": "sharpen"
+    }
+  },
   "selection": {
     "type": "snapshot",
     "session": 1,
@@ -95,7 +106,9 @@
     "activeWeaponSlot": -1,
     "playerHealth": 0,
     "ticksUntilAttack": 0,
-    "exitAvailable": false
+    "exitAvailable": false,
+    "coins": 0,
+    "shopOffers": []
   },
   "running": {
     "type": "snapshot",
@@ -169,7 +182,9 @@
     "activeWeaponSlot": 0,
     "playerHealth": 10,
     "ticksUntilAttack": 0,
-    "exitAvailable": false
+    "exitAvailable": false,
+    "coins": 0,
+    "shopOffers": []
   },
   "attacked": {
     "type": "delta",
@@ -227,7 +242,39 @@
     ],
     "view": {
       "playerHealth": 8,
-      "exitAvailable": true
+      "exitAvailable": true,
+      "coins": 5,
+      "shopOffers": [
+        {
+          "id": "bandage",
+          "price": 4
+        },
+        {
+          "id": "sharpen",
+          "price": 5
+        }
+      ]
+    }
+  },
+  "sharpenBought": {
+    "type": "delta",
+    "session": 1,
+    "runId": 1,
+    "floorId": 1,
+    "tick": 16,
+    "revision": 6,
+    "ack": 6,
+    "baseRevision": 5,
+    "upsert": [],
+    "remove": [],
+    "view": {
+      "coins": 0,
+      "shopOffers": [
+        {
+          "id": "bandage",
+          "price": 4
+        }
+      ]
     }
   },
   "floorTwo": {
@@ -355,7 +402,9 @@
     "activeWeaponSlot": 0,
     "playerHealth": 6,
     "ticksUntilAttack": 0,
-    "exitAvailable": false
+    "exitAvailable": false,
+    "coins": 7,
+    "shopOffers": []
   },
   "staleFloorDelta": {
     "type": "delta",
@@ -496,7 +545,9 @@
     "activeWeaponSlot": 0,
     "playerHealth": 3,
     "ticksUntilAttack": 12,
-    "exitAvailable": false
+    "exitAvailable": false,
+    "coins": 12,
+    "shopOffers": []
   },
   "defeat": {
     "type": "snapshot",
@@ -614,6 +665,8 @@
     "activeWeaponSlot": 1,
     "playerHealth": 0,
     "ticksUntilAttack": 0,
-    "exitAvailable": false
+    "exitAvailable": false,
+    "coins": 11,
+    "shopOffers": []
   }
 }

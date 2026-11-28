@@ -1,5 +1,6 @@
 #include "run.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -65,6 +66,24 @@ void add_spawns(World& world, const Catalogue& catalogue, Id& next_entity_id) {
     }
 }
 
+// The player's live entity and its starting maximum health. False when the run has no player
+// or the catalogue no longer defines its character; the shop then has nothing to offer.
+bool player_vitals(const Run& run, const Catalogue& catalogue, const Entity** player,
+                   int* maximum_hp) {
+    const auto found = run.world.entities.find(run.player_id);
+    if (found == run.world.entities.end()) return false;
+    const auto definition = catalogue.actors.find(found->second.definition);
+    if (definition == catalogue.actors.end()) return false;
+    *player = &found->second;
+    *maximum_hp = definition->second.initial_hp;
+    return true;
+}
+
+bool bought_offer(const Run& run, const std::string& offer) {
+    return std::find(run.purchased_offers.begin(), run.purchased_offers.end(), offer) !=
+           run.purchased_offers.end();
+}
+
 void initialize_loadout(Run& run, const ActorDefinition& character) {
     run.loadout.active_slot = 0;
     for (std::size_t index = 0; index < character.weapons.size() && index < run.loadout.weapons.size(); ++index) {
@@ -117,7 +136,52 @@ void advance_floor(Run& run, const Catalogue& catalogue, Floor next) {
     ++run.floor_id;
     run.player_attack_cooldown = 0;
     run.floor_cleared = false;
+    // Coins, damage bonuses and health are carried; the previous floor's shop record is not,
+    // because each shop sells its offers once and the next window is a new shop.
+    run.purchased_offers.clear();
     add_spawns(run.world, catalogue, run.next_entity_id);
+}
+
+void award_defeat_coins(Run& run, bool boss) { run.coins += boss ? kBossCoins : kEnemyCoins; }
+
+void describe_shop(const Run& run, const Catalogue& catalogue, std::vector<ShopOfferView>& offers) {
+    offers.clear();
+    if (!shop_open(run)) return;
+
+    // Fixed offer order, decided by availability alone: price never hides an offer.
+    const Entity* player = nullptr;
+    int maximum_hp = 0;
+    if (!bought_offer(run, kOfferBandage) && player_vitals(run, catalogue, &player, &maximum_hp) &&
+        player->hp < maximum_hp) {
+        offers.push_back(ShopOfferView{kOfferBandage, kBandagePrice});
+    }
+    if (!bought_offer(run, kOfferSharpen)) offers.push_back(ShopOfferView{kOfferSharpen, kSharpenPrice});
+}
+
+bool buy_offer(Run& run, const Catalogue& catalogue, const std::string& offer) {
+    // Resolve against the offers available now, so a closed window, a withdrawn offer and a
+    // short balance all reject without touching the run.
+    std::vector<ShopOfferView> offers;
+    describe_shop(run, catalogue, offers);
+    const auto available = std::find_if(offers.begin(), offers.end(),
+                                        [&offer](const ShopOfferView& entry) { return entry.id == offer; });
+    if (available == offers.end() || run.coins < available->price) return false;
+
+    if (offer == kOfferBandage) {
+        // Heal up to the starting maximum. The offer exists only while health is missing.
+        const auto player = run.world.entities.find(run.player_id);
+        if (player == run.world.entities.end()) return false;
+        const auto definition = catalogue.actors.find(player->second.definition);
+        if (definition == catalogue.actors.end()) return false;
+        player->second.hp = std::min(definition->second.initial_hp, player->second.hp + kBandageHeal);
+    } else {
+        // "sharpen" adds one damage to every player weapon hit for the rest of the run.
+        run.weapon_damage_bonus += kSharpenDamageBonus;
+    }
+
+    run.coins -= available->price;
+    run.purchased_offers.push_back(available->id);
+    return true;
 }
 
 GameView describe_run(const Run& run, const Catalogue& catalogue, Id tick,
@@ -156,6 +220,9 @@ GameView describe_run(const Run& run, const Catalogue& catalogue, Id tick,
     view.player_health = player == run.world.entities.end() ? 0 : player->second.hp;
     view.ticks_until_attack = run.player_attack_cooldown;
     view.exit_available = exit_unlocked(run);
+    view.run_key = run.reward_key;
+    view.coins = run.coins;
+    if (phase == Phase::running) describe_shop(run, catalogue, view.shop_offers);
     return view;
 }
 

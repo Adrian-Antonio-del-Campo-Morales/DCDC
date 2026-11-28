@@ -29,10 +29,13 @@ struct WeaponDefinition {
 // A passive modifies combat outcomes while it is held. The first slice supports a flat
 // damage bonus on the holder's attacks.
 struct PassiveDefinition { std::string id; int damage_bonus = 0; };
+// A permanent upgrade is earned in a profile and raises the player's attacks per level.
+struct UpgradeDefinition { std::string id; int damage_bonus_per_level = 0; };
 struct Catalogue {
     std::map<std::string, ActorDefinition> actors;
     std::map<std::string, WeaponDefinition> weapons;
     std::map<std::string, PassiveDefinition> passives;
+    std::map<std::string, UpgradeDefinition> upgrades;
 };
 // Resolve a weapon definition; nullptr when the catalogue does not define it.
 const WeaponDefinition* find_weapon(const Catalogue& catalogue, const std::string& id);

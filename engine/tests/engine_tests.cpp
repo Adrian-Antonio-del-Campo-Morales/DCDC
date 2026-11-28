@@ -3,6 +3,7 @@
 
 #include "content.hpp"
 #include "dungeon.hpp"
+#include "metaprogression.hpp"
 #include "movement.hpp"
 #include "run.hpp"
 #include "simulation.hpp"
@@ -23,6 +24,8 @@
 
 #ifdef _WIN32
 #include <direct.h>
+#include <io.h>
+#include <sys/stat.h>
 #else
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -36,6 +39,8 @@ namespace {
 
 int g_failures = 0;
 std::string g_content_directory = DCDC_DATA_DIR;
+// Scratch profile for the permanent-progression checks; created in the build directory.
+const char* const kProfilePath = "dcdc_engine_profile.sqlite";
 
 void check(bool condition, const std::string& expression, int line) {
     if (condition) return;
@@ -87,7 +92,11 @@ std::string canonical(const dcdc::GameView& view) {
         if (actor.boss) out << " boss";
     }
     out << " player_hp=" << view.player_health << " ready=" << view.ticks_until_attack
-        << " slot=" << view.active_weapon_slot << " exit=" << (view.exit_available ? 1 : 0);
+        << " slot=" << view.active_weapon_slot << " exit=" << (view.exit_available ? 1 : 0)
+        << " coins=" << view.coins;
+    for (const dcdc::ShopOfferView& offer : view.shop_offers) {
+        out << " offer=" << offer.id << ':' << offer.price;
+    }
     return out.str();
 }
 
@@ -128,6 +137,29 @@ void write_text(const std::string& path, const std::string& text) {
     output << text;
 }
 
+bool file_exists(const std::string& path) {
+    std::ifstream input(path.c_str(), std::ios::in | std::ios::binary);
+    return input.good();
+}
+
+void remove_file(const std::string& path) { std::remove(path.c_str()); }
+
+void remove_profile() {
+    remove_file(kProfilePath);
+    remove_file(std::string(kProfilePath) + "-journal");
+    remove_file(std::string(kProfilePath) + "-wal");
+    remove_file(std::string(kProfilePath) + "-shm");
+}
+
+// Toggle the write permission the ledger needs, used to provoke a commit failure.
+bool set_writable(const std::string& path, bool writable) {
+#ifdef _WIN32
+    return _chmod(path.c_str(), writable ? (_S_IREAD | _S_IWRITE) : _S_IREAD) == 0;
+#else
+    return ::chmod(path.c_str(), writable ? 0644 : 0444) == 0;
+#endif
+}
+
 std::string expect_catalogue_error(const std::string& directory, bool& threw) {
     threw = false;
     try {
@@ -144,6 +176,11 @@ void test_catalogue() {
     CHECK_EQ(catalogue.actors.size(), static_cast<std::size_t>(3));
     CHECK_EQ(catalogue.weapons.size(), static_cast<std::size_t>(2));
     CHECK_EQ(catalogue.passives.size(), static_cast<std::size_t>(1));
+    CHECK_EQ(catalogue.upgrades.size(), static_cast<std::size_t>(1));
+
+    const auto vigor = catalogue.upgrades.find("vigor");
+    CHECK(vigor != catalogue.upgrades.end());
+    if (vigor != catalogue.upgrades.end()) CHECK_EQ(vigor->second.damage_bonus_per_level, 1);
 
     const auto wanderer = catalogue.actors.find("wanderer");
     CHECK(wanderer != catalogue.actors.end());
@@ -230,6 +267,9 @@ void test_initial_selection_view() {
     CHECK(!view.player_id);
     CHECK(view.entities.empty());
     CHECK(view.characters == std::vector<std::string>{"wanderer"});
+    // A fresh selection has no run economy and no shop.
+    CHECK_EQ(view.coins, 0u);
+    CHECK(view.shop_offers.empty());
 }
 
 void test_selection_starts_fixture_run() {
@@ -1055,6 +1095,207 @@ void test_exit_requires_boss_and_carries_player() {
     CHECK(simulation->view().phase == dcdc::Phase::victory);
 }
 
+// --- Inter-floor economy: defeat coins and the shop -------------------------------
+
+// Defined with the profile fixtures further down; the economy checks walk the same arena.
+std::vector<dcdc::Floor> boss_arena();
+void clear_boss_floor(dcdc::Simulation& simulation);
+
+std::optional<unsigned> offer_price(const dcdc::GameView& view, const std::string& id) {
+    for (const dcdc::ShopOfferView& offer : view.shop_offers) {
+        if (offer.id == id) return offer.price;
+    }
+    return std::nullopt;
+}
+
+// Exact offer list and order; the shop publishes availability, never affordability.
+bool offers_are(const dcdc::GameView& view,
+                const std::vector<std::pair<std::string, unsigned>>& expected) {
+    if (view.shop_offers.size() != expected.size()) return false;
+    for (std::size_t index = 0; index < expected.size(); ++index) {
+        if (view.shop_offers[index].id != expected[index].first) return false;
+        if (view.shop_offers[index].price != expected[index].second) return false;
+    }
+    return true;
+}
+
+int boss_hp(const dcdc::GameView& view) {
+    const dcdc::ActorView* boss = find_boss(view);
+    return boss == nullptr ? 0 : boss->hp;
+}
+
+void test_coins_start_at_zero_and_each_defeat_pays_once() {
+    // A sentinel next to the entry: the first blade hit defeats it.
+    const std::vector<dcdc::Floor> floors{make_arena({"#####", "#...#", "#####"}, {1, 1}, {3, 1},
+                                                     {dcdc::Spawn{"sentinel", dcdc::Tile{2, 1}}})};
+    const auto simulation = arena_simulation(floors);
+    CHECK_EQ(simulation->view().coins, 0u);
+    CHECK(simulation->view().shop_offers.empty());
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    CHECK_EQ(simulation->view().coins, 0u);
+
+    simulation->step({dcdc::AttackAt{1, 0}});
+    const dcdc::GameView paid = simulation->view();
+    CHECK(find_actor(paid, 2) == nullptr);
+    CHECK_EQ(paid.coins, 2u);
+
+    // One award per defeat: the balance survives 300 further ticks unchanged.
+    advance(*simulation, 300);
+    CHECK_EQ(simulation->view().coins, 2u);
+    // Only a boss opens the shop, so clearing ordinary enemies leaves it shut.
+    CHECK(simulation->view().shop_offers.empty());
+}
+
+void test_boss_pays_five_and_coins_carry_across_floors() {
+    const auto simulation = arena_simulation(boss_arena());
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    CHECK_EQ(simulation->view().coins, 0u);
+
+    clear_boss_floor(*simulation);
+    CHECK(simulation->view().exit_available);
+    CHECK_EQ(simulation->view().coins, 5u);
+    // Exactly once: the cleared floor keeps the balance at five.
+    advance(*simulation, 120);
+    CHECK_EQ(simulation->view().coins, 5u);
+
+    simulation->step({dcdc::AdvanceFloor{}});
+    const dcdc::GameView second = simulation->view();
+    CHECK_EQ(second.floor_id.value_or(0), dcdc::Id{2});
+    CHECK_EQ(second.coins, 5u); // carried, not reset by the transition
+    CHECK(!second.exit_available);
+    CHECK(second.shop_offers.empty()); // the shop belongs to the cleared floor-one window
+
+    clear_boss_floor(*simulation);
+    CHECK(simulation->view().phase == dcdc::Phase::victory);
+    CHECK_EQ(simulation->view().coins, 10u);
+    CHECK(simulation->view().shop_offers.empty()); // a finished run has no shop
+
+    // Starting another run resets the balance.
+    simulation->step({dcdc::ReturnToSelection{}});
+    CHECK(simulation->view().phase == dcdc::Phase::selection);
+    CHECK_EQ(simulation->view().coins, 0u);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    CHECK_EQ(simulation->view().coins, 0u);
+    CHECK(simulation->view().shop_offers.empty());
+}
+
+void test_shop_sells_bandage_and_sharpen_once() {
+    const auto simulation = arena_simulation(boss_arena());
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    CHECK(simulation->view().shop_offers.empty()); // before the first boss the shop is shut
+    // A purchase outside the window is ignored.
+    simulation->step({dcdc::BuyOffer{"sharpen"}});
+    CHECK_EQ(simulation->view().coins, 0u);
+    CHECK(simulation->view().shop_offers.empty());
+
+    clear_boss_floor(*simulation);
+    const dcdc::GameView opened = simulation->view();
+    CHECK(opened.exit_available);
+    CHECK_EQ(opened.coins, 5u);
+    CHECK(opened.player_health < 10); // the warden hit the player while it died
+    CHECK(offers_are(opened, {{"bandage", 4}, {"sharpen", 5}}));
+
+    // Bandage costs four and heals three, never above the starting maximum.
+    simulation->step({dcdc::BuyOffer{"bandage"}});
+    const dcdc::GameView healed = simulation->view();
+    CHECK_EQ(healed.coins, 1u);
+    CHECK_EQ(healed.player_health, std::min(10, opened.player_health + 3));
+    // The bought offer is withdrawn; sharpen stays offered although one coin cannot buy it.
+    CHECK(offers_are(healed, {{"sharpen", 5}}));
+    CHECK(offer_price(healed, "bandage") == std::nullopt);
+
+    // Unaffordable, already-bought and unknown offers change nothing.
+    simulation->step({dcdc::BuyOffer{"sharpen"}});
+    simulation->step({dcdc::BuyOffer{"bandage"}});
+    simulation->step({dcdc::BuyOffer{"elixir"}});
+    const dcdc::GameView refused = simulation->view();
+    CHECK_EQ(refused.coins, 1u);
+    CHECK_EQ(refused.player_health, healed.player_health);
+    CHECK(offers_are(refused, {{"sharpen", 5}}));
+}
+
+void test_sharpen_adds_one_damage_for_the_rest_of_the_run() {
+    // Control: the same two floors and route without a purchase.
+    {
+        const auto control = arena_simulation(boss_arena());
+        control->step({dcdc::SelectCharacter{"wanderer"}});
+        clear_boss_floor(*control);
+        control->step({dcdc::AdvanceFloor{}});
+        control->step({dcdc::AttackAt{1, 0}});
+        CHECK_EQ(boss_hp(control->view()), 11); // warden 16 - (blade 3 + keen_edge 2)
+    }
+
+    const auto simulation = arena_simulation(boss_arena());
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    clear_boss_floor(*simulation);
+    simulation->step({dcdc::BuyOffer{"sharpen"}});
+    const dcdc::GameView bought = simulation->view();
+    CHECK_EQ(bought.coins, 0u);
+    // Sharpen is withdrawn; the missing-health bandage remains listed but unaffordable.
+    CHECK(offers_are(bought, {{"bandage", 4}}));
+    // Each offer is bought once per shop: a repeat is a no-op, even if coins were there.
+    simulation->step({dcdc::BuyOffer{"sharpen"}});
+    CHECK_EQ(simulation->view().coins, 0u);
+    CHECK(offers_are(simulation->view(), {{"bandage", 4}}));
+
+    simulation->step({dcdc::AdvanceFloor{}});
+    simulation->step({dcdc::AttackAt{1, 0}});
+    // One point more than the control: the bonus is per hit and survives the floor change.
+    CHECK_EQ(boss_hp(simulation->view()), 10);
+}
+
+void test_full_health_hides_bandage_but_keeps_sharpen() {
+    const std::string directory = "dcdc_shop_content";
+    std::remove((directory + "/catalogue.json").c_str());
+    remove_directory(directory);
+    if (!make_directory(directory)) {
+        std::cerr << "engine_tests.cpp: cannot create " << directory << " for the shop check\n";
+        ++g_failures;
+        return;
+    }
+    // A boss with five health: one hit clears it before it can resolve its own attack, so the
+    // player keeps full health.
+    write_text(directory + "/catalogue.json",
+               "{\"version\":1,"
+               "\"weapons\":[{\"id\":\"blade\",\"kind\":\"melee\",\"damage\":5,\"range\":1,\"cooldown_ticks\":12}],"
+               "\"actors\":["
+               "{\"id\":\"wanderer\",\"kind\":\"player\",\"initial_hp\":10,\"weapons\":[\"blade\"]},"
+               "{\"id\":\"warden\",\"kind\":\"enemy\",\"initial_hp\":5,\"attack_damage\":1,"
+               "\"attack_range\":1,\"attack_cooldown_ticks\":45}]}");
+
+    const std::vector<dcdc::Floor> floors{make_arena({"#####", "#...#", "#####"}, {1, 1}, {3, 1},
+                                                     {dcdc::Spawn{"warden", dcdc::Tile{2, 1}, true}})};
+    const auto simulation = arena_simulation(floors, directory);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    simulation->step({dcdc::AttackAt{1, 0}});
+    const dcdc::GameView view = simulation->view();
+    CHECK_EQ(view.player_health, 10); // the boss died before its attack resolved
+    CHECK_EQ(view.coins, 5u);
+    CHECK(offers_are(view, {{"sharpen", 5}}));
+    CHECK(offer_price(view, "bandage") == std::nullopt);
+
+    // The hidden offer cannot be bought.
+    simulation->step({dcdc::BuyOffer{"bandage"}});
+    CHECK_EQ(simulation->view().coins, 5u);
+    CHECK_EQ(simulation->view().player_health, 10);
+
+    std::remove((directory + "/catalogue.json").c_str());
+    remove_directory(directory);
+}
+
+void test_a_lost_run_pays_no_coins() {
+    const std::vector<dcdc::Floor> floors{make_arena({"#####", "#...#", "#####"}, {1, 1}, {3, 1},
+                                                     {dcdc::Spawn{"sentinel", dcdc::Tile{2, 1}}})};
+    const auto simulation = arena_simulation(floors);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    for (int tick = 0; tick < 2000 && simulation->view().phase == dcdc::Phase::running; ++tick) {
+        simulation->step({});
+    }
+    CHECK(simulation->view().phase == dcdc::Phase::defeat);
+    CHECK_EQ(simulation->view().coins, 0u); // only defeated enemies pay
+    CHECK(simulation->view().shop_offers.empty());
+}
+
 void test_player_death_is_defeat() {
     const std::vector<dcdc::Floor> floors{make_arena({"#####", "#...#", "#####"}, {1, 1}, {3, 1},
                                                      {dcdc::Spawn{"sentinel", dcdc::Tile{2, 1}}})};
@@ -1171,10 +1412,218 @@ void test_generated_expedition_completes() {
     std::cout << "generated expedition: seed 5 finished in " << ticks << " ticks\n";
 }
 
+// --- Permanent profile integration -----------------------------------------------
+
+dcdc::SimulationConfig profile_config(std::uint64_t seed) {
+    dcdc::SimulationConfig config = expedition_config(g_content_directory, seed, 1);
+    config.profile_path = kProfilePath;
+    return config;
+}
+
+// Two tiny floors with a warden boss next to the entry, so a run reaches victory quickly.
+std::vector<dcdc::Floor> boss_arena() {
+    const std::vector<std::string> rows{"#####", "#...#", "#####"};
+    return {make_arena(rows, {1, 1}, {3, 1}, {dcdc::Spawn{"warden", dcdc::Tile{2, 1}, true}}),
+            make_arena(rows, {1, 1}, {3, 1}, {dcdc::Spawn{"warden", dcdc::Tile{2, 1}, true}})};
+}
+
+// Attack the adjacent boss of the current floor until it dies or the run ends.
+void clear_boss_floor(dcdc::Simulation& simulation) {
+    for (int tick = 0; tick < 400; ++tick) {
+        const dcdc::GameView view = simulation.view();
+        if (view.phase != dcdc::Phase::running || view.exit_available) return;
+        simulation.step({dcdc::AttackAt{1, 0}});
+    }
+}
+
+void test_runs_without_a_profile_have_no_reward_key() {
+    const auto simulation = arena_simulation(boss_arena());
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    CHECK(simulation->view().run_key.empty());
+    CHECK(!file_exists(kProfilePath));
+}
+
+void test_fixture_scenario_never_opens_the_profile() {
+    remove_profile();
+    dcdc::SimulationConfig config;
+    config.content_directory = g_content_directory;
+    config.seed = 1;
+    config.profile_path = kProfilePath; // The fixture ignores a configured profile.
+    const std::unique_ptr<dcdc::Simulation> simulation = dcdc::make_simulation(config);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    CHECK(simulation->view().phase == dcdc::Phase::running);
+    CHECK(simulation->view().run_key.empty());
+    CHECK(!file_exists(kProfilePath));
+    remove_profile();
+}
+
+void test_profile_upgrade_applies_from_the_first_attack() {
+    remove_profile();
+    // A profile from two earlier victories: every level adds one point of attack damage.
+    dcdc::commit_reward(kProfilePath, dcdc::RewardGrant{"older-run", 1, dcdc::RewardKind::upgrade, "vigor"});
+    dcdc::commit_reward(kProfilePath, dcdc::RewardGrant{"older-run", 2, dcdc::RewardKind::upgrade, "vigor"});
+
+    const auto simulation = dcdc::make_arena_simulation(profile_config(4), boss_arena());
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    CHECK_EQ(simulation->view().run_key, std::string("run-1"));
+    simulation->step({dcdc::AttackAt{1, 0}});
+    CHECK_EQ(actor_hp(simulation->view(), 2), 9); // warden 16 - (blade 3 + keen_edge 2 + 2 levels)
+    remove_profile();
+}
+
+void test_victory_grants_one_upgrade_that_the_next_run_applies() {
+    remove_profile();
+    {
+        const auto simulation = dcdc::make_arena_simulation(profile_config(21), boss_arena());
+        simulation->step({dcdc::SelectCharacter{"wanderer"}});
+        const dcdc::GameView start = simulation->view();
+        CHECK_EQ(start.run_key, std::string("run-1"));
+        CHECK_EQ(start.player_health, 10); // The empty profile does not change the run.
+
+        simulation->step({dcdc::AttackAt{1, 0}});
+        CHECK_EQ(actor_hp(simulation->view(), 2), 11); // blade 3 plus keen_edge 2, no upgrade yet
+
+        clear_boss_floor(*simulation);
+        CHECK(simulation->view().exit_available);
+        simulation->step({dcdc::AdvanceFloor{}});
+        clear_boss_floor(*simulation);
+        CHECK(simulation->view().phase == dcdc::Phase::victory);
+    }
+
+    const dcdc::Profile earned = dcdc::load_profile(kProfilePath);
+    CHECK(earned.unlocks.empty());
+    CHECK(earned.upgrades.count("vigor") == 1);
+    if (earned.upgrades.count("vigor") == 1) CHECK_EQ(earned.upgrades.at("vigor"), 1);
+
+    // Replaying the same delivery is harmless: the grant key already committed.
+    dcdc::commit_reward(kProfilePath, dcdc::RewardGrant{"run-1", 1, dcdc::RewardKind::upgrade, "vigor"});
+    const dcdc::Profile after_duplicate = dcdc::load_profile(kProfilePath);
+    if (after_duplicate.upgrades.count("vigor") == 1) {
+        CHECK_EQ(after_duplicate.upgrades.at("vigor"), 1);
+    }
+
+    // A new process-level simulation reads the same profile: new key, earned damage applied.
+    {
+        const auto next = dcdc::make_arena_simulation(profile_config(21), boss_arena());
+        next->step({dcdc::SelectCharacter{"wanderer"}});
+        const dcdc::GameView view = next->view();
+        CHECK_EQ(view.run_key, std::string("run-2"));
+        next->step({dcdc::AttackAt{1, 0}});
+        CHECK_EQ(actor_hp(next->view(), 2), 10); // 3 + 2 + one permanent point
+    }
+    remove_profile();
+}
+
+void test_victory_retries_an_unallocated_run_key() {
+    remove_profile();
+    (void)dcdc::load_profile(kProfilePath);
+    CHECK(set_writable(kProfilePath, false));
+    const auto simulation = dcdc::make_arena_simulation(profile_config(9), boss_arena());
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    CHECK(simulation->view().run_key.empty());
+    clear_boss_floor(*simulation);
+    simulation->step({dcdc::AdvanceFloor{}});
+    clear_boss_floor(*simulation);
+    CHECK(simulation->view().phase == dcdc::Phase::victory);
+    CHECK(set_writable(kProfilePath, true));
+    advance(*simulation, 121);
+    CHECK_EQ(simulation->view().run_key, std::string("run-1"));
+    CHECK_EQ(dcdc::load_profile(kProfilePath).upgrades["vigor"], 1);
+    remove_profile();
+}
+
+void test_profile_write_failure_keeps_the_run_and_retries() {
+    remove_profile();
+    const auto simulation = dcdc::make_arena_simulation(profile_config(9), boss_arena());
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    clear_boss_floor(*simulation);
+    CHECK(simulation->view().exit_available);
+    simulation->step({dcdc::AdvanceFloor{}});
+
+    // Read-only stands in for a locked or broken profile database when the reward is due.
+    CHECK(set_writable(kProfilePath, false));
+    clear_boss_floor(*simulation);
+    CHECK(simulation->view().phase == dcdc::Phase::victory); // The failure never stops play.
+    CHECK(simulation->view().run_key.empty() == false);
+    CHECK(set_writable(kProfilePath, true));
+
+    // The grant is pending, not lost: the retry records it once writing is possible again.
+    CHECK(dcdc::load_profile(kProfilePath).upgrades.empty());
+    advance(*simulation, 61);
+    const dcdc::Profile recorded = dcdc::load_profile(kProfilePath);
+    CHECK(recorded.upgrades.count("vigor") == 1);
+    if (recorded.upgrades.count("vigor") == 1) CHECK_EQ(recorded.upgrades.at("vigor"), 1);
+    remove_profile();
+}
+
+// An unallocated victory reward outlives the run that earned it. Restarting into a new run must
+// not discard it, recovering the profile must give it the earlier run's key, and the recovered
+// key must never become the live run's identity nor be delivered twice.
+void test_pending_reward_survives_a_restart_and_keeps_the_new_identity() {
+    remove_profile();
+    (void)dcdc::load_profile(kProfilePath);
+    CHECK(set_writable(kProfilePath, false)); // Every write fails, so no run key can be allocated.
+
+    const auto simulation = dcdc::make_arena_simulation(profile_config(9), boss_arena());
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    const dcdc::GameView first = simulation->view();
+    CHECK_EQ(first.run_id.value_or(0), dcdc::Id{1});
+    CHECK(first.run_key.empty());
+
+    // Run 1 wins with an unallocated grant, so the ledger still holds nothing.
+    clear_boss_floor(*simulation);
+    simulation->step({dcdc::AdvanceFloor{}});
+    clear_boss_floor(*simulation);
+    CHECK(simulation->view().phase == dcdc::Phase::victory);
+    CHECK(simulation->view().run_key.empty());
+    CHECK(dcdc::load_profile(kProfilePath).upgrades.empty());
+
+    // Restart while writes still fail: the new run has its own identity and no key of its own.
+    simulation->step({dcdc::ReturnToSelection{}});
+    CHECK(simulation->view().phase == dcdc::Phase::selection);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    const dcdc::GameView second = simulation->view();
+    CHECK(second.phase == dcdc::Phase::running);
+    CHECK_EQ(second.run_id.value_or(0), dcdc::Id{2});
+    CHECK(second.run_key.empty());
+    CHECK(dcdc::load_profile(kProfilePath).upgrades.empty());
+
+    // Writes recover while run 2 is live: the pending run-1 grant gets a key and commits once.
+    CHECK(set_writable(kProfilePath, true));
+    advance(*simulation, 61); // spans the 60-tick retry cadence
+    const dcdc::Profile recorded = dcdc::load_profile(kProfilePath);
+    CHECK(recorded.upgrades.count("vigor") == 1);
+    if (recorded.upgrades.count("vigor") == 1) CHECK_EQ(recorded.upgrades.at("vigor"), 1);
+
+    // The recovered grant belongs to run 1, not to whichever run happens to be live.
+    const dcdc::GameView live = simulation->view();
+    CHECK(live.phase == dcdc::Phase::running);
+    CHECK_EQ(live.run_id.value_or(0), dcdc::Id{2});
+    CHECK(live.run_key.empty());
+
+    // Another retry window must not deliver it again: the level stays at one.
+    advance(*simulation, 61);
+    const dcdc::Profile settled = dcdc::load_profile(kProfilePath);
+    CHECK_EQ(settled.upgrades.size(), static_cast<std::size_t>(1));
+    if (settled.upgrades.count("vigor") == 1) CHECK_EQ(settled.upgrades.at("vigor"), 1);
+    CHECK(simulation->view().phase == dcdc::Phase::running);
+    remove_profile();
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc > 1) g_content_directory = argv[1];
+    // The only option is a bounded run: it drops the 10,000-floor campaign and nothing else.
+    // Any other argument is the content directory, as before.
+    bool skip_generation_campaign = false;
+    for (int index = 1; index < argc; ++index) {
+        const std::string argument = argv[index];
+        if (argument == "--skip-generation-campaign") {
+            skip_generation_campaign = true;
+            continue;
+        }
+        g_content_directory = argument;
+    }
 
     try {
         test_catalogue();
@@ -1201,10 +1650,27 @@ int main(int argc, char** argv) {
         test_passive_bonus_changes_damage();
         test_dead_enemy_does_not_act();
         test_exit_requires_boss_and_carries_player();
+        test_coins_start_at_zero_and_each_defeat_pays_once();
+        test_boss_pays_five_and_coins_carry_across_floors();
+        test_shop_sells_bandage_and_sharpen_once();
+        test_sharpen_adds_one_damage_for_the_rest_of_the_run();
+        test_full_health_hides_bandage_but_keeps_sharpen();
+        test_a_lost_run_pays_no_coins();
         test_player_death_is_defeat();
         test_participant_counts_are_equivalent();
         test_generated_expedition_completes();
-        test_generation_of_ten_thousand_floors();
+        test_runs_without_a_profile_have_no_reward_key();
+        test_fixture_scenario_never_opens_the_profile();
+        test_profile_upgrade_applies_from_the_first_attack();
+        test_victory_grants_one_upgrade_that_the_next_run_applies();
+        test_profile_write_failure_keeps_the_run_and_retries();
+        test_victory_retries_an_unallocated_run_key();
+        test_pending_reward_survives_a_restart_and_keeps_the_new_identity();
+        if (skip_generation_campaign) {
+            std::cout << "floor generation: campaign skipped\n";
+        } else {
+            test_generation_of_ten_thousand_floors();
+        }
     } catch (const std::exception& error) {
         std::cerr << "engine_tests: unexpected exception: " << error.what() << "\n";
         return 1;

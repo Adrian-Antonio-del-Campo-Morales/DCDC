@@ -23,6 +23,8 @@ struct Options {
     std::uint16_t port = kDefaultPort;
     std::uint64_t seed = 1;
     unsigned participants = 1;
+    // Optional permanent progression database; the fixture scenario has no rewards.
+    std::string profile_path;
     bool help = false;
 };
 
@@ -36,6 +38,7 @@ void print_usage() {
            "  --seed <number>     floor generation and run seed, default 1\n"
            "  --port <port>       loopback WebSocket port, default 8765\n"
            "  --participants <n>  enemy-intent partitions: 1, 2 or 4, default 1\n"
+           "  --profile <path>    keep permanent rewards in this SQLite profile\n"
            "  --help              print this text\n"
            "\n"
            "Serves ws://127.0.0.1:<port>/ with the DCDC WebSocket subprotocol \"dcdc\".\n"
@@ -91,9 +94,16 @@ Options parse_options(int argc, char* argv[]) {
                                          std::to_string(participants));
             }
             options.participants = static_cast<unsigned>(participants);
+        } else if (argument == "--profile") {
+            options.profile_path = next("--profile");
+            if (options.profile_path.empty()) throw std::runtime_error("--profile: the path is empty");
         } else {
             throw std::runtime_error("unknown argument '" + argument + "'");
         }
+    }
+    if (!options.profile_path.empty() && options.scenario == "fixture") {
+        throw std::runtime_error(
+            "--profile: the fixture scenario has no permanent rewards; use --scenario expedition");
     }
     return options;
 }
@@ -116,6 +126,7 @@ int main(int argc, char* argv[]) {
         config.scenario = options.scenario == "expedition" ? dcdc::Scenario::expedition
                                                            : dcdc::Scenario::fixture;
         config.participants = options.participants;
+        config.profile_path = options.profile_path;
 
         dcdc::HostOptions host_options;
         host_options.port = options.port;
@@ -125,6 +136,9 @@ int main(int argc, char* argv[]) {
         std::cout << "catalogue: " << options.content_directory << "\n";
         std::cout << "scenario: " << options.scenario << " (seed " << options.seed
                   << ", participants " << options.participants << ")\n";
+        if (!options.profile_path.empty()) {
+            std::cout << "profile: " << options.profile_path << "\n";
+        }
 
         std::signal(SIGINT, on_signal);
         std::signal(SIGTERM, on_signal);

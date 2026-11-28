@@ -42,7 +42,8 @@ public:
         if (!root_.is_object()) fail("", "expected a JSON object at the top level");
         for (auto member = root_.begin(); member != root_.end(); ++member) {
             const std::string key = member.key();
-            if (key != "version" && key != "actors" && key != "weapons" && key != "passives") {
+            if (key != "version" && key != "actors" && key != "weapons" && key != "passives" &&
+                key != "upgrades") {
                 fail(key, "unknown field");
             }
         }
@@ -57,6 +58,7 @@ public:
         Catalogue catalogue;
         read_weapons(catalogue);
         read_passives(catalogue);
+        read_upgrades(catalogue);
         read_actors(catalogue);
         return catalogue;
     }
@@ -205,6 +207,28 @@ private:
                 fail(where + ".id", "duplicate passive definition '" + passive.id + "'");
             }
             catalogue.passives.emplace(passive.id, passive);
+        }
+    }
+
+    void read_upgrades(Catalogue& catalogue) const {
+        const auto upgrades = root_.find("upgrades");
+        if (upgrades == root_.end()) return;
+        if (!upgrades->is_array()) fail("upgrades", "expected an array of upgrade definitions");
+
+        for (std::size_t index = 0; index < upgrades->size(); ++index) {
+            const std::string where = "upgrades[" + std::to_string(index) + "]";
+            const Json& item = upgrades->at(index);
+            if (!item.is_object()) fail(where, "expected an upgrade object");
+            reject_unknown_fields(item, where, {"id", "damage_bonus_per_level"});
+
+            UpgradeDefinition upgrade;
+            upgrade.id = read_identifier(item, where);
+            upgrade.damage_bonus_per_level = read_integer(item, "damage_bonus_per_level", where, 1, 20);
+
+            if (catalogue.upgrades.find(upgrade.id) != catalogue.upgrades.end()) {
+                fail(where + ".id", "duplicate upgrade definition '" + upgrade.id + "'");
+            }
+            catalogue.upgrades.emplace(upgrade.id, upgrade);
         }
     }
 

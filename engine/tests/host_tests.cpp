@@ -1095,6 +1095,19 @@ dcdc::GameView expedition_boss_down(dcdc::Id tick) {
     view.entities.erase(view.entities.begin() + 2);
     view.player_health = 8;
     view.exit_available = true;
+    // The boss pays five and the exit window is also the shop window; the player is hurt, so
+    // the bandage is offered beside the sharpen.
+    view.coins = 5;
+    view.shop_offers = {dcdc::ShopOfferView{"bandage", 4}, dcdc::ShopOfferView{"sharpen", 5}};
+    return view;
+}
+
+// The same window after buying sharpen: it costs five, so the balance is empty and only the
+// bandage remains on offer.
+dcdc::GameView expedition_sharpen_bought(dcdc::Id tick) {
+    dcdc::GameView view = expedition_boss_down(tick);
+    view.coins = 0;
+    view.shop_offers = {dcdc::ShopOfferView{"bandage", 4}};
     return view;
 }
 
@@ -1152,6 +1165,7 @@ dcdc::GameView expedition_floor_two(dcdc::Id tick) {
     view.weapons = expedition_weapons();
     view.active_weapon_slot = 0;
     view.player_health = 6;
+    view.coins = 7; // one sentinel and the floor-one boss fell before this capture
     return view;
 }
 
@@ -1168,6 +1182,7 @@ dcdc::GameView expedition_victory(dcdc::Id tick) {
     };
     view.player_health = 3;
     view.ticks_until_attack = 12;
+    view.coins = 12; // the floor-one balance plus the floor-two boss
     return view;
 }
 
@@ -1223,6 +1238,7 @@ dcdc::GameView expedition_defeat(dcdc::Id tick) {
     view.weapons = expedition_weapons();
     view.active_weapon_slot = 1;
     view.player_health = 0;
+    view.coins = 11;
     return view;
 }
 
@@ -1251,6 +1267,14 @@ Json advance_message(dcdc::Id session, dcdc::Id run_id, dcdc::Id sequence) {
 }
 
 Json hello_v2() { return Json{{"type", "hello"}, {"version", 2}}; }
+
+Json buy_message(dcdc::Id session, dcdc::Id run_id, dcdc::Id sequence, const std::string& offer) {
+    return Json{{"type", "command"},
+                {"session", session},
+                {"runId", run_id},
+                {"seq", sequence},
+                {"intent", {{"kind", "buyOffer"}, {"offer", offer}}}};
+}
 
 bool upsert_hp(const Json& message, dcdc::Id id, int hp) {
     if (message["type"] != "delta") return false;
@@ -1306,7 +1330,13 @@ void run_v2_codec_tests(const Json& fixture) {
     delivery.last_sent = expedition_switched(10);
     check(parse(dcdc::encode_delta_v2(delivery, expedition_boss_down(13), 5)) ==
               fixture["bossDefeated"],
-          "a defeated boss leaves through remove and opens the exit");
+          "a defeated boss leaves through remove, pays coins and opens the shop with the exit");
+
+    delivery = v2_session(6, 5);
+    delivery.last_sent = expedition_boss_down(13);
+    check(parse(dcdc::encode_delta_v2(delivery, expedition_sharpen_bought(16), 6)) ==
+              fixture["sharpenBought"],
+          "a purchase travels as the new balance and the withdrawn offer");
 
     check(parse(dcdc::encode_snapshot_v2(v2_session(39, 0), expedition_floor_two(185), 90)) ==
               fixture["floorTwo"],
@@ -1317,6 +1347,17 @@ void run_v2_codec_tests(const Json& fixture) {
     check(parse(dcdc::encode_snapshot_v2(v2_session(52, 0), expedition_defeat(277), 135)) ==
               fixture["defeat"],
           "the captured defeat re-encodes field by field");
+
+    // v1 is byte-compatible with the first delivery: the economy fields never appear there.
+    const Json v1_baseline = parse(dcdc::encode_snapshot(v2_session(1, 0), expedition_boss_down(13), 1));
+    check(!v1_baseline.contains("coins") && !v1_baseline.contains("shopOffers"),
+          "a v1 snapshot carries no economy fields even when the view has them");
+    dcdc::HostSession v1_delivery = v2_session(5, 4);
+    v1_delivery.last_sent = expedition_switched(10);
+    const Json v1_delta = parse(dcdc::encode_delta(v1_delivery, expedition_boss_down(13), 5));
+    check(v1_delta.is_object() && !v1_delta.contains("view") &&
+              !v1_delta.contains("coins") && !v1_delta.contains("shopOffers"),
+          "a v1 delta keeps its shape and cannot express the shop");
 
     dcdc::HostSession crossing = v2_session(5, 6);
     crossing.last_sent = expedition_boss_down(13);
@@ -1333,6 +1374,23 @@ void run_v2_codec_tests(const Json& fixture) {
     const auto switched_applied = apply_reference_delta(*applied, fixture["switched"]);
     check(switched_applied.has_value() && (*switched_applied)["activeWeaponSlot"] == 1,
           "an omitted delta field keeps its previous value");
+    // Economy over the delta chain: the boss delta opens the shop, the purchase shrinks it,
+    // and a delta that omits the balance keeps the value the baseline already had.
+    const auto armed = apply_reference_delta(fixture["running"], fixture["attacked"]);
+    const auto switched_armed = armed ? apply_reference_delta(*armed, fixture["switched"]) : std::nullopt;
+    const auto opened = switched_armed
+                            ? apply_reference_delta(*switched_armed, fixture["bossDefeated"])
+                            : std::nullopt;
+    const auto bought = opened ? apply_reference_delta(*opened, fixture["sharpenBought"]) : std::nullopt;
+    check(opened.has_value() && (*opened)["coins"] == 5 && (*opened)["shopOffers"].size() == 2,
+          "the reference client opens the shop with the exit and the boss's coins");
+    check(bought.has_value() && (*bought)["coins"] == 0 &&
+              (*bought)["shopOffers"].size() == 1 && (*bought)["shopOffers"][0]["id"] == "bandage" &&
+              (*bought)["entities"].size() == (*opened)["entities"].size(),
+          "the shop delta updates the balance and offers without touching the actors");
+    check(switched_armed.has_value() && (*switched_armed)["coins"] == 0 &&
+              (*switched_armed)["shopOffers"].empty(),
+          "a delta that omits the economy keeps the baseline's balance and offers");
     check(!apply_reference_delta(fixture["floorTwo"], fixture["staleFloorDelta"]).has_value(),
           "a delta from the previous floor is never applied to the new floor");
     check(!apply_reference_delta(fixture["running"], fixture["staleFloorDelta"]).has_value(),
@@ -1350,6 +1408,30 @@ void run_v2_codec_tests(const Json& fixture) {
     const auto exit = dcdc::decode_command(fixture["advanceFloor"].dump());
     check(exit.has_value() && std::holds_alternative<dcdc::AdvanceFloor>(exit->command),
           "the v2 floor advance decodes");
+
+    const auto purchase = dcdc::decode_command(fixture["buyOffer"].dump());
+    check(purchase.has_value() && purchase->run_id == 1 &&
+              std::holds_alternative<dcdc::BuyOffer>(purchase->command) &&
+              std::get<dcdc::BuyOffer>(purchase->command).offer == "sharpen",
+          "the v2 buyOffer intent decodes");
+    check(command_rejected(Json{{"type", "command"},
+                                {"session", 1},
+                                {"runId", 1},
+                                {"seq", 1},
+                                {"intent", {{"kind", "buyOffer"}}}}),
+          "a buyOffer without an offer id is rejected");
+    check(command_rejected(Json{{"type", "command"},
+                                {"session", 1},
+                                {"runId", 1},
+                                {"seq", 1},
+                                {"intent", {{"kind", "buyOffer"}, {"offer", ""}}}}),
+          "an empty offer id is rejected");
+    check(command_rejected(Json{{"type", "command"},
+                                {"session", 1},
+                                {"runId", 1},
+                                {"seq", 1},
+                                {"intent", {{"kind", "buyOffer"}, {"offer", 4}}}}),
+          "a non-string offer id is rejected");
 
     check(command_rejected(Json{{"type", "command"},
                         {"session", 1},
@@ -1487,7 +1569,22 @@ void run_v2_live_tests(const Json& fixture) {
         [](const Json& message) { return sets_active_slot(message, 1); }, 4000);
     check(switched.has_value(), "switching slots publishes the new active weapon");
 
-    int sequence = 4;
+    // A well-formed buyOffer is transport-accepted and acknowledged even when the engine treats
+    // it as a no-op; the double ignores it, so the balance stays at zero.
+    client.send(buy_message(1, 1, 4, "sharpen"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    client.send(resync_message(1));
+    const auto after_buy = client.receive_matching(
+        [](const Json& message) { return message["type"] == "snapshot"; }, 3000);
+    check(after_buy.has_value() && (*after_buy)["ack"] == 4,
+          "a buyOffer is consumed and acknowledged like any other transport command");
+    if (after_buy) {
+        check((*after_buy)["coins"] == 0 && (*after_buy)["shopOffers"].empty(),
+              "the disposal is the engine's: an unavailable offer leaves the view alone");
+        revision = (*after_buy)["revision"].get<long long>();
+    }
+
+    int sequence = 5;
     bool boss_down = false;
     for (int attempt = 0; attempt < 8 && !boss_down; ++attempt) {
         client.send(attack_message(1, 1, sequence++, 1, 0));

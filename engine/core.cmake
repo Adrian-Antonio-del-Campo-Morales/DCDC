@@ -11,11 +11,14 @@ set(DCDC_CORE_DIR "${CMAKE_CURRENT_LIST_DIR}")
 # so this resolves; see engine/CORE.md.
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(Threads REQUIRED)
+# Permanent progression is kept in SQLite; resolve it from the same prefix as the rest.
+find_package(SQLite3 REQUIRED)
 
 add_library(dcdc_core STATIC
     "${DCDC_CORE_DIR}/src/content.cpp"
     "${DCDC_CORE_DIR}/src/dungeon.cpp"
     "${DCDC_CORE_DIR}/src/equipment.cpp"
+    "${DCDC_CORE_DIR}/src/metaprogression.cpp"
     "${DCDC_CORE_DIR}/src/movement.cpp"
     "${DCDC_CORE_DIR}/src/run.cpp"
     "${DCDC_CORE_DIR}/src/simulation.cpp"
@@ -23,7 +26,7 @@ add_library(dcdc_core STATIC
 
 target_include_directories(dcdc_core PUBLIC "${DCDC_CORE_DIR}/include")
 target_compile_features(dcdc_core PUBLIC cxx_std_17)
-target_link_libraries(dcdc_core PRIVATE nlohmann_json::nlohmann_json Threads::Threads)
+target_link_libraries(dcdc_core PUBLIC SQLite::SQLite3 PRIVATE nlohmann_json::nlohmann_json Threads::Threads)
 set_target_properties(dcdc_core PROPERTIES CXX_EXTENSIONS OFF)
 
 enable_testing()
@@ -32,6 +35,10 @@ add_executable(dcdc_engine_tests "${DCDC_CORE_DIR}/tests/engine_tests.cpp")
 # The internal arena factory lives in src/ and is only reachable from this test target.
 target_include_directories(dcdc_engine_tests PRIVATE "${DCDC_CORE_DIR}/src")
 target_link_libraries(dcdc_engine_tests PRIVATE dcdc_core)
+# Imported targets expose their include directory as a system directory; GCC cannot resolve
+# #include_next from -isystem for a directory it already searches by default. See
+# engine/CMakeLists.txt for the same workaround on the host targets.
+set_target_properties(dcdc_engine_tests PROPERTIES NO_SYSTEM_FROM_IMPORTED ON)
 
 # The native suite reads the real catalogue, so invalid content is caught by CI too.
 file(TO_CMAKE_PATH "${DCDC_CORE_DIR}/../data" DCDC_CORE_DATA_DIR)
@@ -39,4 +46,13 @@ target_compile_definitions(dcdc_engine_tests PRIVATE "DCDC_DATA_DIR=\"${DCDC_COR
 
 add_test(NAME dcdc_engine_tests COMMAND dcdc_engine_tests)
 set_tests_properties(dcdc_engine_tests PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+
+# The permanent reward ledger: atomic grants, idempotent retries and persistence across reopen.
+# Each check uses its own database file in the build directory.
+add_executable(dcdc_metaprogression_tests "${DCDC_CORE_DIR}/tests/metaprogression_tests.cpp")
+target_link_libraries(dcdc_metaprogression_tests PRIVATE dcdc_core)
+set_target_properties(dcdc_metaprogression_tests PROPERTIES NO_SYSTEM_FROM_IMPORTED ON)
+add_test(NAME dcdc_metaprogression_tests COMMAND dcdc_metaprogression_tests)
+set_tests_properties(dcdc_metaprogression_tests PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")

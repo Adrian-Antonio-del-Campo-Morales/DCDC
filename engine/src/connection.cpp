@@ -41,6 +41,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace dcdc {
@@ -178,6 +179,30 @@ bool same_weapons(const std::vector<WeaponView>& left, const std::vector<WeaponV
     return true;
 }
 
+// The run economy. Coins are authoritative; an offer travels as its identity and price only,
+// because what it does stays in the engine. Offers describe availability, never affordability.
+Json shop_offer_json(const ShopOfferView& offer) {
+    Json value;
+    value["id"] = offer.id;
+    value["price"] = offer.price;
+    return value;
+}
+
+Json shop_offers_json(const std::vector<ShopOfferView>& offers) {
+    Json array = Json::array();
+    for (const ShopOfferView& offer : offers) array.push_back(shop_offer_json(offer));
+    return array;
+}
+
+bool same_shop_offers(const std::vector<ShopOfferView>& left,
+                      const std::vector<ShopOfferView>& right) {
+    if (left.size() != right.size()) return false;
+    for (std::size_t index = 0; index < left.size(); ++index) {
+        if (left[index].id != right[index].id || left[index].price != right[index].price) return false;
+    }
+    return true;
+}
+
 const ActorView* find_actor(const std::vector<ActorView>& actors, Id id) {
     for (const ActorView& actor : actors) {
         if (actor.id == id) return &actor;
@@ -238,6 +263,8 @@ Json snapshot_message(const HostSession& session, const GameView& current, Id re
     message["playerHealth"] = current.player_health;
     message["ticksUntilAttack"] = current.ticks_until_attack;
     message["exitAvailable"] = current.exit_available;
+    message["coins"] = current.coins;
+    message["shopOffers"] = shop_offers_json(current.shop_offers);
     return message;
 }
 
@@ -282,6 +309,14 @@ Json delta_message(const HostSession& session, const GameView& current, Id revis
     }
     if (base.exit_available != current.exit_available) {
         view["exitAvailable"] = current.exit_available;
+    }
+    if (base.coins != current.coins) {
+        view["coins"] = current.coins;
+    }
+    // The shop opens, closes and loses a bought offer inside a floor, so the offer list travels
+    // in the delta view and a focus-preserving client can update it in place.
+    if (!same_shop_offers(base.shop_offers, current.shop_offers)) {
+        view["shopOffers"] = shop_offers_json(current.shop_offers);
     }
     message["view"] = view.empty() ? Json(nullptr) : view;
     return message;
@@ -373,6 +408,16 @@ std::optional<QueuedCommand> decode_command_message(const Json& message) {
     }
     if (intent_kind == "advanceFloor") {
         queued.command = AdvanceFloor{};
+        return queued;
+    }
+    if (intent_kind == "buyOffer") {
+        // v2 economy: the shop offer id. Whether it exists, what it costs and what it does are
+        // the engine's decisions, so an unknown or unaffordable id is a consumed no-op.
+        const Json* offer = field(*intent, "offer");
+        if (!offer || !offer->is_string()) return std::nullopt;
+        const std::string id = offer->get<std::string>();
+        if (id.empty()) return std::nullopt;
+        queued.command = BuyOffer{id};
         return queued;
     }
     return std::nullopt;
@@ -878,6 +923,12 @@ void LocalHost::handle_command(Id connection, QueuedCommand command) {
 
     SessionState& state = session->second;
     if (command.session != state.session.id) return;
+    // v1 has no economy, so a v2-only intent is refused there exactly like an unknown kind and
+    // the v1 contract stays unchanged.
+    if (state.version < kProtocolV2 && std::holds_alternative<BuyOffer>(command.command)) {
+        send_error(connection, "invalidMessage");
+        return;
+    }
     if (command.sequence <= state.last_accepted_sequence) return; // duplicate or out of order
     if (command.run_id != last_view_.run_id) return;              // wrong run for this phase
 

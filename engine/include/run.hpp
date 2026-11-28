@@ -15,11 +15,42 @@ struct Run {
     unsigned player_attack_cooldown = 0;
     // Set when this floor's boss is defeated; the player decides when to use the exit.
     bool floor_cleared = false;
+    // Profile-wide identity used by reward grant keys; empty when no profile is configured.
+    std::string reward_key;
+    // Coins earned in this run. They carry across floors and reset when a new run starts.
+    unsigned coins = 0;
+    // Extra damage added to every player weapon hit for the rest of the run ("sharpen").
+    int weapon_damage_bonus = 0;
+    // Offers already bought in this run's shop, in purchase order. Each offer is bought at
+    // most once per shop, and the shop record is cleared when its window closes.
+    std::vector<std::string> purchased_offers;
 };
 // True once this floor's boss is defeated and a further floor exists.
 inline bool exit_unlocked(const Run& run) {
     return run.floor_cleared && run.floor_id < kExpeditionFloors;
 }
+// Coins awarded for one defeat: an ordinary enemy is worth 2, a boss 5.
+inline constexpr unsigned kEnemyCoins = 2;
+inline constexpr unsigned kBossCoins = 5;
+// The inter-floor shop sells these fixed offers at these fixed prices.
+inline constexpr const char* kOfferBandage = "bandage";
+inline constexpr const char* kOfferSharpen = "sharpen";
+inline constexpr unsigned kBandagePrice = 4;
+inline constexpr unsigned kSharpenPrice = 5;
+inline constexpr int kBandageHeal = 3;
+inline constexpr int kSharpenDamageBonus = 1;
+// The shop is open exactly while the exit is: the window after the first boss falls.
+inline bool shop_open(const Run& run) { return exit_unlocked(run); }
+// Award the coins for one defeated entity. The caller awards each defeat exactly once, as the
+// defeated entity leaves the world.
+void award_defeat_coins(Run& run, bool boss);
+// Append the offers available right now. The shop is empty outside its window, "bandage" is
+// offered only while the player is missing health, and a bought offer is withdrawn. The list
+// reflects availability only: affordability never hides an offer.
+void describe_shop(const Run& run, const Catalogue& catalogue, std::vector<ShopOfferView>& offers);
+// Resolve one purchase against the current window and balance. Return true only when the
+// purchase was accepted; an invalid, unavailable or unaffordable offer changes nothing.
+bool buy_offer(Run& run, const Catalogue& catalogue, const std::string& offer);
 // Start the chosen character at the entry and instantiate the floor's spawn list.
 Run start_run(Id id, std::uint64_t seed, const ActorDefinition& character,
               const Catalogue& catalogue, Floor floor);

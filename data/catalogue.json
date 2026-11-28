@@ -22,6 +22,12 @@
       "damage_bonus": 2
     }
   ],
+  "upgrades": [
+    {
+      "id": "vigor",
+      "damage_bonus_per_level": 1
+    }
+  ],
   "actors": [
     {
       "id": "wanderer",

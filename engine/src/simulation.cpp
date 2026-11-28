@@ -1,4 +1,5 @@
 #include "content.hpp"
+#include "metaprogression.hpp"
 #include "movement.hpp"
 #include "run.hpp"
 #include "simulation.hpp"
@@ -8,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <iostream>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -20,6 +22,16 @@ namespace dcdc {
 namespace {
 
 constexpr Id kMovementCadence = 6;
+// An expedition victory grants this catalogue upgrade, once per run, under grant ordinal 1.
+constexpr const char* kVictoryUpgrade = "vigor";
+constexpr Id kVictoryGrantOrdinal = 1;
+// A failed reward commit stays pending in the live run and is retried about once a second.
+constexpr Id kRewardRetryTicks = 60;
+
+// Permanent progression failures are reported and never interrupt play.
+void report_profile_error(const std::string& action, const std::exception& error) {
+    std::cerr << "dcdc profile: " << action << ": " << error.what() << "\n";
+}
 
 std::uint64_t floor_seed(std::uint64_t seed, Id floor) {
     return seed ^ (0x9E3779B97F4A7C15ULL * floor);
@@ -37,6 +49,10 @@ std::vector<ActorView> snapshot_actors(const World& world) {
 // One recorded attack intent; the slot is captured when the command is consumed, so a later
 // weapon switch in the same batch cannot rewrite an earlier attack.
 struct PendingAttack { int dx = 0; int dy = 0; int slot = -1; };
+struct PendingReward {
+    Id run_id;
+    RewardGrant grant;
+};
 // One enemy decision. Intentions are computed against the frozen tick-start state and applied
 // later, so every enemy sees the same positions and health.
 struct EnemyMove { Id id = 0; bool attack = false; int dx = 0; int dy = 0; };
@@ -71,6 +87,8 @@ public:
           scenario_(config.scenario),
           seed_(config.seed),
           participants_(config.participants <= 1 ? 1u : std::min(config.participants, 4u)),
+          // The fixture keeps its first-delivery behavior and never opens the profile.
+          profile_path_(config.scenario == Scenario::expedition ? config.profile_path : std::string()),
           arena_floors_(std::move(arena_floors)) {
         for (const auto& entry : catalogue_.actors) {
             if (entry.second.kind == ActorKind::player) characters_.push_back(entry.first);
@@ -78,9 +96,17 @@ public:
         if (characters_.empty()) {
             throw std::runtime_error("simulation: the catalogue defines no selectable player character");
         }
+        // Read the profile before character selection; an unusable database warns and play goes on.
+        refresh_profile();
     }
 
     void step(const std::vector<Command>& commands) override {
+        advance_tick(commands);
+        // A victory queues its reward; a failed commit stays pending for a later retry.
+        flush_pending_rewards();
+    }
+
+    void advance_tick(const std::vector<Command>& commands) {
         ++tick_;
         pending_attacks_.clear();
         request_exit_ = false;
@@ -117,6 +143,12 @@ public:
                 switch_weapon(run_->loadout, weapon->slot);
             } else if (std::get_if<AdvanceFloor>(&command) != nullptr) {
                 if (exit_available()) request_exit_ = true;
+            } else if (const auto* purchase = std::get_if<BuyOffer>(&command)) {
+                // Purchases resolve here, in batch order, against the shop window and balance
+                // at the start of the tick. AdvanceFloor and this tick's defeats land in phase
+                // 5, so an AdvanceFloor earlier in the same batch does not close the shop for a
+                // later purchase, and a boss killed in this batch opens it from the next tick.
+                buy_offer(*run_, catalogue_, purchase->offer);
             }
         }
 
@@ -161,6 +193,15 @@ private:
         for (const std::string& passive : definition->second.passives) {
             const auto found = catalogue_.passives.find(passive);
             if (found != catalogue_.passives.end()) passive_damage_bonus_ += found->second.damage_bonus;
+        }
+        // Read the profile again so a reward committed by the previous run applies right away.
+        refresh_profile();
+        if (!profile_path_.empty()) {
+            try {
+                run_->reward_key = allocate_run_key(profile_path_);
+            } catch (const std::exception& error) {
+                report_profile_error("cannot allocate a run key", error);
+            }
         }
         phase_ = Phase::running;
         held_.reset();
@@ -306,7 +347,8 @@ private:
             Entity* target = find_attack_target(run, player->second.position, AttackAt{attack.dx, attack.dy}, *weapon);
             if (target == nullptr) continue; // invalid action: no damage and no cooldown
 
-            target->hp -= weapon->damage + passive_damage_bonus_;
+            target->hp -= weapon->damage + passive_damage_bonus_ + profile_damage_bonus_ +
+                          run.weapon_damage_bonus;
             run.player_attack_cooldown = weapon->cooldown_ticks;
         }
     }
@@ -340,8 +382,11 @@ private:
             }
             if (entry->first == run.player_id) {
                 player_died = true;
-            } else if (entry->second.boss) {
-                boss_defeated = true;
+            } else {
+                // One award per defeated entity: it leaves the world in this same pass, so a
+                // defeat can never pay out twice.
+                award_defeat_coins(run, entry->second.boss);
+                if (entry->second.boss) boss_defeated = true;
             }
             entry = run.world.entities.erase(entry);
         }
@@ -355,6 +400,7 @@ private:
             if (run.floor_id >= kExpeditionFloors) {
                 phase_ = Phase::victory;
                 held_.reset();
+                queue_victory_reward(run);
                 return;
             }
             run.floor_cleared = true;
@@ -380,11 +426,61 @@ private:
 
     bool exit_available() const { return run_ && phase_ == Phase::running && exit_unlocked(*run_); }
 
+    // A victory is worth one permanent upgrade. The grant key is the run identity plus ordinal 1,
+    // so replaying the delivery after a restart leaves the profile unchanged.
+    void queue_victory_reward(const Run& run) {
+        if (profile_path_.empty()) return;
+        pending_rewards_.push_back({run.id, {run.reward_key, kVictoryGrantOrdinal,
+                                             RewardKind::upgrade, kVictoryUpgrade}});
+        reward_retry_tick_ = tick_; // Try at once, then once a second until it commits.
+    }
+
+    void flush_pending_rewards() {
+        if (pending_rewards_.empty() || tick_ < reward_retry_tick_) return;
+
+        bool failed = false;
+        for (std::size_t index = 0; index < pending_rewards_.size();) {
+            PendingReward& reward = pending_rewards_[index];
+            RewardGrant& grant = reward.grant;
+            try {
+                if (grant.run_key.empty()) {
+                    grant.run_key = allocate_run_key(profile_path_);
+                    if (run_ && run_->id == reward.run_id) run_->reward_key = grant.run_key;
+                }
+                commit_reward(profile_path_, grant);
+                pending_rewards_.erase(pending_rewards_.begin() + static_cast<std::ptrdiff_t>(index));
+            } catch (const std::exception& error) {
+                report_profile_error("cannot record the reward for run " + std::to_string(reward.run_id), error);
+                ++index;
+                failed = true;
+            }
+        }
+        if (failed) reward_retry_tick_ = tick_ + kRewardRetryTicks;
+    }
+
+    // Load the profile and sum the permanent attack bonus of the upgrades it holds. A read
+    // failure keeps the last profile seen in this process and never stops the run.
+    void refresh_profile() {
+        profile_damage_bonus_ = 0;
+        if (profile_path_.empty()) return;
+        try {
+            profile_ = load_profile(profile_path_);
+        } catch (const std::exception& error) {
+            report_profile_error("cannot read the profile", error);
+        }
+        for (const auto& entry : profile_.upgrades) {
+            const auto upgrade = catalogue_.upgrades.find(entry.first);
+            if (upgrade == catalogue_.upgrades.end() || entry.second <= 0) continue;
+            profile_damage_bonus_ += upgrade->second.damage_bonus_per_level * entry.second;
+        }
+    }
+
     Catalogue catalogue_;
     std::vector<std::string> characters_;
     Scenario scenario_ = Scenario::fixture;
     std::uint64_t seed_ = 1;
     unsigned participants_ = 1;
+    std::string profile_path_;
     std::vector<Floor> arena_floors_;
     Id next_run_id_ = 1;
     Id tick_ = 0;
@@ -394,6 +490,12 @@ private:
     std::vector<PendingAttack> pending_attacks_;
     bool request_exit_ = false;
     int passive_damage_bonus_ = 0;
+    // Permanent progression read at construction and at every run start, plus a flat bonus.
+    Profile profile_;
+    int profile_damage_bonus_ = 0;
+    // Rewards that could not be committed yet; retried without blocking the simulation.
+    std::vector<PendingReward> pending_rewards_;
+    Id reward_retry_tick_ = 0;
 };
 
 } // namespace

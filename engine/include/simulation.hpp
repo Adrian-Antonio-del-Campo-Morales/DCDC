@@ -25,8 +25,12 @@ struct SelectWeapon { unsigned slot; };
 struct AdvanceFloor {};
 // Explicitly leave a completed expedition and return to character selection.
 struct ReturnToSelection {};
+// Buy one inter-floor shop offer by its stable content ID. Ignored when the shop is closed,
+// the offer is not available or already bought, and when the player cannot afford it.
+struct BuyOffer { std::string offer; };
 
-using Command = std::variant<SelectCharacter, SetMovement, AttackAt, SelectWeapon, AdvanceFloor, ReturnToSelection>;
+using Command = std::variant<SelectCharacter, SetMovement, AttackAt, SelectWeapon, AdvanceFloor,
+                             ReturnToSelection, BuyOffer>;
 
 struct FloorView { std::vector<std::string> rows; };
 enum class ActorKind { player, enemy };
@@ -49,6 +53,11 @@ struct WeaponView {
     int range = 0;
     unsigned cooldown_ticks = 0;
 };
+// One inter-floor shop offer: its stable content ID and its price in coins.
+struct ShopOfferView {
+    std::string id;
+    unsigned price;
+};
 // selection, running, and the two terminal phases of an expedition.
 enum class Phase { selection, running, victory, defeat };
 
@@ -67,6 +76,14 @@ struct GameView {
     unsigned ticks_until_attack = 0;
     // True once the current floor's boss is defeated; the player then chooses when to leave.
     bool exit_available = false;
+    // Profile-wide identity of this run's rewards, empty when no profile is configured.
+    // It is not part of the wire contract; the host never sends it.
+    std::string run_key;
+    // Coins earned in this run: awarded on enemy defeat, carried between floors and spent in
+    // the inter-floor shop. Zero in selection and at the start of every run.
+    unsigned coins = 0;
+    // Shop offers available right now, in a fixed order. Empty outside the shop window.
+    std::vector<ShopOfferView> shop_offers;
 };
 
 enum class Scenario { fixture, expedition };
@@ -78,6 +95,10 @@ struct SimulationConfig {
     Scenario scenario = Scenario::fixture;
     // Enemy intent partitions: 1 evaluates inline, 2 and 4 use worker threads.
     unsigned participants = 1;
+    // Permanent progression database. Empty keeps runs free of permanent progression and
+    // deterministic; the fixture scenario never opens it, and an expedition opens it only when
+    // set. See metaprogression.hpp for the ledger itself.
+    std::string profile_path;
 };
 
 class Simulation {
