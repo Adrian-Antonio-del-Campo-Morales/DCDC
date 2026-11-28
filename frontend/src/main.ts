@@ -63,6 +63,10 @@ export function startClient(page: Document, url: string): () => void {
         return state.weapons.length > 0 && state.ticksUntilAttack === 0;
       case "selectWeapon":
         return state.weapons.some((weapon) => weapon.slot === intent.slot && weapon.slot !== state.activeWeaponSlot);
+      case "buyOffer":
+        // Availability only: whether the player can pay, and whether the purchase lands, is the
+        // engine's answer, so nothing is spent optimistically on this side.
+        return (state.shopOffers ?? []).some((offer) => offer.id === intent.offer);
       case "advanceFloor":
         return state.exitAvailable;
     }

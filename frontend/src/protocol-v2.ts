@@ -44,6 +44,11 @@ export type Weapon = {
 
 export type Floor = { rows: string[] };
 
+/** One offer the floor shop sells right now. The wire carries the identity and the price; what
+ * the offer does stays in the engine, which also decides when it appears and when it is gone.
+ */
+export type ShopOffer = { id: string; price: number };
+
 /** The complete game state a snapshot carries. */
 export type GameView = {
   phase: GamePhase;
@@ -59,6 +64,10 @@ export type GameView = {
   ticksUntilAttack: number;
   /** True once the floor boss is defeated; the player then chooses when to leave. */
   exitAvailable: boolean;
+  /** Coins carried by the run. Absent on a v1 host, which has no economy. */
+  coins?: number;
+  /** Offers the shop sells right now, whether or not the player can afford them. */
+  shopOffers?: ShopOffer[];
 };
 
 /** Fields every server message repeats, so a stale message is recognisable on its own. */
@@ -96,6 +105,7 @@ export type Intent =
   | { kind: "setMovement"; dx: number; dy: number }
   | { kind: "attack"; dx: number; dy: number }
   | { kind: "selectWeapon"; slot: number }
+  | { kind: "buyOffer"; offer: string }
   | { kind: "advanceFloor" }
   | { kind: "returnToSelection" };
 

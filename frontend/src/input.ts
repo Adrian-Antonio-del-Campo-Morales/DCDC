@@ -51,6 +51,12 @@ export function bindControls(target: Window, emit: (action: InputAction) => void
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (isTextTarget(event.target)) return;
     const key = event.key.toLowerCase();
+    // A focused button owns Space and Enter, so the shop stays usable from the keyboard
+    // instead of attacking or using the exit behind the focused control.
+    if ((key === " " || key === "enter") && event.target instanceof HTMLElement &&
+        event.target.closest("button") !== null) {
+      return;
+    }
 
     const direction = KEY_DIRECTIONS[key];
     if (direction) {

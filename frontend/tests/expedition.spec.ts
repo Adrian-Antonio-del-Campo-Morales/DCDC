@@ -141,6 +141,63 @@ test("shows the defeat screen when the engine publishes it", async ({ page, peer
   await expect(hud(page, "screen-title")).toHaveText("Defeat");
 });
 
+test("shows the published shop and buys a focused offer without attacking", async ({ page, peer }) => {
+  await openGame(page, peer);
+  await selectWanderer(page);
+
+  // Without economy fields (a v1 host) the block stays hidden instead of showing zero coins.
+  const shop = page.locator('[data-block="shop"]');
+  await expect(shop).toBeHidden();
+
+  // The bossDefeated shape: the balance and both offers arrive in a delta view.
+  peer.clearReceived();
+  peer.sim.publishDelta([], [], {
+    coins: 5,
+    shopOffers: [{ id: "bandage", price: 4 }, { id: "sharpen", price: 5 }],
+  });
+  await expect(shop).toBeVisible();
+  await expect(hud(page, "coins")).toHaveText("5");
+  const sharpen = page.getByRole("button", { name: /sharpen/i });
+  const bandage = page.getByRole("button", { name: /bandage/i });
+  await expect(sharpen).toBeVisible();
+  await expect(sharpen).toBeEnabled();
+  await expect(bandage).toBeVisible();
+
+  // Affordability disables an offer, never hides it, and a disabled offer sends nothing.
+  peer.sim.publishDelta([], [], { coins: 3 });
+  await expect(hud(page, "coins")).toHaveText("3");
+  await expect(sharpen).toBeVisible();
+  await expect(sharpen).toBeDisabled();
+  await page.locator('button[data-offer="sharpen"]')
+    .evaluate((button) => (button as HTMLButtonElement).click());
+  await page.waitForTimeout(100);
+  expect(peer.commands().filter((command) => command.intent.kind === "buyOffer")).toHaveLength(0);
+
+  // With the exit open, Space on a focused offer must buy it rather than attack, and Enter must
+  // not advance the floor behind the focused button.
+  peer.sim.publishDelta([], [], { coins: 5, exitAvailable: true });
+  await expect(sharpen).toBeEnabled();
+  await expect(hud(page, "exit")).toHaveText("Open — press Enter");
+  peer.clearReceived();
+  await sharpen.focus();
+  await page.keyboard.press("Space");
+  await expect.poll(
+    () => peer.commands().filter((command) => command.intent.kind === "buyOffer").length,
+  ).toBe(1);
+  expect(peer.commands().map((command) => command.intent.kind)).toEqual(["buyOffer"]);
+  expect(peer.commands()[0]?.intent).toEqual({ kind: "buyOffer", offer: "sharpen" });
+
+  // The sharpenBought shape: the balance drops and the bought offer leaves the list.
+  peer.sim.publishDelta([], [], {
+    coins: 0,
+    shopOffers: [{ id: "bandage", price: 4 }],
+  });
+  await expect(hud(page, "coins")).toHaveText("0");
+  await expect(sharpen).toHaveCount(0);
+  await expect(bandage).toBeVisible();
+  await expect(bandage).toBeDisabled();
+});
+
 test("keeps health and weapon across a reconnect and drops the held key", async ({ page, peer }) => {
   await openGame(page, peer);
   await selectWanderer(page);
@@ -294,6 +351,48 @@ test.describe("expedition contract", () => {
     expect(select.type === "command" ? select.intent : null).toEqual({
       kind: "selectCharacter", definition: "wanderer",
     });
+  });
+
+  test("keeps the shop economy from the shared snapshot and deltas", () => {
+    const fixture = JSON.parse(
+      readFileSync(new URL("../../contracts/expedition-v2.json", import.meta.url), "utf8"),
+    ) as Record<string, unknown>;
+
+    const selection = snapshotOf(fixture.selection);
+    expect(selection.coins).toBe(0);
+    expect(selection.shopOffers).toEqual([]);
+
+    let view = snapshotOf(fixture.running);
+    expect(view.coins).toBe(0);
+    expect(view.shopOffers).toEqual([]);
+
+    for (const key of ["attacked", "switched", "bossDefeated"]) {
+      const next = applyGameDelta(view, deltaOf(fixture[key], key));
+      if (!next) throw new Error(`${key} must merge into the running view`);
+      view = next;
+    }
+    // bossDefeated: the boss pays five and opens the shop with both offers.
+    expect(view.coins).toBe(5);
+    expect(view.shopOffers).toEqual([
+      { id: "bandage", price: 4 },
+      { id: "sharpen", price: 5 },
+    ]);
+
+    // sharpenBought: the purchase spends five and withdraws that offer; every field the delta
+    // omits keeps its previous value.
+    const bought = applyGameDelta(view, deltaOf(fixture.sharpenBought, "sharpenBought"));
+    if (!bought) throw new Error("sharpenBought must merge into the shop view");
+    expect(bought.coins).toBe(0);
+    expect(bought.shopOffers).toEqual([{ id: "bandage", price: 4 }]);
+    expect(bought.playerHealth).toBe(8);
+    expect(bought.exitAvailable).toBe(true);
+    expect(bought.activeWeaponSlot).toBe(1);
+    expect(bought.entities.map((actor) => actor.id)).toEqual([1, 2]);
+
+    // The v2 command example decodes as the message the page sends.
+    const buy = fixture.buyOffer as GameClientMessage;
+    expect(buy.type).toBe("command");
+    expect(buy.type === "command" ? buy.intent : null).toEqual({ kind: "buyOffer", offer: "sharpen" });
   });
 
   test("rejects payloads that break the expedition contract", () => {

@@ -1,7 +1,8 @@
 import type { Decoded } from "./connection";
 import { applyDelta as mergeSharedDelta } from "./protocol-v2";
 import type {
-  ClientMessage, Delta, Floor, GameActor, GameEnvelope, GamePhase, GameView, Intent, Snapshot, Weapon,
+  ClientMessage, Delta, Floor, GameActor, GameEnvelope, GamePhase, GameView, Intent, ShopOffer, Snapshot,
+  Weapon,
 } from "./protocol-v2";
 
 
@@ -17,7 +18,7 @@ import type {
  */
 
 export { PROTOCOL_VERSION } from "./protocol-v2";
-export type { Floor, GameActor, GamePhase, GameView, Weapon } from "./protocol-v2";
+export type { Floor, GameActor, GamePhase, GameView, ShopOffer, Weapon } from "./protocol-v2";
 
 export type GameSnapshot = Snapshot;
 export type GameDelta = Delta;
@@ -31,6 +32,8 @@ const LABELS: Readonly<Record<string, string>> = {
   warden: "Warden",
   "iron-sword": "Iron sword",
   "short-bow": "Short bow",
+  bandage: "Bandage",
+  sharpen: "Sharpen",
 };
 
 /** Human label for a character, enemy or weapon definition published by the engine. */
@@ -122,6 +125,22 @@ function decodeWeapon(value: unknown, path: string): Weapon {
   };
 }
 
+function decodeShopOffer(value: unknown, path: string): ShopOffer {
+  const offer = asObject(value, path);
+  return {
+    id: asText(offer.id, `${path}.id`),
+    price: asInteger(offer.price, `${path}.price`, 1),
+  };
+}
+
+/** The economy fields are optional on input: a v1 host publishes neither, so both stay
+ * undefined and the HUD keeps its shop hidden instead of showing a zero balance.
+ */
+function decodeOffers(value: unknown, path: string): ShopOffer[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  return asArray(value, path).map((entry, index) => decodeShopOffer(entry, `${path}[${index}]`));
+}
+
 function decodePhase(value: unknown): GamePhase {
   if (value !== "selection" && value !== "running" && value !== "victory" && value !== "defeat") {
     fail("phase", '"selection", "running", "victory" or "defeat"');
@@ -165,6 +184,10 @@ function decodeView(message: JsonObject): GameView {
     ticksUntilAttack: optional(message.ticksUntilAttack, (value) =>
       asInteger(value, "ticksUntilAttack", 0), 0),
     exitAvailable: optional(message.exitAvailable, (value) => asBoolean(value, "exitAvailable"), false),
+    coins: message.coins === undefined || message.coins === null
+      ? undefined
+      : asInteger(message.coins, "coins", 0),
+    shopOffers: decodeOffers(message.shopOffers, "shopOffers"),
   };
 }
 
@@ -202,6 +225,11 @@ function decodeViewDelta(value: unknown): Partial<GameView> {
   if (view.exitAvailable !== undefined) {
     partial.exitAvailable = asBoolean(view.exitAvailable, "delta.view.exitAvailable");
   }
+  if (view.coins !== undefined) {
+    partial.coins = asInteger(view.coins, "delta.view.coins", 0);
+  }
+  const offers = decodeOffers(view.shopOffers, "delta.view.shopOffers");
+  if (offers !== undefined) partial.shopOffers = offers;
   return partial;
 }
 

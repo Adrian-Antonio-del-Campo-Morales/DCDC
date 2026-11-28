@@ -1,4 +1,4 @@
-import type { GameIntent, GameSnapshot, GameView, Weapon } from "./game";
+import type { GameIntent, GameSnapshot, GameView, ShopOffer, Weapon } from "./game";
 import { activeWeaponOf, bossOf, labelFor, playerOf } from "./game";
 
 type Layout = {
@@ -15,6 +15,10 @@ type Layout = {
   healthTrack: HTMLElement;
   weapon: HTMLElement;
   weapons: HTMLElement;
+  shop: HTMLElement;
+  coins: HTMLElement;
+  shopOffers: HTMLElement;
+  shopHint: HTMLElement;
   attack: HTMLElement;
   exit: HTMLElement;
   boss: HTMLElement;
@@ -82,7 +86,40 @@ function section(doc: Document, title: string): { element: HTMLElement; body: HT
   return { element, body };
 }
 
-function createLayout(root: HTMLElement): Layout {
+// What an offer does is engine rules, not wire data: the client only knows the offers the game
+// currently ships, and keeps the price out of this table so the published price always wins.
+const SHOP_EFFECTS: Readonly<Record<string, string>> = {
+  bandage: "Heal 3 HP, up to your starting maximum",
+  sharpen: "+1 damage to every weapon hit for the rest of the run",
+};
+
+function describeOffer(offer: ShopOffer): string {
+  return SHOP_EFFECTS[offer.id] ?? "Effect resolved by the engine";
+}
+
+function createOfferButton(doc: Document, offer: ShopOffer): HTMLLIElement {
+  const item = doc.createElement("li");
+  const button = doc.createElement("button");
+  button.type = "button";
+  button.className = "shop__offer";
+  button.dataset.offer = offer.id;
+  button.dataset.price = String(offer.price);
+  const name = doc.createElement("span");
+  name.className = "shop__name";
+  name.textContent = labelFor(offer.id);
+  const price = doc.createElement("span");
+  price.className = "shop__price";
+  price.textContent = `${offer.price} coins`;
+  const effect = doc.createElement("span");
+  effect.className = "shop__effect";
+  effect.textContent = describeOffer(offer);
+  button.setAttribute("aria-label", `${labelFor(offer.id)} for ${offer.price} coins: ${describeOffer(offer)}`);
+  button.append(name, price, effect);
+  item.append(button);
+  return item;
+}
+
+function createLayout(root: HTMLElement, emit: (intent: GameIntent) => void): Layout {
   const doc = root.ownerDocument;
   // The root is the dedicated HUD container; it never holds the canvas.
   root.replaceChildren();
@@ -143,6 +180,37 @@ function createLayout(root: HTMLElement): Layout {
   weapons.dataset.role = "weapons";
   armory.body.append(weaponLine, weapons);
 
+  const supply = section(doc, "Shop");
+  supply.element.dataset.block = "shop";
+  const coinsLine = doc.createElement("p");
+  coinsLine.className = "coins";
+  const coinsLabel = doc.createElement("span");
+  coinsLabel.className = "coins__label";
+  coinsLabel.textContent = "Coins";
+  const coins = doc.createElement("span");
+  coins.className = "coins__value";
+  coins.dataset.role = "coins";
+  coins.textContent = "—";
+  coinsLine.append(coinsLabel, coins);
+  const shopOffers = doc.createElement("ul");
+  shopOffers.className = "shop";
+  shopOffers.dataset.role = "shop";
+  shopOffers.setAttribute("aria-label", "Shop offers");
+  const shopHint = doc.createElement("p");
+  shopHint.className = "shop__hint";
+  shopHint.dataset.role = "shop-hint";
+  supply.body.append(coinsLine, shopOffers, shopHint);
+  // One delegated handler for the life of the panel: a rebuilt offer swaps the button, never
+  // the listener, so the shop keeps working across reconnects.
+  shopOffers.addEventListener("click", (event) => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const button = target.closest<HTMLButtonElement>("button[data-offer]");
+    const offer = button?.dataset.offer;
+    if (!button || !offer || button.disabled) return;
+    emit({ kind: "buyOffer", offer });
+  });
+
   const objective = section(doc, "Objective");
   const objectiveList = doc.createElement("dl");
   const attack = addField(doc, objectiveList, "attack", "Attack");
@@ -172,12 +240,14 @@ function createLayout(root: HTMLElement): Layout {
   // Vitals, loadout, objective and controls come first: they stay on screen in small
   // windows, while the diagnostic details sink to the bottom.
   expedition.element.classList.add("block--details");
-  panel.append(header, vitals.element, armory.element, objective.element, controls.element, expedition.element);
+  panel.append(header, vitals.element, armory.element, supply.element, objective.element, controls.element,
+               expedition.element);
   root.append(panel);
 
   const layout: Layout = {
     status, phase, session, run, floor, tick, player, tile,
-    health, healthBar, healthTrack, weapon, weapons, attack, exit, boss, threats,
+    health, healthBar, healthTrack, weapon, weapons, shop: supply.element, coins, shopOffers, shopHint,
+    attack, exit, boss, threats,
   };
   layouts.set(root, layout);
   return layout;
@@ -270,6 +340,38 @@ function renderWeapons(list: HTMLElement, view: GameView): void {
   }
 }
 
+/** Show the shop only when the host publishes an economy: a v1 view has neither field.
+ * Rebuilding is limited to a change of the offered ids or prices, so a delta that only moves
+ * the balance updates the buttons in place and a focused Buy button keeps its focus.
+ */
+function renderShop(layout: Layout, view: GameSnapshot | null): void {
+  const published = view !== null && (view.coins !== undefined || view.shopOffers !== undefined);
+  layout.shop.hidden = !published;
+  if (!view || !published) return;
+
+  const coins = view.coins ?? 0;
+  const offers = view.shopOffers ?? [];
+  layout.coins.textContent = String(coins);
+
+  const key = offers.map((offer) => `${offer.id}:${offer.price}`).join("|");
+  if (layout.shopOffers.dataset.offers !== key) {
+    layout.shopOffers.dataset.offers = key;
+    const doc = layout.shopOffers.ownerDocument;
+    layout.shopOffers.replaceChildren(...offers.map((offer) => createOfferButton(doc, offer)));
+  }
+
+  // Availability is the engine's; affordability only decides whether the buy can be pressed.
+  for (const button of layout.shopOffers.querySelectorAll<HTMLButtonElement>("button[data-offer]")) {
+    const affordable = coins >= Number(button.dataset.price ?? "0");
+    button.disabled = !affordable;
+    button.dataset.affordable = affordable ? "true" : "false";
+  }
+
+  layout.shopHint.textContent = offers.length === 0
+    ? "No shop offers right now."
+    : offers.every((offer) => offer.price > coins) ? "Not enough coins for any offer yet." : "";
+}
+
 /** The overlay copy for one phase, or null while the dungeon is being played. */
 type Story = { title: string; detail: string; restart: boolean };
 
@@ -296,7 +398,7 @@ function describeScreen(view: GameSnapshot | null, status: string): Story | null
  */
 export function renderUI(root: HTMLElement, screen: HTMLElement, view: GameSnapshot | null, status: string,
                          emit: (intent: GameIntent) => void): void {
-  const layout = layouts.get(root) ?? createLayout(root);
+  const layout = layouts.get(root) ?? createLayout(root, emit);
   const overlay = screens.get(screen) ?? createScreen(screen, emit);
 
   root.dataset.connection = connectionTone(status);
@@ -342,6 +444,8 @@ export function renderUI(root: HTMLElement, screen: HTMLElement, view: GameSnaps
     layout.weapons.replaceChildren();
     layout.weapons.dataset.list = "";
   }
+
+  renderShop(layout, view);
 
   layout.attack.textContent = !view || view.weapons.length === 0
     ? "No weapon"
