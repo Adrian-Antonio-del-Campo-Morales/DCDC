@@ -15,8 +15,11 @@ find_package(Threads REQUIRED)
 find_package(SQLite3 REQUIRED)
 
 add_library(dcdc_core STATIC
+    "${DCDC_CORE_DIR}/src/combat.cpp"
     "${DCDC_CORE_DIR}/src/content.cpp"
     "${DCDC_CORE_DIR}/src/dungeon.cpp"
+    "${DCDC_CORE_DIR}/src/effects.cpp"
+    "${DCDC_CORE_DIR}/src/enemies.cpp"
     "${DCDC_CORE_DIR}/src/equipment.cpp"
     "${DCDC_CORE_DIR}/src/metaprogression.cpp"
     "${DCDC_CORE_DIR}/src/movement.cpp"

@@ -1,8 +1,11 @@
-// Planned engine implementation for the way abilities, passive items, and equipment
-// modifiers interact.
-//
-// Evaluate applicable interactions and carry their consequences into the simulation.
-// Overlapping effects must finish resolving and leave a valid state.
-// Resolve follow-up triggers in stable FIFO order with per-path cycle protection.
-//
-// The module boundary is described in engine/include/effects.hpp.
+#include "effects.hpp"
+
+namespace dcdc {
+
+void resolve_effects(World& world, const Hit& root, int flat_bonus) {
+    const auto target = world.entities.find(root.target);
+    if (target == world.entities.end()) return;
+    target->second.hp -= root.base_damage + flat_bonus;
+}
+
+} // namespace dcdc

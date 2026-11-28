@@ -2,7 +2,7 @@
 #include "combat.hpp"
 
 namespace dcdc {
-// Apply the root hit and its triggered effects to live health in deterministic order.
-// Enforce the causal-path cycle check and work limit specified by the architecture.
-void resolve_effects(World& world, const Hit& root, const Loadout& source_equipment);
+// Apply a resolved hit to live health. Flat adjustments are applied first; multipliers and
+// triggered follow-ups belong to the follow-up effects feature.
+void resolve_effects(World& world, const Hit& root, int flat_bonus);
 } // namespace dcdc

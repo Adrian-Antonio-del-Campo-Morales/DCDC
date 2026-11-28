@@ -1,5 +1,5 @@
 #pragma once
-#include "simulation.hpp"
+#include "content.hpp"
 #include <array>
 
 namespace dcdc {
@@ -17,4 +17,8 @@ bool switch_weapon(Loadout& loadout, unsigned slot);
 const Item* weapon_at(const Loadout& loadout, unsigned slot);
 // Return the currently equipped weapon or nullptr for an empty slot.
 const Item* active_weapon(const Loadout& loadout);
+// Resolve a weapon slot against the catalogue: the item's definition, or nullptr when the
+// slot is empty or the definition is unknown.
+const WeaponDefinition* weapon_definition_at(const Loadout& loadout, const Catalogue& catalogue,
+                                             unsigned slot);
 } // namespace dcdc

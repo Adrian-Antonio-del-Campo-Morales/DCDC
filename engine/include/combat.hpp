@@ -1,12 +1,27 @@
 #pragma once
+#include "content.hpp"
 #include "world.hpp"
-#include "equipment.hpp"
+
+#include <optional>
 
 namespace dcdc {
 // An attack intention is checked again after movement, against live authoritative state.
-struct Attack { Id source, target; std::string behavior; };
-struct Hit { Id source, target; int base_damage; };
-// Check reach and eligibility. Return a hit for an eligible direct attack.
+// The direction is one cardinal tile step; the caller resolves the weapon from the slot
+// captured when the command was consumed.
+struct Attack {
+    Id source = 0;
+    int dx = 0;
+    int dy = 0;
+};
+// One eligible direct hit: the target and the weapon's catalogue base damage.
+struct Hit {
+    Id source = 0;
+    Id target = 0;
+    int base_damage = 0;
+};
+// Check reach and eligibility against the current world: the source is alive, the direction
+// is cardinal, and the first live enemy on the ray is within the weapon's reach with no wall
+// in between. Return the hit, or nothing when the attack is not eligible.
 std::optional<Hit> resolve_direct_attack(const World& world, const Attack& attack,
-                                         const Loadout& equipment);
+                                         const WeaponDefinition& weapon);
 } // namespace dcdc

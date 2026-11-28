@@ -158,6 +158,22 @@ if (view.exit_available) {
 }
 ```
 
+## Core rule modules
+
+`simulation.cpp` keeps the tick schedule, command batch, movement cadence, worker
+coordination, finalize and run transitions. The individual rules live in their intended
+modules:
+
+* `engine/src/enemies.cpp`: `decide_enemy` turns one frozen tick-start `World` into an
+  `EnemyIntent` (attack, or one dominant-axis step on the sixth-tick enemy cadence).
+* `engine/src/combat.cpp`: `resolve_direct_attack` checks the live source, cardinal direction,
+  walls and the first live enemy on the ray within the weapon reach, then returns a `Hit`
+  carrying the catalogue base damage.
+* `engine/src/effects.cpp`: `resolve_effects` applies `base_damage + flat_bonus` to the target.
+  Damage multipliers and on-hit/on-defeat triggers are the follow-up effects feature.
+* `engine/src/equipment.cpp`: slot lookup, active slot, weapon switch, and catalogue
+  resolution of the weapon slot captured by an attack command.
+
 ## Expedition rules
 
 * Fixed tick order: 1 input (commands in the supplied order, weapon selection applied before
@@ -297,8 +313,7 @@ loop, `host_tests.cpp` through the WebSocket host), with no dependency on either
 * The expedition awards the permanent `vigor` upgrade on victory when a profile is configured.
   Its run-local shop offers healing and a weapon damage upgrade. Unlocks, armor and the larger
   catalogue remain for another milestone.
-* `combat.hpp`, `enemies.hpp` and `effects.hpp` keep their later-milestone declarations; the
-  expedition rules currently live in `simulation.cpp`.
 * Enemy AI is a greedy step with one perpendicular fallback, not a path search.
-* The single passive kind is a flat damage bonus; there are no armor or on-hit effects yet.
+* The single passive kind is a flat damage bonus; there are no armor, multipliers or
+  on-hit/on-defeat triggers yet. `effects.cpp` applies only the resolved flat hit.
 * The fixture scenario deliberately keeps enemy AI and combat off.

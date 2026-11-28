@@ -1,4 +1,7 @@
+#include "combat.hpp"
 #include "content.hpp"
+#include "effects.hpp"
+#include "enemies.hpp"
 #include "metaprogression.hpp"
 #include "movement.hpp"
 #include "run.hpp"
@@ -53,33 +56,6 @@ struct PendingReward {
     Id run_id;
     RewardGrant grant;
 };
-// One enemy decision. Intentions are computed against the frozen tick-start state and applied
-// later, so every enemy sees the same positions and health.
-struct EnemyMove { Id id = 0; bool attack = false; int dx = 0; int dy = 0; };
-
-// Enemies act individually: attack when the player is in reach and the cooldown allows it,
-// otherwise step toward the player along the dominant axis. The caller passes the frozen
-// tick-start position, so every partition decides against the same state.
-EnemyMove decide_enemy(Tile player, Id tick, const Entity& enemy) {
-    EnemyMove move;
-    move.id = enemy.id;
-    if (enemy.hp <= 0) return move;
-
-    if (tile_distance(player, enemy.position) <= enemy.attack_range && enemy.cooldown_remaining == 0) {
-        move.attack = true;
-        return move;
-    }
-    if (tick % kMovementCadence != 0) return move;
-    const int dx = player.x - enemy.position.x;
-    const int dy = player.y - enemy.position.y;
-    if (std::abs(dx) >= std::abs(dy)) {
-        move.dx = sign_of(dx);
-    } else {
-        move.dy = sign_of(dy);
-    }
-    return move;
-}
-
 class FixedStepSimulation final : public Simulation {
 public:
     FixedStepSimulation(const SimulationConfig& config, std::vector<Floor> arena_floors)
@@ -214,7 +190,7 @@ private:
         }
 
         // 2. Decisions: every enemy reads the same frozen tick-start state.
-        const std::vector<EnemyMove> intents = decide_enemy_moves(run);
+        const std::vector<EnemyIntent> intents = decide_enemy_moves(run);
         // 3. Movement: player first (ID 1), then enemies in ascending ID.
         if (tick_ % kMovementCadence == 0 && held_) move_player(run, *held_);
         apply_enemy_movement(run, intents);
@@ -225,7 +201,7 @@ private:
         finalize(run);
     }
 
-    std::vector<EnemyMove> decide_enemy_moves(const Run& run) const {
+    std::vector<EnemyIntent> decide_enemy_moves(const Run& run) const {
         std::vector<const Entity*> enemies;
         for (const auto& entry : run.world.entities) {
             if (entry.second.kind != ActorKind::enemy) continue;
@@ -233,16 +209,16 @@ private:
             enemies.push_back(&entry.second);
         }
 
-        std::vector<EnemyMove> moves(enemies.size());
+        std::vector<EnemyIntent> moves(enemies.size());
         if (enemies.empty()) return moves;
 
         const auto player = run.world.entities.find(run.player_id);
         if (player == run.world.entities.end()) return moves;
-        const Tile player_position = player->second.position;
         const Id decision_tick = tick_;
+        const World& world = run.world;
 
         if (participants_ <= 1 || enemies.size() < 2) {
-            evaluate_partition(enemies, player_position, decision_tick, 0, enemies.size(), moves);
+            evaluate_partition(world, enemies, run.player_id, decision_tick, 0, enemies.size(), moves);
             return moves;
         }
 
@@ -253,20 +229,21 @@ private:
             const std::size_t begin = std::min(enemies.size(), static_cast<std::size_t>(worker) * chunk);
             const std::size_t end = std::min(enemies.size(), begin + chunk);
             if (begin >= end) continue;
-            workers.emplace_back([&enemies, &moves, player_position, decision_tick, begin, end] {
-                evaluate_partition(enemies, player_position, decision_tick, begin, end, moves);
+            workers.emplace_back([&world, &enemies, &moves, player = run.player_id, decision_tick, begin, end] {
+                evaluate_partition(world, enemies, player, decision_tick, begin, end, moves);
             });
         }
-        evaluate_partition(enemies, player_position, decision_tick, 0, std::min(chunk, enemies.size()), moves);
+        evaluate_partition(world, enemies, run.player_id, decision_tick, 0, std::min(chunk, enemies.size()), moves);
         for (std::thread& worker : workers) worker.join();
         return moves;
     }
 
     // Each partition writes its own slots, so results merge in stable ID order without locks.
-    static void evaluate_partition(const std::vector<const Entity*>& enemies, Tile player, Id tick,
-                                   std::size_t begin, std::size_t end, std::vector<EnemyMove>& moves) {
+    static void evaluate_partition(const World& world, const std::vector<const Entity*>& enemies,
+                                   Id player, Id tick, std::size_t begin, std::size_t end,
+                                   std::vector<EnemyIntent>& moves) {
         for (std::size_t index = begin; index < end; ++index) {
-            moves[index] = decide_enemy(player, tick, *enemies[index]);
+            moves[index] = decide_enemy(world, enemies[index]->id, player, tick);
         }
     }
 
@@ -287,46 +264,26 @@ private:
         try_step(run, player->second, direction);
     }
 
-    void apply_enemy_movement(Run& run, const std::vector<EnemyMove>& moves) {
+    void apply_enemy_movement(Run& run, const std::vector<EnemyIntent>& moves) {
         const auto player = run.world.entities.find(run.player_id);
         const Tile player_position = player == run.world.entities.end() ? Tile{0, 0} : player->second.position;
 
-        for (const EnemyMove& move : moves) {
-            if (move.attack || (move.dx == 0 && move.dy == 0)) continue;
-            const auto enemy = run.world.entities.find(move.id);
+        for (const EnemyIntent& move : moves) {
+            if (move.attack || (move.movement.dx == 0 && move.movement.dy == 0)) continue;
+            const auto enemy = run.world.entities.find(move.actor);
             if (enemy == run.world.entities.end() || enemy->second.hp <= 0) continue;
 
-            if (try_step(run, enemy->second, SetMovement{move.dx, move.dy})) continue;
+            if (try_step(run, enemy->second, move.movement)) continue;
 
             // Fall back to the perpendicular approach when the preferred axis is blocked.
             SetMovement secondary{0, 0};
-            if (move.dx != 0) {
+            if (move.movement.dx != 0) {
                 secondary.dy = sign_of(player_position.y - enemy->second.position.y);
             } else {
                 secondary.dx = sign_of(player_position.x - enemy->second.position.x);
             }
             if (secondary.dx != 0 || secondary.dy != 0) try_step(run, enemy->second, secondary);
         }
-    }
-
-    Entity* enemy_at(Run& run, Tile tile) {
-        for (auto& entry : run.world.entities) {
-            if (entry.second.kind != ActorKind::enemy) continue;
-            if (entry.second.hp <= 0) continue;
-            if (same_tile(entry.second.position, tile)) return &entry.second;
-        }
-        return nullptr;
-    }
-
-    Entity* find_attack_target(Run& run, Tile origin, AttackAt direction, const WeaponDefinition& weapon) {
-        // Content validates melee range to exactly 1, so one ray serves both weapon kinds.
-        const int reach = weapon.kind == WeaponKind::melee ? 1 : weapon.range;
-        for (int step = 1; step <= reach; ++step) {
-            const Tile tile{origin.x + direction.dx * step, origin.y + direction.dy * step};
-            if (is_solid(run.world.floor.grid, tile)) return nullptr;
-            if (Entity* target = enemy_at(run, tile)) return target;
-        }
-        return nullptr;
     }
 
     void resolve_player_attacks(Run& run) {
@@ -338,28 +295,27 @@ private:
             if (run.player_attack_cooldown > 0) return; // cadence consumed by an earlier attack
             if (attack.slot < 0) continue;
 
-            const Item* item = weapon_at(run.loadout, static_cast<unsigned>(attack.slot));
-            if (item == nullptr) continue;
-            const WeaponDefinition* weapon = find_weapon(catalogue_, item->definition);
+            const WeaponDefinition* weapon = weapon_definition_at(
+                run.loadout, catalogue_, static_cast<unsigned>(attack.slot));
             if (weapon == nullptr) continue;
-            if (!is_cardinal_step(attack.dx, attack.dy)) continue;
 
-            Entity* target = find_attack_target(run, player->second.position, AttackAt{attack.dx, attack.dy}, *weapon);
-            if (target == nullptr) continue; // invalid action: no damage and no cooldown
+            const std::optional<Hit> hit = resolve_direct_attack(
+                run.world, Attack{run.player_id, attack.dx, attack.dy}, *weapon);
+            if (!hit) continue; // invalid action: no damage and no cooldown
 
-            target->hp -= weapon->damage + passive_damage_bonus_ + profile_damage_bonus_ +
-                          run.weapon_damage_bonus;
+            resolve_effects(run.world, *hit, passive_damage_bonus_ + profile_damage_bonus_ +
+                                                 run.weapon_damage_bonus);
             run.player_attack_cooldown = weapon->cooldown_ticks;
         }
     }
 
-    void resolve_enemy_attacks(Run& run, const std::vector<EnemyMove>& moves) {
+    void resolve_enemy_attacks(Run& run, const std::vector<EnemyIntent>& moves) {
         const auto player = run.world.entities.find(run.player_id);
         if (player == run.world.entities.end() || player->second.hp <= 0) return;
 
-        for (const EnemyMove& move : moves) {
+        for (const EnemyIntent& move : moves) {
             if (!move.attack) continue;
-            const auto enemy = run.world.entities.find(move.id);
+            const auto enemy = run.world.entities.find(move.actor);
             if (enemy == run.world.entities.end() || enemy->second.hp <= 0) continue;
             if (enemy->second.cooldown_remaining > 0) continue;
 
@@ -367,7 +323,7 @@ private:
                 continue; // moved out of reach since deciding
             }
 
-            player->second.hp -= enemy->second.attack_damage;
+            resolve_effects(run.world, Hit{move.actor, run.player_id, enemy->second.attack_damage}, 0);
             enemy->second.cooldown_remaining = enemy->second.attack_cooldown;
         }
     }
