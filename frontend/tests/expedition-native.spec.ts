@@ -6,11 +6,23 @@
 // The walk is the reference one from engine/HOST.md: hold the direction toward the floor
 // boss, kill whatever blocks the step, take the exit when it opens. It never waits for a
 // "safe" moment, because a slower walker is simply a bigger target.
+//
+// The second route covers the permanent-progression behavior in docs/architecture.md:
+// a victory earned by a host started with --profile is committed to that SQLite file, the
+// host process is stopped and started again on the same file, and the next run's first
+// blade hit must remove one more health because the committed victory grants `vigor`.
+//
+// The third route covers the run economy: every defeat observed on the wire must be paid
+// once (2 for an enemy, 5 for a boss), the shop must open with the exit, the sharpen offer
+// must cost 5 and add exactly one point to the next hit, the balance and the remaining offers
+// must survive a reconnect inside the shop window, and the balance must carry to the next
+// floor while the shop stays empty there.
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { connect } from "node:net";
-import { delimiter } from "node:path";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
 import {
@@ -18,7 +30,7 @@ import {
 } from "../src/game";
 import { expect, hud, test } from "./page";
 
-const PORT = 8790;
+const PORT = Number(process.env.DCDC_EXPEDITION_PORT ?? 8790);
 /** Fixed seed for the recorded run; override only to look for a friendlier floor. */
 const SEED = Number(process.env.DCDC_EXPEDITION_SEED ?? 2);
 const HOST_URL = `ws://127.0.0.1:${PORT}/`;
@@ -27,6 +39,11 @@ const EXE = process.env.DCDC_HOST_EXE ?? fileURLToPath(new URL(
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const MSYS2_BIN = "C:/msys64/mingw64/bin";
 const BUDGET_MS = 150_000;
+const PROBE_MS = 60_000;
+// The client reconnects with a 500 ms to 4 s backoff, so ten seconds without a published tick
+// cannot be a healthy session. Pressing keys at a frozen page would only turn a host failure
+// into a misleading "never reached the boss".
+const STALL_MS = 10_000;
 const KEY = { "1,0": "ArrowRight", "-1,0": "ArrowLeft", "0,1": "ArrowDown", "0,-1": "ArrowUp" } as const;
 
 const built = existsSync(EXE);
@@ -51,12 +68,41 @@ function listening(): Promise<boolean> {
 /** The client's own view, rebuilt from the messages its socket receives. */
 class Wire {
   view: GameSnapshot | null = null;
+  /** Coins the contract owes for defeats this route has observed: 2 per enemy, 5 per boss. */
+  earned = 0;
+  private known = new Map<number, boolean>();
+  private trackedFloor: number | null = null;
 
   private ingest(text: string): void {
     const decoded = decodeGameMessage(text);
     if (decoded.kind === "snapshot") this.view = decoded.message as GameSnapshot;
     else if (decoded.kind === "delta" && this.view) {
       this.view = applyGameDelta(this.view, decoded.message as GameDelta) ?? this.view;
+    } else {
+      return;
+    }
+    this.track();
+  }
+
+  /** Count each actor that leaves the view once, at the contract's own rate. */
+  private track(): void {
+    const view = this.view;
+    if (!view) return;
+    if (view.floorId !== this.trackedFloor) {
+      // A floor change replaces every actor; nothing on the new floor has been defeated yet.
+      this.trackedFloor = view.floorId;
+      this.known.clear();
+    }
+    const present = new Set<number>();
+    for (const actor of view.entities) {
+      if (actor.id === view.playerId) continue;
+      present.add(actor.id);
+      if (!this.known.has(actor.id)) this.known.set(actor.id, actor.boss);
+    }
+    for (const [id, boss] of [...this.known]) {
+      if (present.has(id)) continue;
+      this.known.delete(id);
+      this.earned += boss ? 5 : 2;
     }
   }
 
@@ -75,36 +121,23 @@ class Wire {
   enemies(): GameActor[] {
     return this.view ? this.view.entities.filter((actor) => actor.kind === "enemy") : [];
   }
+
+  boss(): GameActor | null {
+    return this.enemies().find((actor) => actor.boss) ?? null;
+  }
+
+  coins(): number {
+    return this.view?.coins ?? 0;
+  }
+
+  /** Offer ids the engine publishes right now, in its fixed order. */
+  offers(): string[] {
+    return (this.view?.shopOffers ?? []).map((offer) => offer.id);
+  }
 }
 
 type Vec = { dx: number; dy: number };
-const WAND_RANGE = 5;
 const keyFor = (direction: Vec) => KEY[`${direction.dx},${direction.dy}` as keyof typeof KEY];
-
-/** Shared row or column, inside the wand's reach, with nothing between. */
-function inLine(wire: Wire, me: GameActor, target: GameActor): boolean {
-  const dx = target.x - me.x;
-  const dy = target.y - me.y;
-  if (dx !== 0 && dy !== 0) return false;
-  const distance = Math.abs(dx) + Math.abs(dy);
-  if (distance < 2 || distance > WAND_RANGE) return false;
-  const stepX = Math.sign(dx);
-  const stepY = Math.sign(dy);
-  for (let offset = 1; offset < distance; offset += 1) {
-    const x = me.x + stepX * offset;
-    const y = me.y + stepY * offset;
-    const between = wire.view?.entities.some(
-      (actor) => actor.id !== me.id && actor.id !== target.id && actor.x === x && actor.y === y,
-    );
-    if (solid(wire, x, y) || between) return false;
-  }
-  return true;
-}
-
-function aimAt(me: GameActor, target: GameActor): Vec {
-  if (target.x === me.x) return { dx: 0, dy: Math.sign(target.y - me.y) };
-  return { dx: Math.sign(target.x - me.x), dy: 0 };
-}
 
 async function equip(page: Page, wire: Wire, slot: number): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -121,6 +154,13 @@ function solid(wire: Wire, x: number, y: number): boolean {
   const row = rows[y];
   if (x < 0 || x >= row.length) return true;
   return row[x] === "#";
+}
+
+/** Let a diagonal pursuer close the gap instead of exchanging columns every movement tick. */
+function canApproach(wire: Wire, target: GameActor): boolean {
+  const me = wire.player();
+  return me !== null && Math.abs(target.x - me.x) === 1 && Math.abs(target.y - me.y) === 1
+    && (!solid(wire, me.x, target.y) || !solid(wire, target.x, me.y));
 }
 
 /** Breadth-first search toward `goal`, optionally ignoring actors so a body on the next
@@ -189,11 +229,55 @@ async function swing(page: Page, wire: Wire, id: number, facing: Vec): Promise<V
   return facing;
 }
 
+type Strike = { facing: Vec; damage: number | null };
+
+/** Land exactly one hit on `id` while it stays adjacent, returning the health that hit removed
+ *  and the direction used. The press waits for the engine's published cooldown, so the swing it
+ *  measures is one the engine can take; a press that resolves nothing is repeated only while the
+ *  target is still adjacent, never after health has already been removed. */
+async function strike(page: Page, wire: Wire, id: number, facing: Vec): Promise<Strike> {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    await wire.pull(page);
+    const me = wire.player();
+    const target = wire.view?.entities.find((actor) => actor.id === id);
+    if (!me || !target) return { facing, damage: null };
+    const dx = target.x - me.x;
+    const dy = target.y - me.y;
+    if (Math.abs(dx) + Math.abs(dy) !== 1) return { facing, damage: null };
+    if (facing.dx !== dx || facing.dy !== dy) {
+      // The client attacks in the last direction it moved, so a press toward the target is what
+      // aims the swing; the occupied tile still blocks the step.
+      await page.keyboard.press(keyFor({ dx, dy }));
+      facing = { dx, dy };
+      await sleep(10);
+      continue;
+    }
+    if ((wire.view?.ticksUntilAttack ?? 0) > 0) {
+      await sleep(15);
+      continue;
+    }
+    const before = target.hp;
+    await page.keyboard.press("Space");
+    for (let poll = 0; poll < 50; poll += 1) {
+      await sleep(20);
+      await wire.pull(page);
+      const after = wire.view?.entities.find((actor) => actor.id === id);
+      if (!after || after.hp < before) return { facing, damage: before - (after?.hp ?? 0) };
+      const now = wire.player();
+      if (!now || Math.abs(after.x - now.x) + Math.abs(after.y - now.y) !== 1) break;
+    }
+  }
+  return { facing, damage: null };
+}
+
 type Played = {
   phase: GameSnapshot["phase"] | undefined;
   floorId: number | null | undefined;
   health: number | undefined;
   bossAlive: boolean;
+  /** Health removed by the first strike this walk landed on a floor boss; null if none landed. */
+  firstBossHit: number | null;
   tick: number | undefined;
 };
 
@@ -209,6 +293,11 @@ async function play(page: Page, wire: Wire): Promise<Played> {
     held = null;
   };
 
+  let firstStrike: number | null = null;
+  let session: number | null = null;
+  let lastTick = -1;
+  let stuckSince = Date.now();
+
   while (Date.now() < deadline) {
     await wire.pull(page);
     const view = wire.view;
@@ -216,13 +305,27 @@ async function play(page: Page, wire: Wire): Promise<Played> {
       await sleep(30);
       continue;
     }
+    // A new session means the host cleared the held direction. Forget the local key and press
+    // it again on the next step, or the walker holds a key the engine no longer remembers.
+    if (view.session !== session) {
+      if (session !== null) await release();
+      session = view.session;
+      lastTick = view.tick;
+      stuckSince = Date.now();
+    }
     const me = wire.player();
-    const state = `floor ${view.floorId} hp ${view.playerHealth} enemies ${wire.enemies().length} exit ${view.exitAvailable}`;
+    const state = `floor ${view.floorId} hp ${view.playerHealth} enemies ${wire.enemies().length} boss hp ${wire.boss()?.hp ?? "-"} exit ${view.exitAvailable}`;
     if (state !== seen) {
       console.log(`[walk] ${state} at ${me ? `${me.x},${me.y}` : "?"} tick ${view.tick}`);
       seen = state;
     }
     if (view.phase === "victory" || view.phase === "defeat") break;
+    if (view.tick !== lastTick) {
+      lastTick = view.tick;
+      stuckSince = Date.now();
+    } else {
+      await assertEnginePublishing(page, stuckSince, lastTick, "the walk to the floor boss");
+    }
     if (!me) {
       await sleep(30);
       continue;
@@ -252,13 +355,29 @@ async function play(page: Page, wire: Wire): Promise<Played> {
     if (adjacent) {
       await release();
       await equip(page, wire, 0);
-      facing = await swing(page, wire, adjacent.id, facing);
+      // The first strike this walk lands on a floor boss is the damage measurement: the walk has
+      // to reach and kill that boss anyway, so measuring adds no detour and no extra combat.
+      if (adjacent.boss && firstStrike === null) {
+        const measured = await strike(page, wire, adjacent.id, facing);
+        facing = measured.facing;
+        if (measured.damage !== null) {
+          firstStrike = measured.damage;
+          console.log(`[walk] first boss strike removed ${firstStrike} health`);
+        }
+      } else {
+        facing = await swing(page, wire, adjacent.id, facing);
+      }
       continue;
     }
     const goalFor = (actor: GameActor) => (x: number, y: number) =>
       Math.abs(x - actor.x) + Math.abs(y - actor.y) === 1;
     // Actors do not block the search: a body on the next tile is hit, not walked around.
     const target = boss ?? nearest;
+    if (canApproach(wire, target)) {
+      await release();
+      await sleep(15);
+      continue;
+    }
     let route = firstStep(wire, goalFor(target), true);
     if (!route && boss) route = firstStep(wire, goalFor(nearest), true);
     if (!route) {
@@ -273,21 +392,6 @@ async function play(page: Page, wire: Wire): Promise<Played> {
       await release();
       await equip(page, wire, 0);
       facing = await swing(page, wire, blocker.id, facing);
-      continue;
-    }
-
-    // Soften the boss from the wand's reach while closing in: a swing it never lands
-    // saves as much health as a faster kill.
-    if (boss && Math.abs(boss.x - me.x) + Math.abs(boss.y - me.y) <= WAND_RANGE && inLine(wire, me, boss)) {
-      const aim = aimAt(me, boss);
-      if (facing.dx !== aim.dx || facing.dy !== aim.dy) {
-        await release();
-        await page.keyboard.press(keyFor(aim));
-        facing = aim;
-      }
-      await equip(page, wire, 1);
-      await page.keyboard.press("Space");
-      await sleep(15);
       continue;
     }
 
@@ -309,18 +413,117 @@ async function play(page: Page, wire: Wire): Promise<Played> {
     floorId: wire.view?.floorId,
     health: wire.view?.playerHealth,
     bossAlive: wire.enemies().some((actor) => actor.boss),
+    firstBossHit: firstStrike,
     tick: wire.view?.tick,
   };
+}
+
+/** Walk to the floor boss with the blade and land exactly one strike, returning the health
+ *  that strike removed. The walk kills blockers like the shared route does, so the probe
+ *  spends no more combat than `play` already would; only the first hit on the boss is
+ *  measured, and the rest of the fight stays with `play`. */
+async function firstBossHit(page: Page, wire: Wire): Promise<number> {
+  const deadline = Date.now() + PROBE_MS;
+  let facing: Vec = { dx: 1, dy: 0 };
+  let held: string | null = null;
+  let session: number | null = null;
+  let lastTick = -1;
+  let stuckSince = Date.now();
+  const release = async () => {
+    if (held === null) return;
+    await page.keyboard.up(held);
+    held = null;
+  };
+
+  while (Date.now() < deadline) {
+    await wire.pull(page);
+    const view = wire.view;
+    if (!view) {
+      await sleep(30);
+      continue;
+    }
+    // Same rule as the walk: a reconnected session starts without the held direction.
+    if (view.session !== session) {
+      if (session !== null) await release();
+      session = view.session;
+      lastTick = view.tick;
+      stuckSince = Date.now();
+    }
+    if (view.phase !== "running") {
+      throw new Error(`probe: the run ended as ${view.phase} before the boss was reached`);
+    }
+    if (view.tick !== lastTick) {
+      lastTick = view.tick;
+      stuckSince = Date.now();
+    } else {
+      await assertEnginePublishing(page, stuckSince, lastTick, "the probe to the floor boss");
+    }
+    const me = wire.player();
+    const boss = wire.boss();
+    if (!me || !boss) throw new Error("probe: the floor boss is not published");
+
+    if (Math.abs(boss.x - me.x) + Math.abs(boss.y - me.y) === 1) {
+      await release();
+      await equip(page, wire, 0);
+      const before = boss.hp;
+      const measured = await strike(page, wire, boss.id, facing);
+      facing = measured.facing;
+      if (measured.damage !== null) {
+        console.log(`[probe] boss ${before} -> ${before - measured.damage} hp`);
+        return measured.damage;
+      }
+      // The boss stepped away before the swing resolved; walk up to it again.
+      continue;
+    }
+
+    if (canApproach(wire, boss)) {
+      await release();
+      await sleep(15);
+      continue;
+    }
+    const route = firstStep(
+      wire,
+      (x, y) => Math.abs(x - boss.x) + Math.abs(y - boss.y) === 1,
+      true,
+    );
+    if (!route) {
+      await release();
+      await sleep(40);
+      continue;
+    }
+    const ahead = { x: me.x + route.dx, y: me.y + route.dy };
+    const blocker = wire.enemies().find((actor) => actor.x === ahead.x && actor.y === ahead.y);
+    if (blocker) {
+      await release();
+      await equip(page, wire, 0);
+      facing = await swing(page, wire, blocker.id, facing);
+      continue;
+    }
+    const key = keyFor(route);
+    if (held !== key) {
+      await release();
+      await page.keyboard.down(key);
+      held = key;
+    }
+    facing = route;
+    await sleep(15);
+  }
+
+  await release();
+  throw new Error("probe: never reached the floor boss");
 }
 
 let host: ChildProcess | null = null;
 let hostLog = "";
 
-async function startHost(): Promise<void> {
+async function startHost(extra: readonly string[] = []): Promise<void> {
   hostLog = "";
   host = spawn(
     EXE,
-    ["--content", "data", "--scenario", "expedition", "--seed", String(SEED), "--port", String(PORT)],
+    [
+      "--content", "data", "--scenario", "expedition", "--seed", String(SEED),
+      ...extra, "--port", String(PORT),
+    ],
     {
       cwd: ROOT,
       env: { ...process.env, PATH: `${MSYS2_BIN}${delimiter}${process.env.PATH ?? ""}` },
@@ -339,48 +542,121 @@ async function startHost(): Promise<void> {
   throw new Error(`dcdc_host did not listen on ${HOST_URL}:\n${hostLog}`);
 }
 
-function stopHost(): void {
-  host?.kill();
+/** Stop the host and wait for the process to leave, so a restart can own the port and the
+ *  profile file again. */
+async function stopHost(): Promise<void> {
+  const stopping = host;
   host = null;
+  if (!stopping || stopping.exitCode !== null || stopping.signalCode !== null) return;
+  const exited = new Promise<void>((resolve) => stopping.once("exit", () => resolve()));
+  stopping.kill();
+  const forceStop = setTimeout(() => stopping.kill("SIGKILL"), 5000);
+  try {
+    await exited;
+  } finally {
+    clearTimeout(forceStop);
+  }
+}
+
+/** Read the HUD connection status without letting a missing HUD hide the real failure. */
+async function currentStatus(page: Page): Promise<string> {
+  try {
+    return (await hud(page, "status").textContent({ timeout: 1_000 }))?.trim() ?? "";
+  } catch {
+    return "unavailable";
+  }
+}
+
+/** How the spawned host ended, or an empty string while it is still running. */
+function hostExitDescription(): string {
+  if (!host) return ", host not running";
+  if (host.exitCode !== null) return `, host exited with code ${host.exitCode}`;
+  if (host.signalCode !== null) return `, host killed by ${host.signalCode}`;
+  return "";
+}
+
+/** Fail with the evidence when the engine stops publishing. A live session publishes every
+ *  third tick and the client's reconnect backoff caps at 4 s, so a frozen view is a failure of
+ *  the host or the link, not a slow walk. The budget is unchanged; the host output and the
+ *  page status replace the misleading "never reached the boss" that a blind loop produces. */
+async function assertEnginePublishing(
+  page: Page, stuckSince: number, lastTick: number, where: string,
+): Promise<void> {
+  const stalled = Date.now() - stuckSince;
+  if (stalled < STALL_MS) return;
+  const status = await currentStatus(page);
+  throw new Error(
+    `${where}: the engine published nothing for ${stalled} ms (last tick ${lastTick}, ` +
+    `page status "${status}"${hostExitDescription()})\n` +
+    `${hostLog.trim() || "(the host printed nothing)"}`,
+  );
+}
+
+/** Record only the game socket: the Vite dev client opens its own WebSocket for HMR. */
+async function recordWire(page: Page): Promise<void> {
+  await page.addInitScript((gameHost: string) => {
+    const Native = window.WebSocket;
+    const wire: string[] = [];
+    const sockets: WebSocket[] = [];
+    (window as unknown as { __wire: string[] }).__wire = wire;
+    (window as unknown as { __gameSockets: WebSocket[] }).__gameSockets = sockets;
+    class Tracked extends Native {
+      constructor(...args: ConstructorParameters<typeof Native>) {
+        super(...args);
+        if (!String(args[0]).startsWith(gameHost)) return;
+        // Keep the live socket so a check can interrupt the transport exactly as a flaky link
+        // would; the client has to recover on the same run by itself.
+        sockets.push(this);
+        this.addEventListener("message", (event) => wire.push(String(event.data)));
+      }
+    }
+    (window as unknown as { WebSocket: unknown }).WebSocket = Tracked;
+  }, HOST_URL);
+}
+
+/** Close the page's live game socket and leave recovery to the client. */
+async function dropGameSocket(page: Page): Promise<void> {
+  const closed = await page.evaluate(() => {
+    const sockets = (window as unknown as { __gameSockets?: WebSocket[] }).__gameSockets;
+    const socket = sockets?.[sockets.length - 1];
+    if (!socket || socket.readyState === WebSocket.CLOSED) return false;
+    socket.close();
+    return true;
+  });
+  expect(closed, "the page must hold an open game socket to interrupt").toBe(true);
+}
+
+async function openExpedition(page: Page): Promise<void> {
+  await page.goto(`/?ws=${encodeURIComponent(HOST_URL)}`);
+  await expect(hud(page, "status")).toHaveText("Connected", { timeout: 20_000 });
+  await expect(hud(page, "phase")).toHaveText("Selection", { timeout: 20_000 });
+}
+
+async function chooseWanderer(page: Page): Promise<void> {
+  await page.locator('#screen button[data-character="wanderer"]').click();
+  await expect(hud(page, "phase")).toHaveText("Running", { timeout: 20_000 });
 }
 
 test.describe("two-floor expedition against the real engine", () => {
-  // The walk presses keys on a wall clock, so its timing varies between runs. Each attempt
-  // gets a fresh host with the same seed, which keeps the check repeatable.
+  // The walk presses keys on a wall clock, so its timing varies between runs. Each test gets a
+  // fresh host with the same seed, which keeps the check repeatable.
   test.beforeEach(async () => {
     test.skip(!built, `No host binary at ${EXE}. Build it first; see engine/HOST.md.`);
-    await startHost();
   });
 
-  test.afterEach(() => {
-    stopHost();
+  test.afterEach(async () => {
+    await stopHost();
   });
 
   test("plays both floors to the victory screen", async ({ page }) => {
     test.setTimeout(180_000);
+    await startHost();
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(String(error)));
-    // Record only the game socket: the Vite dev client opens its own WebSocket for HMR.
-    await page.addInitScript((gameHost: string) => {
-      const Native = window.WebSocket;
-      const wire: string[] = [];
-      (window as unknown as { __wire: string[] }).__wire = wire;
-      class Tracked extends Native {
-        constructor(...args: ConstructorParameters<typeof Native>) {
-          super(...args);
-          if (!String(args[0]).startsWith(gameHost)) return;
-          this.addEventListener("message", (event) => wire.push(String(event.data)));
-        }
-      }
-      (window as unknown as { WebSocket: unknown }).WebSocket = Tracked;
-    }, HOST_URL);
+    await recordWire(page);
 
-    await page.goto(`/?ws=${encodeURIComponent(HOST_URL)}`);
-    await expect(hud(page, "status")).toHaveText("Connected", { timeout: 20_000 });
-    await expect(hud(page, "phase")).toHaveText("Selection", { timeout: 20_000 });
-
-    await page.locator('#screen button[data-character="wanderer"]').click();
-    await expect(hud(page, "phase")).toHaveText("Running", { timeout: 20_000 });
+    await openExpedition(page);
+    await chooseWanderer(page);
 
     const wire = new Wire();
     const played = await play(page, wire);
@@ -399,5 +675,151 @@ test.describe("two-floor expedition against the real engine", () => {
     await page.locator('#screen button[data-character="wanderer"]').click();
     await expect(hud(page, "run")).toHaveText("2");
     expect(errors).toEqual([]);
+  });
+
+  test("pays coins for defeats and buys the floor-one shop's sharpen", async ({ page }) => {
+    test.setTimeout(240_000);
+    await startHost();
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(String(error)));
+    await recordWire(page);
+
+    await openExpedition(page);
+    await chooseWanderer(page);
+
+    const wire = new Wire();
+    await wire.pull(page);
+    expect(wire.view?.coins, "a run starts with an empty purse").toBe(0);
+    expect(wire.offers(), "the shop is shut before the first boss").toEqual([]);
+
+    // The first blade hit on the floor-one boss is the control for the floor-two hit.
+    const plainHit = await firstBossHit(page, wire);
+    const boss = wire.boss();
+    if (!boss) throw new Error("the floor-one boss left before the shop could open");
+    await swing(page, wire, boss.id, { dx: 1, dy: 0 });
+
+    // The boss death opens the exit and the shop in the same publication.
+    await expect(hud(page, "exit")).toHaveText(/Open/);
+    const sharpen = page.getByRole("button", { name: /sharpen/i });
+    const bandage = page.getByRole("button", { name: /bandage/i });
+    await expect(sharpen).toBeVisible();
+    // Every defeat the wire observed must be paid exactly once; the expectation is evaluated
+    // against the same accumulated count instead of a snapshot taken before the poll.
+    await expect.poll(async () => { await wire.pull(page); return wire.coins() === wire.earned; })
+      .toBe(true);
+    const coinsAtShop = wire.coins();
+    expect(coinsAtShop, "the floor-one defeats must pay their coins").toBeGreaterThanOrEqual(5);
+    await expect(hud(page, "coins")).toHaveText(String(coinsAtShop));
+
+    // Availability follows health; affordability never hides an offer.
+    const missing = 10 - (wire.player()?.hp ?? 10);
+    if (missing > 0) await expect(bandage).toBeVisible();
+    else await expect(bandage).toHaveCount(0);
+
+    await expect(sharpen).toBeEnabled();
+    await sharpen.click();
+    await expect.poll(async () => { await wire.pull(page); return wire.view?.coins; })
+      .toBe(coinsAtShop - 5);
+    await expect(sharpen).toHaveCount(0); // each offer is bought once per shop
+    if (missing > 0) {
+      await expect(bandage).toBeVisible(); // still listed, even without the coins to buy it
+      if (wire.coins() < 4) await expect(bandage).toBeDisabled();
+    }
+
+    const spent = coinsAtShop - wire.coins();
+
+    // Reconnect inside the shop window. A new session must restore the same run and floor, the
+    // already-spent balance and the remaining offers from the server snapshot, and must not
+    // resurrect the bought offer. This is the documented recovery path, not a retry of the
+    // purchase.
+    const beforeReconnect = wire.player();
+    const runBefore = wire.view?.runId;
+    const floorBefore = wire.view?.floorId;
+    const sessionBefore = wire.view?.session;
+    await dropGameSocket(page);
+    await expect.poll(async () => {
+      await wire.pull(page);
+      return wire.view !== null && wire.view.session !== sessionBefore;
+    }, { timeout: 20_000 }).toBe(true);
+    await expect(hud(page, "status")).toHaveText("Connected");
+    expect(wire.view?.runId, "the reconnect keeps the run").toBe(runBefore);
+    expect(wire.view?.floorId, "the reconnect keeps the floor").toBe(floorBefore);
+    expect(wire.coins(), "the reconnect keeps the spent balance").toBe(coinsAtShop - spent);
+    await expect(hud(page, "coins")).toHaveText(String(coinsAtShop - spent));
+    expect(wire.offers(), "the reconnect keeps only the unbought offers").not.toContain("sharpen");
+    await expect(page.getByRole("button", { name: /sharpen/i })).toHaveCount(0);
+    // The bandage is offered only while health is missing, exactly as before the reconnect.
+    if ((wire.player()?.hp ?? 10) < 10) expect(wire.offers()).toContain("bandage");
+    await expect(hud(page, "exit")).toHaveText(/Open/);
+    expect(beforeReconnect, "the player must be published before the reconnect").not.toBeNull();
+    expect(wire.player()?.x, "the reconnected baseline keeps the player tile")
+      .toBe(beforeReconnect?.x);
+    expect(wire.player()?.y).toBe(beforeReconnect?.y);
+
+    // Leave floor one: the exit is the same window as the shop.
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline && wire.view?.floorId === 1) {
+      await page.keyboard.press("Enter");
+      await sleep(150);
+      await wire.pull(page);
+    }
+    expect(wire.view?.floorId, "the exit leads to floor two").toBe(2);
+    expect(wire.coins(), "coins are carried across the floor change").toBe(wire.earned - spent);
+    expect(wire.offers(), "the shop is empty outside its window").toEqual([]);
+    await expect(page.getByRole("button", { name: /sharpen/i })).toHaveCount(0);
+
+    // With sharpen bought, the next blade hit is worth one more health than the control. The
+    // measurement is the first strike the victory walk lands on the floor-two boss, which it
+    // has to reach and kill anyway, so the check takes no second detour and no extra combat.
+    const played = await play(page, wire);
+    expect(played.phase, `the shop run ended as ${played.phase}`).toBe("victory");
+    expect(played.firstBossHit, `sharpen changed the hit from ${plainHit} to ${played.firstBossHit}`)
+      .toBe(plainHit + 1);
+    expect(played.bossAlive, "the floor-two boss must be dead").toBe(false);
+    expect(errors).toEqual([]);
+  });
+
+  test("a victory with --profile survives a host restart as a stronger next run", async ({ page }) => {
+    // A full expedition plus the walk to the floor-one boss in two separate host processes.
+    test.setTimeout(300_000);
+    const directory = mkdtempSync(join(tmpdir(), "dcdc-profile-"));
+    const profile = join(directory, "profile.sqlite");
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(String(error)));
+    await recordWire(page);
+
+    try {
+      await startHost(["--profile", profile]);
+
+      await openExpedition(page);
+      await chooseWanderer(page);
+      const firstRun = new Wire();
+      // The profile starts empty, so this run has no permanent bonus yet: its first blade
+      // hit is the regression's control for the run after the restart.
+      const before = await firstBossHit(page, firstRun);
+      const played = await play(page, firstRun);
+      expect(played.phase, `the profile run ended as ${played.phase}, not victory`).toBe("victory");
+      await expect(hud(page, "phase")).toHaveText("Victory");
+
+      // A true restart: the victory has to come back from the SQLite file, not from the
+      // process that earned it.
+      await stopHost();
+      await startHost(["--profile", profile]);
+
+      await openExpedition(page);
+      await chooseWanderer(page);
+      const secondRun = new Wire();
+      const after = await firstBossHit(page, secondRun);
+
+      expect(before, "the empty profile must deal the catalogue's own damage").toBeGreaterThan(0);
+      expect(
+        after,
+        `the first hit after the restart removed ${after} health, before it removed ${before}`,
+      ).toBe(before + 1);
+      expect(errors).toEqual([]);
+    } finally {
+      await stopHost();
+      rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   });
 });

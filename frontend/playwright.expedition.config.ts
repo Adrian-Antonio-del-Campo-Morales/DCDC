@@ -9,9 +9,9 @@ export default defineConfig({
   testDir: "./tests",
   testMatch: "expedition-native.spec.ts",
   timeout: 180_000,
-  // The walker presses keys on a wall clock; a fresh host per attempt keeps the seed fixed
-  // while giving the same walk up to three tries to survive both floors.
-  retries: 2,
+  // The walker presses keys on a wall clock; a fresh host per attempt keeps the seed fixed.
+  // The suite runs each route once, so a failure is a failure instead of a retry statistic.
+  retries: 0,
   expect: { timeout: 10_000 },
   fullyParallel: false,
   workers: 1,
