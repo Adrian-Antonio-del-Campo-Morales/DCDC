@@ -4,12 +4,12 @@ DCDC runs as a native C++17 process and a TypeScript browser client. The engine 
 
 ## Composition and ownership
 
-The native entry point wires together a content catalogue, local profile store, simulation, and localhost WebSocket endpoint. The simulation can also be constructed directly in a native test. Its central operation is `step(commands)`: advance exactly one tick using commands already assigned to that tick. Only the executable consults the wall clock or performs socket I/O. Keep domain types free of JSON, SQL, and WebSocket library types.
+The native entry point wires together a content catalogue, an optional local profile store, the simulation, and a localhost WebSocket endpoint. The simulation can also be constructed directly in a native test. Its central operation is `step(commands)`: advance exactly one tick using commands already assigned to that tick. Only the executable consults the wall clock or performs socket I/O. Keep domain types free of JSON, SQL, and WebSocket library types.
 
 | Owner | State and operations |
 | --- | --- |
 | `content` | Load an immutable catalogue from JSON before starting a run. Use stable string IDs for characters, enemies, weapons, armor, abilities, and effects. Validate uniqueness, cross-references, numeric bounds, and C++ behavior IDs on load. Report the file, definition, and failing field. |
-| `run` | Own the run seed, tick number, phase, floor number, currency, player build, and current world. Start a character from its definition plus the profile's unlocks and upgrades. Carry the player's health, equipment, and passives across floor transitions. |
+| `run` | Own the run seed, tick number, phase, floor number, currency, player build, and current world. Start a character from its definition; permanent upgrade levels add a flat attack bonus applied by the simulation. Carry the player's health, equipment, and passives across floor transitions. |
 | `dungeon` | Turn a floor seed and difficulty into a floor value containing a walkability grid, rooms, connections, entry, boss location, and spawn descriptions. The world takes ownership of the accepted floor. |
 | `world` | Own the active floor and its live entities. Give each entity a monotonically allocated integer ID unique within the run. Resolve references by ID. Store entities as objects composed of the capabilities they need, initially position, collider, health, and optional enemy controller or projectile data. |
 | `equipment` | Manage the player's build within the run. An item instance refers to its catalogue definition and holds its rolled modifiers. Store up to two weapons, one active weapon slot, equipped armor, and accumulated passives. Apply slot rules when changing the build. |
@@ -36,7 +36,7 @@ Use independent deterministic random streams for floor generation, loot, and com
 
 ## Combat and effect resolution
 
-The expedition currently implements cardinal melee and ranged attacks and a flat passive damage bonus. The following trigger ordering and queue limits are design requirements for the wider effects system.
+The expedition currently implements cardinal melee and ranged attacks, a flat passive damage bonus, the run-local sharpen bonus, and the permanent upgrade bonus read from the profile. The following trigger ordering and queue limits are design requirements for the wider effects system.
 
 Model attack resolution as a sequence of typed operations within the tick. Melee checks reach against world coordinates. Ranged and magic behaviors can create projectiles or apply a direct hit according to the weapon's C++ behavior. Enemy controllers submit intentions through the same movement and combat rules as the player.
 
@@ -47,6 +47,12 @@ For each hit, gather the applicable modifiers from the active weapon, character 
 Build a connected room graph first, choosing an entrance and a reachable boss room. Generate room interiors, carve connections, place obstacles, and then flood-fill the final walkability grid from the entry using the same clearance rules as player movement. Check every mandatory room and the boss approach. Reserve entry and required passages when placing spawns. Retry invalid layouts with a deterministic attempt seed, up to 16 attempts, then use a simple connected layout generated from the floor seed. Record seed and attempt count so the generation suite can distinguish successful generation from fallback.
 
 The run moves from character selection to an active floor. Clearing its boss enables advancement. A floor transition builds the next world before replacing the old one and re-creates the player from the retained run state. Defeat or victory ends gameplay for that run. Starting another run creates a fresh run identity. A browser reconnect keeps the current run identity.
+
+## Expedition economy
+
+The run starts with zero coins. Each regular enemy awards two coins when removed after defeat, and each boss awards five. Coins and purchased damage bonuses carry across floors. Each new expedition starts with a fresh balance and build.
+
+The shop window opens on the running floor whose boss has fallen and closes when the player advances; the second floor never shows one because its boss ends the run. Bandage costs four coins and restores up to three health, bounded by the character's starting maximum. Sharpen costs five coins and adds one damage to weapon hits for the rest of the run. Each offer can be bought once in a window. The simulation checks availability and balance when consuming a purchase command. Reconnecting restores the current balance and available offers from the server snapshot.
 
 ## Browser boundary and protocol v1
 
@@ -63,9 +69,15 @@ Publish at an initial **20 updates per second** (every third tick) plus a full s
 
 In the frontend, `main.ts` wires input and UI actions to `connection.ts`. Incoming updates go to `game.ts`, which retains the last two coherent views. On each animation frame, `renderer.ts` samples between them one publication interval behind, clamps interpolation at the newest available position, and projects world coordinates into isometric Canvas coordinates. Reset interpolation on a new baseline, floor change, spawn, or removal. `ui.ts` reads discrete values such as health and equipment directly from the latest view.
 
-## Permanent rewards (planned)
+## Permanent rewards
 
-Keep permanent unlocks by content ID and permanent upgrade levels by upgrade ID in SQLite. Assign each reward grant a stable key consisting of a unique run identity and a grant ordinal. In one transaction insert the grant key and apply its unlock or upgrade only when the insert is new. A retry of the same grant is harmless. A failed transaction leaves the grant pending in the live run, reports the error, and allows a retry before reporting success. On process restart the profile contains either the whole committed grant or its previous state. Active runs are not saved.
+Keep permanent unlocks by content ID and permanent upgrade levels by upgrade ID in SQLite. Assign each reward grant a stable key consisting of a unique run identity and a grant ordinal. In one transaction insert the grant key and apply its unlock or upgrade only when the insert is new. A retry of the same grant is harmless. A failed transaction leaves the grant pending, reports the error, and allows a retry; the profile contains either the whole committed grant or its previous state. Active runs are not saved. `engine/src/metaprogression.cpp` implements this ledger.
+
+The expedition enables it with the optional `--profile <path>` host flag, which sets `SimulationConfig::profile_path`. Without a path the engine allocates no run key, grants no reward, and leaves the run deterministic. The host rejects `--profile` with `--scenario fixture`, which has no rewards; at engine level the fixture ignores a configured path. The profile file and its schema are created on first use. An unreadable or unopenable path logs `dcdc profile: cannot read the profile: ...` and play continues with the last successfully read profile, empty on first use.
+
+Selecting a character allocates the next profile-wide `run-<n>` identity from `run_sequence`, so identities stay unique across runs, restarts, and hosts sharing the file. If allocation fails, the run continues. A victory queues its grant and retries allocation before delivery. Once allocated, the same key is retained across commit attempts. Defeating the second boss and reaching victory queues exactly one upgrade grant for `vigor` at ordinal 1. The first-floor boss and a defeat grant nothing.
+
+The victory tick attempts the commit immediately. On failure the engine logs `dcdc profile: cannot record the reward for run <id>: ...`, keeps the victory phase, and retries the pending grant every 60 ticks (about one second at 60 ticks per second) while the process keeps stepping; returning to character selection does not discard it; there is no attempt cap, so only the process lifetime bounds the retries. A pending grant is held in memory, so exiting the process before a successful commit loses it, consistent with active runs not being saved. The profile is re-read at every character selection, so a committed reward applies from the first attack of the next run started after the commit: each `vigor` level adds its catalogue `damage_bonus_per_level` to every weapon hit. Unlocks are stored by the ledger but no expedition content consumes them yet. The profile path and run key stay inside the engine; neither is part of the wire contract.
 
 ## Implementation sequence and checks
 

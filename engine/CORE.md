@@ -6,10 +6,12 @@ The core advances the fixture and expedition scenarios without a browser or netw
 
 * CMake 3.16 or newer with Ninja.
 * The MSYS2 toolchain under `C:/msys64/mingw64`: GCC 15.2 (`g++.exe`),
-  `nlohmann/json` (`mingw-w64-x86_64-nlohmann-json`). The native suite uses its own check runner.
+  `nlohmann/json` (`mingw-w64-x86_64-nlohmann-json`) and SQLite 3
+  (`mingw-w64-x86_64-sqlite3`). The native suites use their own check runner.
+* `libsqlite3-0.dll` on `PATH` while the tests run; ninja and CTest inherit the shell's `PATH`.
 * A C++17 compiler that provides `std::variant`, `std::optional` and `std::thread`.
   The MinGW.org GCC 6.3 first on `PATH` on this machine does not.
-* `nlohmann_json` and threads are resolved by `core.cmake`, so every configure passes
+* `nlohmann_json`, SQLite3 and threads are resolved by `core.cmake`, so every configure passes
   `-DCMAKE_PREFIX_PATH="C:/msys64/mingw64"`.
 
 ## Building the core
@@ -64,6 +66,11 @@ Run the executable directly to read the generation report and the expedition sum
 "$(cygpath -m "$TEMP")/dcdc-core-driver/build/dcdc_engine_tests.exe"
 ```
 
+The same executable accepts `--skip-generation-campaign`: it drops only the 10,000-floor
+campaign and keeps every other check, for a bounded run. Any other argument is still the
+content directory. The campaign runs by default, and `ctest` invokes the suite without the
+flag, so the registered entry keeps it.
+
 ## Scenarios
 
 `SimulationConfig::scenario` selects the rule set explicitly:
@@ -84,29 +91,36 @@ inline, `2` and `4` evaluate the same partitions on worker threads.
 
 | Command | Meaning | Invalid input |
 | --- | --- | --- |
-| `SelectCharacter{definition}` | Start run 1 on floor 1 | Ignored outside `selection`, for unknown IDs and for enemy definitions |
+| `SelectCharacter{definition}` | Start the next run on floor 1 | Ignored outside `selection`, for unknown IDs and for enemy definitions |
 | `SetMovement{dx,dy}` | Retain a direction: stationary or one cardinal step | Ignored outside `running`, and at resolution by walls, bounds and occupancy |
 | `AttackAt{dx,dy}` | Attack along one cardinal direction | Ignored when stationary, diagonal, when the active slot is empty, when the cadence is still running, and when nothing is in reach. A rejected intent deals no damage and does not consume the cadence |
 | `SelectWeapon{slot}` | Choose a weapon slot, zero-based | Ignored for an empty or out-of-range slot |
-| `AdvanceFloor{}` | Leave through the exit | Ignored unless the current floor's boss is already defeated |
+| `AdvanceFloor{}` | Leave through the exit | Ignored unless the run is running and the current floor's boss is defeated |
+| `BuyOffer{offer}` | Buy one shop offer by id | Ignored when the shop is closed, the offer is unknown or already bought, or the balance is short |
+| `ReturnToSelection{}` | Leave a finished expedition | Ignored while the run is still running; the next selection allocates a new run |
 
 Directions are integer tiles from the top left, `x` right and `y` down. Melee weapons hit the
 adjacent tile; ranged weapons hit the first live enemy on the ray, stopping at walls, within
-the weapon range. Damage is the weapon damage plus the player's passive bonuses. An attack
-sets the active weapon's cooldown, which is decremented once per tick, so `cooldown_ticks`
-is the number of ticks until the next attack.
+the weapon range. Damage is the weapon damage plus the player's passive bonuses, the run's
+sharpen bonus and the permanent upgrade bonus read from the profile. An attack sets the active
+weapon's cooldown, which is decremented once per tick, so `cooldown_ticks` is the number of
+ticks until the next attack.
 
 ### Public view
 
 `GameView` keeps the first-delivery fields (`phase`, `tick`, `run_id`, `floor_id`, `floor`,
 `player_id`, `characters`, `entities`) and adds:
 
-* `weapons`: available slots in slot order, each with `slot`, `definition`, `kind`, `damage`,
-  `range` and `cooldown_ticks`;
+* `weapons`: available slots in slot order, each with `slot`, `definition`, `kind`, `damage`
+  (the catalogue base), `range` and `cooldown_ticks`;
 * `active_weapon_slot`: selected slot, `-1` when the player holds no weapon;
 * `player_health`: convenience copy of the player's current hit points;
 * `ticks_until_attack`: cadence remaining, `0` when an attack is allowed;
-* `exit_available`: true when the floor boss is dead and `AdvanceFloor` is accepted.
+* `exit_available`: true once the floor boss is dead; `AdvanceFloor` is accepted while the
+  run is still running (the second boss ends it in victory);
+* `coins`: the run's balance; zero in selection and at the start of every run;
+* `shop_offers`: `{id, price}` offers available now, empty outside a running floor whose boss
+  is defeated.
 
 Each `ActorView` carries `boss`, so the interface can distinguish the floor boss without
 knowing content IDs. `Phase` is `selection`, `running`, `victory` or `defeat`.
@@ -125,7 +139,7 @@ simulation->step({dcdc::SelectWeapon{1}});   // slot 1 is the ranged "wand"
 simulation->step({dcdc::AttackAt{1, 0}});    // fire east along the tile row
 
 const dcdc::GameView view = simulation->view();
-// view.weapons[1].definition == "wand", damage 2 + keen_edge 2,
+// view.weapons[1].definition == "wand" and damage 2 (the catalogue base);
 // view.ticks_until_attack == 18, and the first enemy on the ray lost 4 HP.
 ```
 
@@ -160,6 +174,11 @@ if (view.exit_available) {
   defeat.
 * `start_run` installs the character's loadout (both weapons, active slot 0) and the floor's
   spawns; `advance_floor` keeps health, loadout and ID allocation.
+* Defeated enemies pay coins when they leave in finalize: 2 for a regular enemy and 5 for a
+  boss, once each. A running floor's boss death opens the exit and the shop; bandage (4
+  coins, 3 HP up to the starting maximum) and sharpen (5 coins, +1 damage for the run) are
+  each available once in a window, and the balance and bonuses carry across a floor change. A
+  new run starts both again at zero.
 * Enemy decisions are partitioned across `participants` and each partition writes its own
   result slots; results merge in ascending entity ID without locks. One participant evaluates
   inline.
@@ -171,6 +190,36 @@ with `nlohmann::json` and rejects invalid data with the file and field. The form
 documented in `data/README.md`. The passive `keen_edge` adds a flat damage bonus to the
 holder's attacks; the native suite runs the same attack with and without it and compares the
 target's health.
+
+## Permanent rewards (SQLite)
+
+`engine/src/metaprogression.cpp` implements the ledger described in the architecture's
+permanent rewards section. `load_profile(path)` returns the unlocks by content ID and the
+upgrade levels by upgrade ID, creating an empty profile on first use. `allocate_run_key(path)`
+returns the next profile-wide `run-<n>` identity from `run_sequence`. `commit_reward(path,
+grant)` writes one grant in a single transaction:
+
+* the grant key is `(run_key, ordinal)` with the ordinal starting at 1, so a retried delivery,
+  a reconnection or a process restart can replay the same grant harmlessly;
+* `reward_grants` keeps one row per key, `profile_state` holds the `run_sequence` counter,
+  `unlocks` holds permanent content IDs and `upgrades` holds level counters that rise by one
+  per new upgrade grant;
+* the key is inserted and its effect applied in the same `BEGIN IMMEDIATE` transaction, so a
+  failure rolls both back and the caller retries the same grant;
+* a duplicate key is ignored without error and never changes the stored profile.
+
+All three functions throw `std::runtime_error` naming the database path when the file cannot be
+opened or a statement fails. `commit_reward` throws `std::invalid_argument` for an empty run key
+or content ID, an ordinal below 1, or an ordinal too large for SQLite's integer. Each call opens
+and closes its own connection, so nothing but the file survives in the process. Active runs are
+not saved; the expedition reads the profile at construction and at every character selection,
+allocates one profile-wide `run-<n>` key per run and commits a victory's `vigor` grant through
+this ledger, retrying a failed delivery every 60 ticks without stopping play. The profile is
+opened only when `SimulationConfig::profile_path` is set, which the host does only for the
+expedition; the fixture ignores a configured path and never opens a database.
+
+`core.cmake` resolves `SQLite::SQLite3` with `find_package(SQLite3 REQUIRED)` and links it
+publicly, so the ledger tests can inspect the schema and force failures with triggers.
 
 ## Verification
 
@@ -186,8 +235,21 @@ The native suite covers, in one executable:
   cadence, dead enemies that do not act, the catalogue passive with and without, the exit
   locked before the boss, health/loadout/active-slot retention and ID continuity across the
   transition, victory, defeat, and 1/2/4 participant equivalence over 240 ticks;
+* the inter-floor economy: defeat and boss coins, the shop window and its offers,
+  affordability and duplicate purchases, balance carry across the floor change, and a lost run
+  paying nothing;
+* permanent progression: no profile without a path, the fixture never opening one, an earned
+  victory surviving a restart and applying from the first hit, run keys unique across runs,
+  and a failed commit keeping the run and retrying the same grant;
 * a full expedition on generated floors, driving the player with BFS, attacking adjacent
   enemies and leaving through the exit.
+
+`engine/tests/metaprogression_tests.cpp` is a separate executable and CTest entry,
+`dcdc_metaprogression_tests`. It uses a scratch database in the build directory and covers
+first-open initialization, unlocks and upgrade levels, duplicate delivery, run and ordinal
+scoping, run-key allocation, persistence across reopen, a forced mid-transaction failure that
+rolls back and then
+retries successfully, invalid grants, and an unusable database path.
 
 Last run on this machine (GCC 15.2, Ninja, `C:/msys64/mingw64`):
 
@@ -202,6 +264,7 @@ floor generation: 10000 floors across difficulties 1-5
   invalid spawn tiles:    0
   validation mismatches:  0
 dcdc engine tests: all checks passed
+dcdc metaprogression tests: all checks passed
 ```
 
 ## Notes for the host and browser agents
@@ -215,9 +278,9 @@ page is pending host work:
   the publication falls back to a snapshot, so both terminal phases reach the client as a full
   baseline instead of a changed field.
 * v2 snapshots also carry `weapons`, `activeWeaponSlot`, `playerHealth`, `ticksUntilAttack`,
-  `exitAvailable` and `boss` on every actor; v2 deltas carry only the fields that changed and
-  send `view: null` when none did. `decode_command` accepts `attack`, `selectWeapon` and
-  `advanceFloor` alongside the v1 intents.
+  `exitAvailable`, `coins`, `shopOffers` and `boss` on every actor; v2 deltas carry only the
+  fields that changed and send `view: null` when none did. `decode_command` accepts `attack`,
+  `selectWeapon`, `advanceFloor`, `buyOffer` and `returnToSelection` alongside the v1 intents.
 * protocol v1 still reports every non-selection phase as `"running"` and omits the new fields.
   That is deliberate, not pending work: v1 is accepted only on the fixture host, which has no
   loadout, exit or terminal phase. `engine/HOST.md`, `docs/protocol-v2.md` and
@@ -231,7 +294,9 @@ loop, `host_tests.cpp` through the WebSocket host), with no dependency on either
 
 ## Not implemented here
 
-* Metaprogression (SQLite), shops, armor and the large catalogue remain for another milestone.
+* The expedition awards the permanent `vigor` upgrade on victory when a profile is configured.
+  Its run-local shop offers healing and a weapon damage upgrade. Unlocks, armor and the larger
+  catalogue remain for another milestone.
 * `combat.hpp`, `enemies.hpp` and `effects.hpp` keep their later-milestone declarations; the
   expedition rules currently live in `simulation.cpp`.
 * Enemy AI is a greedy step with one perpendicular fallback, not a path search.

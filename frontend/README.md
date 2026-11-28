@@ -1,8 +1,9 @@
 # Browser client
 
 TypeScript client for DCDC. It plays the two-floor expedition (selection, exploration,
-combat, weapon switching, the floor boss, the exit, victory and defeat) and still speaks the
-v1 first-slice contract when pointed at the older fixture-only host.
+combat, weapon switching, coins, the inter-floor shop, the floor boss, the exit, victory and
+defeat) and still speaks the v1 first-slice contract when pointed at the older fixture-only
+host.
 
 The canvas draws only what the server publishes. The keyboard never moves the player locally:
 it sends intents and every position, health value, death and weapon change arrives in a
@@ -32,11 +33,17 @@ playable in a browser without building the native host. Point the page elsewhere
 | `Space` or `J` | Attack in the direction the player last moved (the facing direction). |
 | `1` / `2` | Select the weapon in that slot; `Q` cycles through the loadout. |
 | `Enter` or `F` | Use the exit, which turns from `SEALED` to `EXIT` once the floor is cleared. |
-| `Play again` | After victory or defeat, reload into a fresh selection. |
+| Click, or focus an offer with `Tab` and press `Enter`/`Space` | Buy a shop offer once the floor boss has opened the shop. |
+| `Play again` | After victory or defeat, return to character selection for a fresh run. |
 
-The HUD repeats the same legend, so the page is playable without this file. It shows phase,
-session, run, floor and tick, the player and tile, health with a bar, the loadout with the
-active slot highlighted, attack readiness, exit state, boss health and the threat count.
+The HUD repeats the movement, attack, weapon and exit keys, so the page is playable without
+this file. It shows phase, session, run, floor and tick, the player and tile, health with a bar,
+the loadout with the active slot highlighted, attack readiness, exit state, boss health and
+the threat count.
+
+The shop block shows the run's coins and, when the floor boss has fallen, one button per offer
+with its name, price and effect. An offer the run cannot afford is disabled rather than hidden,
+so the list never disagrees with the engine about what is available.
 
 Movement is intent based and cardinal: holding a key keeps the same direction and repeats
 until it is released, and releasing a key, blurring the window or hiding the tab sends
@@ -56,6 +63,7 @@ Run from `frontend/`:
 | `npm run build` | Type-check, then produce the static bundle in `dist/`. |
 | `npm test` | Playwright suite; starts a Vite dev server and a scripted WebSocket peer. |
 | `npm run test:native` | Playwright route against the real host socket. Skips with a message when no host is listening. |
+| `npm run test:expedition` | Playwright route that starts the real host itself, plays both floors, and covers the shop and a profile victory across a restart. |
 | `npm run test:browsers` | Download the Chromium build Playwright uses. |
 
 ## Layout
@@ -67,7 +75,7 @@ Run from `frontend/`:
 | `src/connection.ts` | One session-bound socket: versioned `hello`, sequenced commands, one resync, reconnect with 500 ms backoff up to 4 s. The payload decoder is injected, so this module never learns the game shapes. |
 | `src/input.ts` | Maps key transitions to intents (movement, attack with the facing direction, weapon slot, exit) and releases held movement on key-up, blur and tab hide. |
 | `src/renderer.ts` | 2:1 isometric projection, a camera that follows the player and clamps to the floor, tile culling, procedural floor and walls, depth-sorted actors with a tie-breaker, boss crown and nameplate, health badges, and the `SEALED`/`EXIT` gate. |
-| `src/ui.ts` | HUD, control legend and the selection/victory/defeat screens. Rebuilds only the parts that changed, so repeated updates do not accumulate handlers. |
+| `src/ui.ts` | HUD, coin and shop block, control legend and the selection/victory/defeat screens. Rebuilds only the parts that changed, so repeated updates do not accumulate handlers or drop a focused buy button. |
 | `src/main.ts` | Wires socket, state, input, HUD and animation frame; falls back to protocol v1 once when a pre-v2 host rejects the handshake. |
 | `tests/page.ts` | Shared harness for the browser specs: the `data-role` HUD locator, the `peer` fixture that starts and closes one scripted peer per test, the `openGame`/`selectWanderer` steps and the `snapshotOf`/`deltaOf` decoders. It holds no assertions. |
 
@@ -82,6 +90,14 @@ Run from `frontend/`:
 - The availability of actions comes from the server. `ticksUntilAttack > 0` shows a cooldown,
   a missing weapon disables attacking, and the exit legend only invites `Enter` once
   `exitAvailable` is true.
+- The economy is server-driven as well. `coins` and `shopOffers` are optional on input, so a
+  v1 view hides the shop block instead of showing a zero balance. An offer button is enabled
+  from the published balance only while the offer is still in `shopOffers`, and a click sends
+  `buyOffer` with that id; the engine keeps the price, the effect and the decision to sell, so
+  the page never spends optimistically. An offer the run cannot afford stays visible but
+  disabled, never removed, while the engine still lists it. Offer nodes are keyed by id and price and replaced only when that key changes, so
+  a delta that merely moves the balance leaves a focused button focused, and the same
+  code plus the delegated click handler keep working across a reconnect.
 - **Known contract gap:** `GameView` carries `exitAvailable` but no exit coordinates. The
   native engine allows advancement from any tile after the first boss falls. The HUD shows availability. The scripted demo can also draw an exit glyph.
 
@@ -122,11 +138,15 @@ is also the path the v1 fallback takes.
 - The defeat screen appears when the engine publishes `defeat`.
 - Reconnection in the middle of combat keeps health and the active weapon, and a key held
   across the cut is dropped instead of replayed into the new session.
+- The shop block stays hidden without economy fields (v1), shows the published coins and
+  offers, keeps an unaffordable offer visible but disabled, and buys a focused offer with
+  `Space` without attacking or taking the exit behind it.
 - (unit) A floor change replaces the geometry, keeps one view, and rejects a delta from the
   previous floor.
 - (unit) The shared fixtures in `contracts/expedition-v2.json` decode, merge in order
-  (`running` → `attacked` → `switched` → `bossDefeated`), reject the stale floor delta and
-  satisfy the client-message types.
+  (`running` → `attacked` → `switched` → `bossDefeated` → `sharpenBought`), keep `coins` and
+  `shopOffers` including the fields the purchase delta omits, reject the stale floor delta and
+  satisfy the client-message types, `buyOffer` included.
 - (unit) Malformed payloads (unknown phase, weapon kind or damage, negative health, ragged
   floor, unknown actor kind, non-JSON) are rejected before they reach the client.
 
@@ -182,4 +202,10 @@ missing binary is obvious instead of a 30-second timeout.
 
 ## Expedition integration test
 
-Run `npm run test:expedition` after building the native host. The scenario launches its own process, plays both generated floors using keyboard input, checks victory, returns to selection, and starts a second run. The default seed is 2. Set `DCDC_HOST_EXE` to the absolute binary path when building outside `build/host-agent/`. The fixed-floor route above uses a separately running host. Run `npm run test:browsers` once to provision Chromium.
+Run `npm run test:expedition` after building the native host. It launches its own processes and
+covers three routes: both generated floors played with keyboard input to victory, a return to
+selection and a second run; coins earned from defeats, the floor-one shop, a sharpen purchase,
+and the extra point of damage on the next weapon hit; and a `--profile` victory that survives a
+host restart as a stronger next run. The default seed is 2 (`DCDC_EXPEDITION_SEED` overrides
+it). Set `DCDC_HOST_EXE` to the absolute binary path when building outside `build/host-agent/`. The fixed-floor route above
+uses a separately running host. Run `npm run test:browsers` once to provision Chromium.

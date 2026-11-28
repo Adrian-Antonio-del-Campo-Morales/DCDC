@@ -48,12 +48,13 @@ run id afterwards; the host compares it with the run it currently holds.
 | `setMovement` | `{"kind":"setMovement","dx":1,"dy":0}` | one cardinal step or `0,0`; the direction is retained until replaced |
 | `attack` | `{"kind":"attack","dx":0,"dy":1}` | exactly one cardinal direction; the engine resolves the target from the active weapon |
 | `selectWeapon` | `{"kind":"selectWeapon","slot":1}` | a loadout slot of the player; out-of-range slots are ignored by the engine |
+| `buyOffer` | `{"kind":"buyOffer","offer":"bandage"}` | any non-empty offer id; one that is not in `shopOffers`, or that the run cannot afford, is ignored by the engine |
 | `returnToSelection` | `{"kind":"returnToSelection"}` | victory or defeat; publish a selection snapshot, allocate a new run ID on the next selection |
-| `advanceFloor` | `{"kind":"advanceFloor"}` | the floor boss is defeated (`exitAvailable`) |
+| `advanceFloor` | `{"kind":"advanceFloor"}` | the run is still `running` and the floor boss is defeated (`exitAvailable`) |
 
 The host rejects a malformed envelope (missing or non-integer `session`/`seq`, missing `runId`,
 unknown intent kind, diagonal or non-unit movement, non-cardinal attack, a negative slot or one
-above 31) with `invalidMessage`.
+above 31, or a `buyOffer` without a non-empty string `offer`) with `invalidMessage`.
 An intent the engine ignores is still consumed and acknowledged: acceptance means "delivered to
 the tick", never "had an effect".
 
@@ -79,7 +80,8 @@ A complete baseline. `contracts/expedition-v2.json` `selection`, `running`, `flo
     { "slot": 0, "definition": "blade", "kind": "melee", "damage": 3, "range": 1, "cooldownTicks": 12 },
     { "slot": 1, "definition": "wand", "kind": "ranged", "damage": 2, "range": 5, "cooldownTicks": 18 }
   ],
-  "activeWeaponSlot": 0, "playerHealth": 10, "ticksUntilAttack": 0, "exitAvailable": false
+  "activeWeaponSlot": 0, "playerHealth": 10, "ticksUntilAttack": 0, "exitAvailable": false,
+  "coins": 0, "shopOffers": []
 }
 ```
 
@@ -94,16 +96,18 @@ A complete baseline. `contracts/expedition-v2.json` `selection`, `running`, `flo
 | `phase` | `selection`, `running`, `victory` or `defeat` |
 | `floor.rows` | Square-ish tile rows; `#` is solid, actors are published separately |
 | `entities` | Live actors with `id`, `kind`, engine-owned `boss`, `definition`, `x`, `y`, `hp` |
-| `weapons` | Loadout slots in slot order; `cooldownTicks` is that weapon's cadence, fixed by content |
+| `weapons` | Loadout slots in slot order; `damage` is the catalogue base, before passive, sharpen or profile bonuses, and `cooldownTicks` is that weapon's cadence, fixed by content |
 | `activeWeaponSlot` | Selected slot, `-1` without a weapon |
 | `playerHealth` | The player's hit points, `0` without a run |
 | `ticksUntilAttack` | Ticks left before the next attack with the active weapon, `0` when ready |
-| `exitAvailable` | True once the floor boss is defeated; `advanceFloor` is then accepted |
+| `exitAvailable` | True once the floor boss is defeated; `advanceFloor` is then accepted while the run is still `running` |
+| `coins` | Coins this run has earned: `0` at the start, carried between floors, reset by a new run |
+| `shopOffers` | `[{"id":"bandage","price":4}]` the shop sells right now; `[]` outside the shop window, and independent of what the run can afford |
 
 ### Delta
 
 A delta carries the actors that changed and only the view fields that changed. `attacked`,
-`switched` and `bossDefeated` in the fixture are examples.
+`switched`, `bossDefeated` and `sharpenBought` in the fixture are examples.
 
 ```json
 {
@@ -111,7 +115,7 @@ A delta carries the actors that changed and only the view fields that changed. `
   "revision": 3, "ack": 3, "baseRevision": 2,
   "upsert": [{ "id": 3, "kind": "enemy", "boss": true, "definition": "warden", "x": 2, "y": 1, "hp": 11 }],
   "remove": [],
-  "view": { "ticksUntilAttack": 12 }
+  "view": { "ticksUntilAttack": 12, "coins": 2 }
 }
 ```
 
@@ -121,8 +125,9 @@ A delta carries the actors that changed and only the view fields that changed. `
 * `upsert` holds complete actor records (never partial), `remove` holds ids that left the view.
   A dead enemy, a boss included, leaves through `remove`.
 * `view` is `null` when only actors changed. It carries `weapons`, `activeWeaponSlot`,
-  `playerHealth`, `ticksUntilAttack` and `exitAvailable`, and only the ones that changed; an
-  omitted field keeps its previous value. Nothing else travels in `view`: a change of `phase`,
+  `playerHealth`, `ticksUntilAttack`, `exitAvailable`, `coins` and `shopOffers`, and only the
+  ones that changed; an omitted field keeps its previous value. Nothing else travels in `view`:
+  a change of `phase`,
   `floor`, `playerId`, `characters` or `entities` forces a snapshot, so a delta never carries
   them, and actors move only through `upsert`/`remove`.
 * `session`, `runId` and `floorId` repeat the baseline's; a mismatch means the message belongs
@@ -135,6 +140,37 @@ A delta carries the actors that changed and only the view fields that changed. `
 `{"type":"error","code":"unsupportedVersion"}` and `{"type":"error","code":"invalidMessage"}`.
 `unsupportedVersion` is followed by a close. `invalidMessage` never ends the session: the client
 may keep sending commands on the same socket.
+
+## Shop and the run economy
+
+Coins belong to the run. A defeated non-boss enemy awards 2 and a defeated boss awards 5, once
+per death; a run starts at zero, the balance is carried across a floor transition and a new run
+starts it again at zero. A defeat awards nothing. The engine is the only writer of the balance,
+and `coins` is published on every snapshot and, for the run that changed it, in a delta view.
+
+The shop window is open on a running floor whose boss is defeated, the same moment
+`exitAvailable` turns true. It is empty everywhere else: selection, an uncleared floor, and the
+terminal phases all publish `shopOffers: []`. On floor one the window ends with `advanceFloor`.
+The second floor never shows a window: its boss ends the run on the victory tick, so that
+snapshot has `exitAvailable: true` with `shopOffers: []`.
+
+| Offer id | Price | Effect, decided by the engine | Offered when |
+| --- | --- | --- | --- |
+| `bandage` | 4 | Heal 3 HP, up to the run's starting maximum | the player is missing HP |
+| `sharpen` | 5 | +1 damage to every weapon hit for the rest of the run | always, until bought |
+
+Each offer can be bought once per shop window, and a bought offer leaves `shopOffers`.
+`shopOffers` lists what is available, not what is affordable: a client may disable a button it
+cannot pay for from the published balance, but availability and price come from the engine and
+the client never prices an offer itself. A `buyOffer` for an unknown id, for an id outside the
+window, or for one the run cannot afford does nothing: the command is still consumed and
+acknowledged, exactly like any other engine-side no-op, and the next publication carries the
+unchanged balance. Nothing is spent optimistically.
+
+Protocol v1 has no economy. Its snapshots and deltas carry neither field, and a `buyOffer` on a
+v1 session is answered with `invalidMessage` and left out of the batch, so the v1 contract is
+unchanged in both directions. A client reading an older v2 entry that lacks the two fields must
+treat them as absent rather than guess a balance.
 
 ## Publication rules
 
@@ -180,7 +216,10 @@ whose death is the victory snapshot.
 `floorTwo`, `victory` and `defeat` are captured verbatim from `dcdc_host.exe` driving the real
 engine: the floor change and the victory come from one expedition (seed 2, ticks 185 and 329)
 and the defeat from another run that reached floor 2 and died there (seed 8, tick 277). The
-codec checks rebuild those three views and compare them field by field.
+codec checks rebuild those three views and compare them field by field. The economy fields are
+part of those views: their coin balances were observed in a capture replay, while a wall-clock
+replay varies by defeated enemies, so only the codec checks pin the balances and offers to
+these entries.
 
 The entries are replayed and checked against the real engine by
 `node engine/tools/capture-expedition.mjs` (see `engine/HOST.md`); the replay compares the

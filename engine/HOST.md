@@ -49,10 +49,16 @@ hanging (see "Known limitations"). The wire itself is documented in `docs/protoc
 | `--seed <number>` | `1` | Floor generation and run seed |
 | `--port <port>` | `8765` | Loopback WebSocket port |
 | `--participants <1\|2\|4>` | `1` | Enemy-intent partitions handed to the engine |
+| `--profile <path>` | none | SQLite profile for permanent rewards; expedition only, rejected with `--scenario fixture` |
 | `--help` | | Usage text |
 
 `DCDC_LWS_LOG=1` raises the libwebsockets log level; without it only errors are printed.
 `Ctrl+C` (or `SIGTERM`) stops the tick loop, closes the endpoint and exits.
+
+`--profile` is rejected with `--scenario fixture`, which has no rewards. The profile file and
+its schema are created on first use; an unreadable or unwritable profile logs
+`dcdc profile: ...` and play continues. The architecture's permanent rewards section describes
+the grant and retry behavior.
 
 Wire version policy: version 2 is accepted on every host; version 1 is accepted only by the
 fixture scenario, because v1 cannot express the expedition phases, loadout, boss flag or exit.
@@ -100,6 +106,7 @@ ctest --test-dir build/host-agent --output-on-failure
 | `dcdc_host_engine_expedition` | The expedition route with the real engine: selection, combat, weapon switch, reconnection, both bosses, the floor change and the victory |
 | `dcdc_host_capture` | The captured `floorTwo`, `victory` and `defeat` messages replayed against `dcdc_host.exe`; skips when the executable was not built |
 | `dcdc_engine_tests` | The core agent's suite, registered by `core.cmake` |
+| `dcdc_metaprogression_tests` | The SQLite ledger: first-open schema, grants, duplicate delivery, rollback and retry, run-key allocation, and persistence across reopen |
 
 The test binary also runs on its own:
 
@@ -124,9 +131,12 @@ what the engine produced: type, phase, session, run, floor, floor rows, characte
 actor ids installed by the floor change, the boss leaving the view at victory and the player
 leaving it at defeat. It exits non-zero on a mismatch and prints both sides.
 
-The replay is a live run, so ticks, revisions, health and actor positions differ every time; only
-the engine-owned structure is compared. A run that ends early (the scripted player dying on the
-way) is retried up to four times. It needs the frontend dev dependencies for `ws`
+The replay is a live run, so ticks, revisions, health and actor positions differ every time;
+only the engine-owned structure is compared. Coin balances and shop offers are not compared,
+because a wall-clock walk varies with the enemies defeated; the economy fields in `floorTwo`,
+`victory` and `defeat` were observed in a capture replay, and the codec checks compare them as
+fixtures. A run that ends early (the scripted player dying on the way) is retried up to four
+times. It needs the frontend dev dependencies for `ws`
 (`npm --prefix frontend install`) and the same `PATH` as the host (`C:/msys64/mingw64/bin`).
 
 The same replay is a CTest entry, `dcdc_host_capture`, so a plain `ctest` run keeps the contract
@@ -145,7 +155,8 @@ revision, duplicate sequence, resync, second connection superseding the first, l
 superseded socket, unsupported version.
 
 Codec (v2): every message of `contracts/expedition-v2.json` — selection, running, attack,
-weapon switch, boss defeated, floor change, victory, defeat — compared field by field; the
+weapon switch, the boss defeat that opens the shop, the shop purchase, the floor change,
+victory and defeat — compared field by field; the
 encoder refuses a delta across floors; a reference client applier accepts a chained delta, keeps
 omitted fields, and rejects both a previous-floor delta and a wrong base revision; the new
 intents decode and their invalid forms are rejected.
@@ -160,6 +171,10 @@ the middle of the fight that keeps run, floor, phase, health, weapon, boss and d
 dropping the superseded session's commands and held direction, the second boss and the victory
 snapshot, malformed JSON and unknown message types answered with `invalidMessage` without
 ending the session, and every delta chaining onto the previously delivered revision.
+
+The economy is checked on the same route: the boss delta opens the shop with its coins, a
+purchase travels as the new balance and the withdrawn offer, deltas that omit the economy keep
+the baseline's values, and v1 snapshots and deltas never carry either field.
 
 Transport faults are provoked by the client: duplicate and foreign identities, raw malformed
 payloads, abrupt reconnection, and a client that stops reading for two seconds while the run
@@ -201,8 +216,8 @@ The `floorTwo`, `victory` and `defeat` examples of `contracts/expedition-v2.json
 from scripted runs of `dcdc_host.exe` (floor change at tick 185, victory at tick 329, defeat at
 tick 277); `docs/protocol-v2.md` and the fixture's `_provenance` record each seed.
 
-`ctest`: 5 tests, `dcdc_host_capture` included; that entry skips when `dcdc_host.exe` was not
-built.
+`ctest`: six entries when Node is available (the capture check is registered only then);
+`dcdc_host_capture` skips when `dcdc_host.exe` was not built.
 
 ## Known limitations
 
