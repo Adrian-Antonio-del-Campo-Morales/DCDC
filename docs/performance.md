@@ -65,21 +65,26 @@ damage is still applied.
 
 ### Content variant
 
-`build/performance/content/catalogue.json` is the real `data/catalogue.json` with exactly two
-fields changed:
+`build/performance/content/catalogue.json` is derived from the pre-effects catalogue committed at
+`b402ae4`, with exactly two fields changed:
 
-| Definition | Field | Real catalogue | Variant |
+| Definition | Field | b402ae4 catalogue | Variant |
 | --- | --- | --- | --- |
 | `wanderer` | `initial_hp` | 10 | 100000 |
 | `sentinel` | `initial_hp` | 5 | 100000 |
 
-Weapons, passives, upgrades, cooldowns and every other actor field are unchanged. The variant
-is derived, never edited into `data/`:
+The `b402ae4` catalogue has no `modifiers` or `triggers` block, so the variant has none either:
+it omits both blocks entirely instead of carrying them unattached. Weapons, passives, upgrades,
+cooldowns and every other actor field are unchanged. The variant is derived, never edited into
+`data/`:
 
 ```sh
+git show b402ae4:data/catalogue.json > "$TEMP/catalogue-b402ae4.json"
+
 python - <<'PY'
-import json, pathlib
-catalogue = json.loads(pathlib.Path("data/catalogue.json").read_text())
+import json, os, pathlib
+source = pathlib.Path(os.environ["TEMP"]) / "catalogue-b402ae4.json"
+catalogue = json.loads(source.read_text())
 for actor in catalogue["actors"]:
     if actor["id"] in ("wanderer", "sentinel"):
         actor["initial_hp"] = 100000
@@ -89,7 +94,13 @@ out.write_text(json.dumps(catalogue, indent=2) + "\n")
 PY
 ```
 
-Recorded variant: custom64 `39a60654d1bc71ca`, SHA-1 `c6118fef21f0e572060492e69c42d90e0d8b7ecd`.
+The current `data/catalogue.json` is not equivalent: it adds new, unused modifier and trigger
+definitions that this variant predates, so deriving the fixture from it yields a different file
+(SHA-1 `e4b7ed36a6771808305f3223435e403e9fe4698a`). Use the `b402ae4` copy to reproduce the
+recorded one.
+
+Recorded variant: custom64 `39a60654d1bc71ca`, SHA-1 `c6118fef21f0e572060492e69c42d90e0d8b7ecd`
+of the saved file (on Windows `write_text` writes CRLF, which is the recorded form).
 
 ## Baseline: commit b402ae4
 
@@ -189,6 +200,96 @@ not inject mismatches to exercise the rejection branch.
 input, pending attack intents, run coin/shop records and random streams are private to the
 simulation and are not exposed, so this does not prove full hidden-state equivalence. Comparing
 canonical internal state would need an engine-side seam and was out of scope here.
+
+## Comparable pair: effects milestone 089466c against b402ae4
+
+One before/after pair was taken on 2026-11-29 (00:06 UTC) to measure what the effects milestone
+costs against the baseline under the same fixture and protocol. The baseline tables above, their
+numbers and their raw outputs are unchanged; this is a separate pair, not a replacement.
+
+### Isolation and identity
+
+Both sides were measured from disposable `git archive` extractions, never from the shared working
+tree (which was being edited concurrently while this pair ran):
+
+| Side | Commit | Snapshot |
+| --- | --- | --- |
+| Before | `b402ae4a3fadef90b45c5d6338682e03aee1d613` | `%TEMP%/dcdc-bench-b402ae4`, the existing corrected-harness snapshot |
+| After | `089466c687e4d4d2bc75ef792b39ba0a2b2bb0a1` | `%TEMP%/dcdc-pair-089466c`, new extraction |
+
+Both snapshots use the corrected harness from `6fe009f`: `tick-benchmark.cpp` has CR-normalized
+content SHA-1 `b3ee85d41282f72d393cb460ea99f15b4f829854` (not a Git object ID; the same file in
+CRLF working-copy form digests as `990ff3e1afc9e0372fc5f245cc2976b41dbcf33f`) and
+`benchmark.cmake` has content SHA-1 `fec8eacf9a36bcea09c1dcacd1aa44ba9facaa0a` (also a content
+digest, not a Git object ID). The harness copied into the after snapshot was checked
+byte-for-byte against the `6fe009f` content. The source files listed below were checked against
+their commit content after CR normalization; other files that changed between the two commits
+were not digested here:
+
+| File | b402ae4 | 089466c |
+| --- | --- | --- |
+| `engine/src/simulation.cpp` | `e5bd081f2c1bc002f8e45a156f92f34e5cd79534` | `289c3f0163ea741dd4d2bd5c5cc3d30c8abe1bd2` |
+| `engine/src/run.cpp` | `0e726db24821742f64625bb8dca42fd38ef34216` | `d109c038cc7b6acf314298ad5f3db9585841bfa0` |
+| `engine/src/combat.cpp` | `c776315207b1cd3389af7ac9340934fbcb01223c` | `e40d5ecc9e90f8cf928b908810b1a2083fafd859` |
+| `engine/src/effects.cpp` | `1351fc533f04f5dac8ce8b6415a24635afbad45d` (placeholder; not compiled; no implementation) | `69b3189297b482c3dbda15bd7a92bf663006c1c6` |
+| `engine/src/enemies.cpp` | `2006b049740b72d8f7481b1b79908ec041ff28ef` | `e0d739d3a4060df35fea766ce7d1d6edfc605ab7` |
+| `engine/core.cmake` | `5387dc059911a8bb32f281aa35d05cd46aa6a9b4` | `cf23fadf7776b8ffdfc5033b95e2389803e32548` |
+| `engine/include/simulation.hpp` | `90ec6008f861ed429b8235e9b5a062cb65b319b7` | `90ec6008f861ed429b8235e9b5a062cb65b319b7` |
+| `engine/include/effects.hpp` | `c654ad37baa78d41c46994e15249c6420dad4a3d` (declaration only; no implementation) | `f98231304e931f74dd034315eca234bedb9802f7` |
+
+Both effects files exist at `b402ae4` as placeholders, not as absent paths: `resolve_effects` has
+no definition there and `engine/core.cmake` does not compile `engine/src/effects.cpp`, so what the
+milestone adds is the implementation, not the files.
+
+### Protocol
+
+Identical to the baseline: `build/performance/content/catalogue.json` (custom64
+`39a60654d1bc71ca`, SHA-1 `c6118fef21f0e572060492e69c42d90e0d8b7ecd`), seed `20261128`, 100 live
+actors, 120 warmup ticks, 1000 measured ticks, 3 repetitions, participants 1, 2 and 4. Each
+sample times the prebuilt command-batch lookup plus `dcdc::Simulation::step`; the public state
+hash is the custom64 algorithm described above, not FNV-1a. GCC 15.2.0 (MSYS2), CMake 3.24.3,
+Ninja 1.13.2, `Release` (`-O3 -DNDEBUG`), same machine. Both runs exited 0 and passed the guard
+(100 starting and final actors, running phase, each repetition's final public hash equal to its
+untimed reference).
+
+### Results
+
+Single sequential pair, before then after; no compiler, Ninja or automated browser run was
+active on the machine at the time.
+
+| Participants | Source | p50 | p95 | mean | max | total | ticks/s |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | b402ae4 | 1.30 us | 123.80 us | 21.71 us | 1300.1 us | 65.2 ms | 45,985 |
+| 1 | 089466c | 2.10 us | 130.50 us | 23.04 us | 418.0 us | 69.2 ms | 43,338 |
+| 2 | b402ae4 | 64.50 us | 202.70 us | 95.49 us | 555.3 us | 286.7 ms | 10,463 |
+| 2 | 089466c | 75.00 us | 216.00 us | 104.55 us | 548.6 us | 313.9 ms | 9,556 |
+| 4 | b402ae4 | 152.50 us | 319.40 us | 182.79 us | 1985.0 us | 548.7 ms | 5,468 |
+| 4 | 089466c | 151.40 us | 339.10 us | 187.98 us | 3609.5 us | 564.2 ms | 5,317 |
+
+Relative to the before side, p50 changes are +61.5% (1 participant), +16.3% (2) and -0.7% (4);
+mean changes are +6.1%, +9.5% and +2.8%. Both sides performed exactly the same public work:
+12,022 actor moves over 166 movement ticks (91 movers, last move on tick 994, 614 in the final
+100 ticks), 101 damage ticks (84 enemy hits taken for 420 hp, 17 player hits taken for 68 hp, 488
+hp total, 5 actors damaged), and 100 actors stable throughout. Every configuration on both sides
+produced the same final public state hash, `b531269f790226e7`, and the 1,120-tick public
+comparison was equal with no first mismatch.
+
+### What this pair does not show
+
+* The content variant is derived from the pre-effects `b402ae4` catalogue with two HP values
+  changed, and it omits the `modifiers` and `triggers` blocks entirely. Modifier gathering and
+  trigger queueing therefore never see non-empty content on either side, and the
+  `blade_focus`, `hit_echo` and `death_backlash` examples never run at all here. A rich-effects
+  stress (identity multipliers, zero-damage triggers, chained operations) is not measured by this
+  pair.
+* Only the public `GameView` is compared. Internal cooldowns, held input, pending intents and
+  random streams are still not exposed, so no hidden canonical-state equivalence is claimed.
+* This is one sequential pair on one unpinned machine. The p50 and mean differences span a few
+  microseconds to a few tens of microseconds, and the `max` column is scheduler noise that moves
+  in both directions. These numbers do not establish a regression or an improvement; they are a
+  comparable snapshot only.
+
+Raw outputs: `build/performance/pair-b402/` and `build/performance/pair-089466c/`.
 
 ## Reading the numbers
 
