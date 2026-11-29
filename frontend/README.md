@@ -1,6 +1,6 @@
 # Browser client
 
-TypeScript client for DCDC. It plays the two-floor expedition (selection, exploration,
+TypeScript client for DCDC. It plays the expedition (selection, exploration,
 combat, weapon switching, coins, the inter-floor shop, the floor boss, the exit, victory and
 defeat) and still speaks the v1 first-slice contract when pointed at the older fixture-only
 host.

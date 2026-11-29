@@ -3,6 +3,7 @@
 
 #include "connection.hpp"
 #include "host_control.hpp"
+#include "run.hpp"
 #include "simulation.hpp"
 
 #include <csignal>
@@ -23,6 +24,9 @@ struct Options {
     std::uint16_t port = kDefaultPort;
     std::uint64_t seed = 1;
     unsigned participants = 1;
+    // Expedition length, 2..5; the default is the shipped two-floor run.
+    unsigned floors = 2;
+    bool floors_given = false;
     // Optional permanent progression database; the fixture scenario has no rewards.
     std::string profile_path;
     bool help = false;
@@ -33,8 +37,9 @@ void print_usage() {
         << "usage: dcdc_host [options]\n"
            "\n"
            "  --content <dir>     catalogue directory, default DCDC_CONTENT_DIR or \"data\"\n"
-           "  --scenario <name>   expedition: the two-floor game on protocol v2 (default)\n"
+           "  --scenario <name>   expedition: the procedural game on protocol v2 (default)\n"
            "                      fixture: the first-slice sandbox on protocol v1\n"
+           "  --floors <n>        expedition floors, 2 to 5, default 2\n"
            "  --seed <number>     floor generation and run seed, default 1\n"
            "  --port <port>       loopback WebSocket port, default 8765\n"
            "  --participants <n>  enemy-intent partitions: 1, 2 or 4, default 1\n"
@@ -87,6 +92,16 @@ Options parse_options(int argc, char* argv[]) {
             options.port = static_cast<std::uint16_t>(port);
         } else if (argument == "--seed") {
             options.seed = parse_number(next("--seed"), "--seed");
+        } else if (argument == "--floors") {
+            const std::uint64_t floors = parse_number(next("--floors"), "--floors");
+            if (floors < dcdc::kMinimumFloors || floors > dcdc::kMaximumFloors) {
+                throw std::runtime_error("--floors: expected " +
+                                         std::to_string(dcdc::kMinimumFloors) + " to " +
+                                         std::to_string(dcdc::kMaximumFloors) + ", got " +
+                                         std::to_string(floors));
+            }
+            options.floors = static_cast<unsigned>(floors);
+            options.floors_given = true;
         } else if (argument == "--participants") {
             const std::uint64_t participants = parse_number(next("--participants"), "--participants");
             if (participants != 1 && participants != 2 && participants != 4) {
@@ -104,6 +119,12 @@ Options parse_options(int argc, char* argv[]) {
     if (!options.profile_path.empty() && options.scenario == "fixture") {
         throw std::runtime_error(
             "--profile: the fixture scenario has no permanent rewards; use --scenario expedition");
+    }
+    // The fixture is one fixed floor, so a configured expedition length has no meaning there,
+    // even when the value repeats the default.
+    if (options.floors_given && options.scenario == "fixture") {
+        throw std::runtime_error(
+            "--floors: the fixture scenario has one fixed floor; use --scenario expedition");
     }
     return options;
 }
@@ -126,6 +147,7 @@ int main(int argc, char* argv[]) {
         config.scenario = options.scenario == "expedition" ? dcdc::Scenario::expedition
                                                            : dcdc::Scenario::fixture;
         config.participants = options.participants;
+        config.floors = options.floors;
         config.profile_path = options.profile_path;
 
         dcdc::HostOptions host_options;
@@ -135,7 +157,8 @@ int main(int argc, char* argv[]) {
         const std::unique_ptr<dcdc::Simulation> simulation = dcdc::make_simulation(config);
         std::cout << "catalogue: " << options.content_directory << "\n";
         std::cout << "scenario: " << options.scenario << " (seed " << options.seed
-                  << ", participants " << options.participants << ")\n";
+                  << ", participants " << options.participants << ", floors " << options.floors
+                  << ")\n";
         if (!options.profile_path.empty()) {
             std::cout << "profile: " << options.profile_path << "\n";
         }

@@ -1,4 +1,4 @@
-# Protocol v2: the two-floor expedition
+# Protocol v2: the expedition
 
 Owner: the host agent. This contract is the wire between `dcdc_host` and the browser for the
 expedition. Its messages live in [`contracts/expedition-v2.json`](../contracts/expedition-v2.json),
@@ -150,9 +150,11 @@ and `coins` is published on every snapshot and, for the run that changed it, in 
 
 The shop window is open on a running floor whose boss is defeated, the same moment
 `exitAvailable` turns true. It is empty everywhere else: selection, an uncleared floor, and the
-terminal phases all publish `shopOffers: []`. On floor one the window ends with `advanceFloor`.
-The second floor never shows a window: its boss ends the run on the victory tick, so that
-snapshot has `exitAvailable: true` with `shopOffers: []`.
+terminal phases all publish `shopOffers: []`. On every floor before the last the window ends with `advanceFloor`.
+The last floor never shows a window: its boss ends the run on the victory tick, so that
+snapshot has `exitAvailable: false` with `shopOffers: []`, exactly as the captured victory
+example does. The default run has two floors and the host's `--floors` option selects 2 to 5;
+the floor count changes nothing on this wire.
 
 | Offer id | Price | Effect, decided by the engine | Offered when |
 | --- | --- | --- | --- |

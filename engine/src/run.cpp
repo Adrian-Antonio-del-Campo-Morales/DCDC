@@ -111,15 +111,24 @@ void initialize_loadout(Run& run, const ActorDefinition& character, const Catalo
 
 } // namespace
 
+void validate_floor_count(Id floors) {
+    if (floors >= kMinimumFloors && floors <= kMaximumFloors) return;
+    throw std::runtime_error("floors: expected a count between " + std::to_string(kMinimumFloors) +
+                             " and " + std::to_string(kMaximumFloors) + ", got " +
+                             std::to_string(floors));
+}
+
 Run start_run(Id id, std::uint64_t seed, const ActorDefinition& character,
-              const Catalogue& catalogue, Floor floor) {
+              const Catalogue& catalogue, Floor floor, Id floors) {
     if (character.kind != ActorKind::player) {
         throw std::runtime_error("run: character '" + character.id + "' is not a player definition");
     }
+    validate_floor_count(floors);
     validate_floor(floor, "run");
 
     Run run{};
     run.id = id;
+    run.floor_count = floors;
     run.floor_id = 1;
     run.seed = seed;
     run.world.floor = std::move(floor);

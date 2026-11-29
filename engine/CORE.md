@@ -79,8 +79,10 @@ flag, so the registered entry keeps it.
   the wanderer and one sentinel, selection, held movement every sixth tick, blocking, and
   detached views. Enemy AI, combat and the exit stay off so the earlier regressions and the
   host/browser fixture scenario keep their exact behavior.
-* `Scenario::expedition` runs the two-floor game: both weapons, combat, enemy AI, bosses,
-  the exit and victory/defeat. `seed` reproduces the generated floors and every decision.
+* `Scenario::expedition` runs the expedition: both weapons, combat, enemy AI, bosses, the
+  exit and victory/defeat. `floors` selects 2 to 5 floors (default 2); each floor before the
+  last opens its exit and shop, and the last boss wins the run. `seed` reproduces the
+  generated floors and every decision.
 
 `SimulationConfig::participants` is the number of enemy-intent partitions: `1` evaluates
 inline, `2` and `4` evaluate the same partitions on worker threads.

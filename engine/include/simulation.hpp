@@ -91,8 +91,11 @@ enum class Scenario { fixture, expedition };
 struct SimulationConfig {
     std::string content_directory;
     std::uint64_t seed = 1;
-    // fixture keeps the first-delivery movement sandbox; expedition runs the two-floor game.
+    // fixture keeps the first-delivery movement sandbox; expedition runs the full game.
     Scenario scenario = Scenario::fixture;
+    // Expedition length in floors, 2..5 inclusive and 2 by default, matching
+    // run.hpp's kExpeditionFloors. The final floor's boss ends the run in victory.
+    unsigned floors = 2;
     // Enemy intent partitions: 1 evaluates inline, 2 and 4 use worker threads.
     unsigned participants = 1;
     // Permanent progression database. Empty keeps runs free of permanent progression and

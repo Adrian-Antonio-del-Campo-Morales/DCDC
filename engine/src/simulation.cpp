@@ -62,6 +62,7 @@ public:
         : catalogue_(load_catalogue(config.content_directory)),
           scenario_(config.scenario),
           seed_(config.seed),
+          floors_(config.floors),
           participants_(config.participants <= 1 ? 1u : std::min(config.participants, 4u)),
           // The fixture keeps its first-delivery behavior and never opens the profile.
           profile_path_(config.scenario == Scenario::expedition ? config.profile_path : std::string()),
@@ -164,7 +165,8 @@ private:
             floor = generate_floor(floor_seed(seed_, 1), 1);
         }
 
-        run_ = start_run(next_run_id_++, seed_, definition->second, catalogue_, std::move(floor));
+        run_ = start_run(next_run_id_++, seed_, definition->second, catalogue_, std::move(floor),
+                         floors_);
         effect_error_.clear();
         passive_damage_bonus_ = 0;
         for (const std::string& passive : definition->second.passives) {
@@ -399,7 +401,9 @@ private:
             return;
         }
         if (boss_defeated) {
-            if (run.floor_id >= kExpeditionFloors) {
+            // The final configured floor's boss ends the run; every earlier floor opens its
+            // exit and shop, so the count (not a global constant) decides.
+            if (run.floor_id >= run.floor_count) {
                 phase_ = Phase::victory;
                 held_.reset();
                 queue_victory_reward(run);
@@ -481,6 +485,9 @@ private:
     std::vector<std::string> characters_;
     Scenario scenario_ = Scenario::fixture;
     std::uint64_t seed_ = 1;
+    // Configured expedition length. Arena simulations use it too, so a five-floor arena is an
+    // explicit configuration and the default two floors keep the shipped arena suites.
+    unsigned floors_ = kExpeditionFloors;
     unsigned participants_ = 1;
     std::string profile_path_;
     std::vector<Floor> arena_floors_;
@@ -505,11 +512,13 @@ private:
 } // namespace
 
 std::unique_ptr<Simulation> make_simulation(const SimulationConfig& config) {
+    validate_floor_count(config.floors);
     return std::unique_ptr<Simulation>(new FixedStepSimulation(config, {}));
 }
 
 std::unique_ptr<Simulation> make_arena_simulation(const SimulationConfig& config, std::vector<Floor> floors) {
     if (floors.empty()) throw std::invalid_argument("arena: at least one floor is required");
+    validate_floor_count(config.floors);
     return std::unique_ptr<Simulation>(new FixedStepSimulation(config, std::move(floors)));
 }
 

@@ -1,7 +1,8 @@
 import { defineConfig, devices } from "@playwright/test";
 
-/** Two-floor expedition against the real engine. The spec starts `dcdc_host.exe` on its own
- *  port, so only the Vite dev server has to exist; an already running one is reused.
+/** Expedition against the real engine, two floors by default and five with `--floors 5`. The
+ *  spec starts `dcdc_host.exe` on its own port, so only the Vite dev server has to exist; an
+ *  already running one is reused.
  *
  *  Run with `npm run test:expedition`.
  */

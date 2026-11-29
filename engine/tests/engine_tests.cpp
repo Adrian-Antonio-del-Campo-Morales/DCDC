@@ -2,6 +2,7 @@
 // fixed-step movement, collision, detached views, and replay determinism.
 
 #include "content.hpp"
+#include "effects.hpp"
 #include "dungeon.hpp"
 #include "metaprogression.hpp"
 #include "movement.hpp"
@@ -905,10 +906,12 @@ dcdc::SimulationConfig expedition_config(const std::string& content_directory, s
 
 std::unique_ptr<dcdc::Simulation> arena_simulation(const std::vector<dcdc::Floor>& floors,
                                                    const std::string& content_directory = std::string(),
-                                                   std::uint64_t seed = 1, unsigned participants = 1) {
-    return dcdc::make_arena_simulation(
-        expedition_config(content_directory.empty() ? g_content_directory : content_directory, seed, participants),
-        floors);
+                                                   std::uint64_t seed = 1, unsigned participants = 1,
+                                                   dcdc::Id floor_count = dcdc::kExpeditionFloors) {
+    dcdc::SimulationConfig config = expedition_config(
+        content_directory.empty() ? g_content_directory : content_directory, seed, participants);
+    config.floors = static_cast<unsigned>(floor_count);
+    return dcdc::make_arena_simulation(config, floors);
 }
 
 const dcdc::ActorView* find_boss(const dcdc::GameView& view) {
@@ -1346,8 +1349,13 @@ void test_participant_counts_are_equivalent() {
     CHECK_EQ(mismatches, 0u);
 }
 
-bool drive_expedition(std::uint64_t seed, std::size_t& ticks_used) {
-    const auto simulation = dcdc::make_simulation(expedition_config(g_content_directory, seed, 1));
+// Walk a generated expedition with the shared BFS helper. `use_shop` spends real shop coins
+// when the window opens: a bandage when health is missing, then a sharpen when affordable.
+bool drive_expedition(std::uint64_t seed, std::size_t& ticks_used,
+                      dcdc::Id floors = dcdc::kExpeditionFloors, bool use_shop = false) {
+    dcdc::SimulationConfig config = expedition_config(g_content_directory, seed, 1);
+    config.floors = static_cast<unsigned>(floors);
+    const auto simulation = dcdc::make_simulation(config);
     simulation->step({dcdc::SelectCharacter{"wanderer"}});
     std::optional<dcdc::SetMovement> held;
 
@@ -1364,6 +1372,19 @@ bool drive_expedition(std::uint64_t seed, std::size_t& ticks_used) {
 
         if (view.exit_available) {
             held.reset();
+            if (use_shop) {
+                std::vector<dcdc::Command> purchases;
+                const std::optional<unsigned> bandage = offer_price(view, "bandage");
+                if (bandage && view.player_health < 10 && view.coins >= *bandage) {
+                    purchases.push_back(dcdc::BuyOffer{"bandage"});
+                }
+                const std::optional<unsigned> sharpen = offer_price(view, "sharpen");
+                if (sharpen && view.coins >= *sharpen) purchases.push_back(dcdc::BuyOffer{"sharpen"});
+                if (!purchases.empty()) {
+                    simulation->step(purchases);
+                    continue;
+                }
+            }
             simulation->step({dcdc::AdvanceFloor{}});
             continue;
         }
@@ -1410,6 +1431,19 @@ void test_generated_expedition_completes() {
     const bool won = drive_expedition(5, ticks);
     CHECK(won);
     std::cout << "generated expedition: seed 5 finished in " << ticks << " ticks\n";
+}
+
+// The documented five-floor route. It is a fixed seed with the real shop, never a balance
+// change: floors one to four are walked with the same reference character and the same
+// catalogue, and the shop is the only help the route takes.
+constexpr std::uint64_t kFiveFloorSeed = 28;
+
+void test_generated_five_floor_expedition_completes() {
+    std::size_t ticks = 0;
+    const bool won = drive_expedition(kFiveFloorSeed, ticks, 5, true);
+    CHECK(won);
+    std::cout << "generated five-floor expedition: seed " << kFiveFloorSeed << " finished in "
+              << ticks << " ticks\n";
 }
 
 // --- Permanent profile integration -----------------------------------------------
@@ -1610,6 +1644,319 @@ void test_pending_reward_survives_a_restart_and_keeps_the_new_identity() {
     remove_profile();
 }
 
+// --- Configurable expedition length: a bounded 2..5 floors ------------------------
+
+// Five arenas: floors one to four hold a one-hit sentinel boss, floor five a warden, so the
+// shop windows and the final fight are reached without touching catalogue balance.
+std::vector<dcdc::Floor> five_floor_arena() {
+    const std::vector<std::string> rows{"#####", "#...#", "#####"};
+    std::vector<dcdc::Floor> floors;
+    for (int floor = 1; floor <= 4; ++floor) {
+        floors.push_back(make_arena(rows, {1, 1}, {3, 1},
+                                    {dcdc::Spawn{"sentinel", dcdc::Tile{2, 1}, true}}));
+    }
+    floors.push_back(make_arena(rows, {1, 1}, {3, 1},
+                                {dcdc::Spawn{"warden", dcdc::Tile{2, 1}, true}}));
+    return floors;
+}
+
+std::string expect_simulation_error(const dcdc::SimulationConfig& config, bool& threw) {
+    threw = false;
+    try {
+        (void)dcdc::make_simulation(config);
+    } catch (const std::runtime_error& error) {
+        threw = true;
+        return error.what();
+    }
+    return "";
+}
+
+void test_floor_count_is_bounded() {
+    // Out-of-range counts are rejected at construction, naming the field and the value.
+    for (std::uint64_t floors : {1u, 6u}) {
+        dcdc::SimulationConfig config = expedition_config(g_content_directory, 1, 1);
+        config.floors = static_cast<unsigned>(floors);
+        bool threw = false;
+        const std::string message = expect_simulation_error(config, threw);
+        CHECK(threw);
+        CHECK(message.find("floors") != std::string::npos);
+        CHECK(message.find(std::to_string(floors)) != std::string::npos);
+    }
+
+    // Every supported count is accepted, including the two that now exist naturally.
+    for (std::uint64_t floors : {2u, 3u, 4u, 5u}) {
+        dcdc::SimulationConfig config = expedition_config(g_content_directory, 1, 1);
+        config.floors = static_cast<unsigned>(floors);
+        bool threw = false;
+        (void)expect_simulation_error(config, threw);
+        CHECK(!threw);
+    }
+
+    // The arena factory holds the same bound, so an invalid config cannot slip in that way.
+    dcdc::SimulationConfig config = expedition_config(g_content_directory, 1, 1);
+    config.floors = 6;
+    bool threw = false;
+    try {
+        (void)dcdc::make_arena_simulation(config, five_floor_arena());
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+    CHECK(threw);
+}
+
+// Three and four floors are ordinary configurations: a shop window on every floor but the
+// last, then victory on the configured final boss with no exit and no shop.
+void test_three_and_four_floor_runs_end_on_their_final_boss() {
+    for (dcdc::Id floor_count : {dcdc::Id{3}, dcdc::Id{4}}) {
+        const std::vector<std::string> rows{"#####", "#...#", "#####"};
+        std::vector<dcdc::Floor> floors;
+        for (dcdc::Id floor = 1; floor <= floor_count; ++floor) {
+            floors.push_back(make_arena(rows, {1, 1}, {3, 1},
+                                        {dcdc::Spawn{"sentinel", dcdc::Tile{2, 1}, true}}));
+        }
+        const auto simulation = arena_simulation(floors, "", 1, 1, floor_count);
+        simulation->step({dcdc::SelectCharacter{"wanderer"}});
+
+        for (dcdc::Id floor = 1; floor < floor_count; ++floor) {
+            clear_boss_floor(*simulation);
+            const dcdc::GameView cleared = simulation->view();
+            CHECK(cleared.phase == dcdc::Phase::running);
+            CHECK_EQ(cleared.floor_id.value_or(0), floor);
+            CHECK(cleared.exit_available);
+            CHECK(!cleared.shop_offers.empty());
+            simulation->step({dcdc::AdvanceFloor{}});
+            CHECK_EQ(simulation->view().floor_id.value_or(0), floor + 1);
+        }
+
+        clear_boss_floor(*simulation);
+        const dcdc::GameView won = simulation->view();
+        CHECK(won.phase == dcdc::Phase::victory);
+        CHECK_EQ(won.floor_id.value_or(0), floor_count);
+        CHECK(won.shop_offers.empty());
+        CHECK_EQ(won.run_id.value_or(0), dcdc::Id{1});
+    }
+}
+
+// The five-floor lifecycle without a profile: a real shop window after each of floors one to
+// four, every purchase withdrawn from its own window, carried health, coins, loadout, active
+// slot and entity IDs, and exactly one terminal victory.
+void test_five_floor_arena_lifecycle() {
+    const auto simulation = arena_simulation(five_floor_arena(), "", 1, 1, 5);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    dcdc::GameView view = simulation->view();
+    CHECK(view.phase == dcdc::Phase::running);
+    CHECK_EQ(view.floor_id.value_or(0), dcdc::Id{1});
+    CHECK_EQ(view.run_id.value_or(0), dcdc::Id{1});
+    CHECK_EQ(view.player_health, 10);
+    CHECK(!view.exit_available);
+    CHECK(view.shop_offers.empty());
+
+    const dcdc::Id run_id = view.run_id.value_or(0);
+    dcdc::Id highest_entity = view.player_id.value_or(0);
+    unsigned sharpen_bought = 0;
+    for (dcdc::Id floor = 1; floor <= 4; ++floor) {
+        const unsigned coins_before = view.coins;
+        clear_boss_floor(*simulation);
+        view = simulation->view();
+        CHECK(view.phase == dcdc::Phase::running);
+        CHECK_EQ(view.floor_id.value_or(0), floor);
+        CHECK(view.exit_available);
+        CHECK_EQ(view.coins, coins_before + 5);
+        // Full health hides the bandage, so the window is the sharpen alone.
+        CHECK(offers_are(view, {{"sharpen", 5}}));
+
+        // The real shop: five coins buy the sharpen and withdraw it from this window only.
+        simulation->step({dcdc::BuyOffer{"sharpen"}});
+        view = simulation->view();
+        CHECK_EQ(view.coins, coins_before);
+        CHECK(view.shop_offers.empty());
+        ++sharpen_bought;
+        simulation->step({dcdc::BuyOffer{"sharpen"}}); // a spent offer cannot be bought twice
+        CHECK_EQ(simulation->view().coins, coins_before);
+
+        // The floor's spawns are new actors above every earlier identifier.
+        for (const dcdc::ActorView& actor : view.entities) {
+            if (actor.kind == dcdc::ActorKind::player) continue;
+            CHECK(actor.id > highest_entity);
+            highest_entity = actor.id;
+        }
+
+        simulation->step({dcdc::AdvanceFloor{}});
+        view = simulation->view();
+        CHECK_EQ(view.floor_id.value_or(0), floor + 1);
+        CHECK_EQ(view.run_id.value_or(0), run_id);
+        CHECK_EQ(view.player_health, 10);
+        CHECK_EQ(view.coins, coins_before);
+        CHECK_EQ(view.weapons.size(), static_cast<std::size_t>(2));
+        CHECK(view.active_weapon_slot == 0);
+        CHECK(!view.exit_available);
+        CHECK(view.shop_offers.empty());
+    }
+
+    // Floor five: every sharpen bought so far applies to the first hit of the final fight.
+    simulation->step({dcdc::AttackAt{1, 0}});
+    view = simulation->view();
+    CHECK_EQ(boss_hp(view), 16 - (5 + static_cast<int>(sharpen_bought)));
+
+    clear_boss_floor(*simulation);
+    view = simulation->view();
+    CHECK(view.phase == dcdc::Phase::victory);
+    CHECK_EQ(view.floor_id.value_or(0), dcdc::Id{5});
+    CHECK_EQ(view.run_id.value_or(0), run_id);
+    CHECK_EQ(view.coins, 5u);
+    CHECK(view.shop_offers.empty());
+
+    // A finished run ignores the exit command and stays on its final floor.
+    simulation->step({dcdc::AdvanceFloor{}});
+    CHECK(simulation->view().phase == dcdc::Phase::victory);
+    CHECK_EQ(simulation->view().floor_id.value_or(0), dcdc::Id{5});
+}
+
+// The default count keeps the shipped behavior: the same arenas end at the second boss.
+void test_default_two_floor_control() {
+    const auto simulation = arena_simulation(five_floor_arena());
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    clear_boss_floor(*simulation);
+    CHECK(simulation->view().exit_available);
+    simulation->step({dcdc::AdvanceFloor{}});
+    CHECK_EQ(simulation->view().floor_id.value_or(0), dcdc::Id{2});
+
+    clear_boss_floor(*simulation);
+    const dcdc::GameView view = simulation->view();
+    CHECK(view.phase == dcdc::Phase::victory);
+    CHECK_EQ(view.floor_id.value_or(0), dcdc::Id{2});
+    CHECK(view.shop_offers.empty());
+}
+
+// The run itself carries the floor count, the player's installed effect instances and the
+// build across a floor change; only the configured final floor has no exit.
+void test_run_carries_identity_and_effects_across_floors() {
+    const dcdc::Catalogue catalogue = dcdc::load_catalogue(g_content_directory);
+    const dcdc::ActorDefinition& wanderer = catalogue.actors.at("wanderer");
+    const std::vector<std::string> rows{"#####", "#...#", "#####"};
+    const auto arena = [&rows]() {
+        return make_arena(rows, {1, 1}, {3, 1}, {dcdc::Spawn{"warden", dcdc::Tile{2, 1}, true}});
+    };
+
+    dcdc::Run run = dcdc::start_run(7, 3, wanderer, catalogue, arena(), 5);
+    CHECK_EQ(run.floor_count, dcdc::Id{5});
+    CHECK_EQ(run.floor_id, dcdc::Id{1});
+    CHECK(!dcdc::exit_unlocked(run));
+    run.floor_cleared = true;
+    CHECK(dcdc::exit_unlocked(run));
+    CHECK(dcdc::shop_open(run));
+
+    // Install one real trigger instance on the player before the change. The wanderer ships
+    // none, so without this the counter below could only stay put because nothing existed;
+    // this is the production call the shop purchase and the loaded weapons use.
+    dcdc::Entity& player_entity = run.world.entities.at(run.player_id);
+    dcdc::install_triggers(catalogue, run.player_id, {"hit_echo"}, run.next_effect_id,
+                           player_entity.triggers);
+    CHECK_EQ(player_entity.triggers.size(), std::size_t{1});
+    const dcdc::Id effect_ids_before = run.next_effect_id;
+    const dcdc::Id carried_instance = player_entity.triggers.front().instance_id;
+    CHECK_EQ(player_entity.triggers.front().definition, std::string("hit_echo"));
+    CHECK(effect_ids_before > dcdc::Id{1});
+    const dcdc::Id highest_entity = run.next_entity_id - 1;
+    run.coins = 9;
+    run.weapon_damage_bonus = 2;
+    run.loadout.active_slot = 1;
+    run.world.entities.at(run.player_id).hp = 7;
+
+    dcdc::advance_floor(run, catalogue, arena());
+    CHECK_EQ(run.floor_id, dcdc::Id{2});
+    CHECK_EQ(run.floor_count, dcdc::Id{5});
+    CHECK_EQ(run.coins, 9u);
+    CHECK_EQ(run.weapon_damage_bonus, 2);
+    CHECK(run.loadout.active_slot == 1);
+    CHECK_EQ(run.world.entities.at(run.player_id).hp, 7);
+    CHECK(!dcdc::exit_unlocked(run));
+    // The player's installed effect instances survive the change: no ID is reissued for it.
+    const dcdc::Entity& carried_player = run.world.entities.at(run.player_id);
+    CHECK_EQ(carried_player.triggers.size(), std::size_t{1});
+    CHECK_EQ(carried_player.triggers.front().instance_id, carried_instance);
+    CHECK_EQ(carried_player.triggers.front().definition, std::string("hit_echo"));
+    CHECK_EQ(run.next_effect_id, effect_ids_before);
+    for (const auto& entry : run.world.entities) {
+        if (entry.first == run.player_id) continue;
+        CHECK(entry.first > highest_entity);
+    }
+
+    // The final floor opens no exit and no shop, whatever its cleared state says.
+    run.floor_id = 5;
+    run.floor_cleared = true;
+    CHECK(!dcdc::exit_unlocked(run));
+    CHECK(!dcdc::shop_open(run));
+
+    // The default run is still the shipped two-floor expedition.
+    const dcdc::Run shipped = dcdc::start_run(8, 3, wanderer, catalogue, arena());
+    CHECK_EQ(shipped.floor_count, dcdc::kExpeditionFloors);
+    CHECK_EQ(shipped.floor_count, dcdc::Id{2});
+}
+
+// A five-floor victory grants the single vigor upgrade at ordinal 1, and only on the last
+// floor; the four earlier windows commit nothing.
+void test_five_floor_victory_grants_one_reward() {
+    remove_profile();
+    dcdc::SimulationConfig config = profile_config(21);
+    config.floors = 5;
+    {
+        const auto simulation = dcdc::make_arena_simulation(config, five_floor_arena());
+        simulation->step({dcdc::SelectCharacter{"wanderer"}});
+        CHECK_EQ(simulation->view().run_key, std::string("run-1"));
+
+        for (int floor = 1; floor <= 4; ++floor) {
+            clear_boss_floor(*simulation);
+            CHECK(simulation->view().exit_available);
+            CHECK(dcdc::load_profile(kProfilePath).upgrades.empty());
+            simulation->step({dcdc::AdvanceFloor{}});
+        }
+        clear_boss_floor(*simulation);
+        CHECK(simulation->view().phase == dcdc::Phase::victory);
+    }
+
+    const dcdc::Profile earned = dcdc::load_profile(kProfilePath);
+    CHECK(earned.unlocks.empty());
+    CHECK(earned.upgrades.count("vigor") == 1);
+    if (earned.upgrades.count("vigor") == 1) CHECK_EQ(earned.upgrades.at("vigor"), 1);
+
+    // Replaying the same delivery is harmless: the grant key already committed.
+    dcdc::commit_reward(kProfilePath, dcdc::RewardGrant{"run-1", 1, dcdc::RewardKind::upgrade, "vigor"});
+    CHECK_EQ(dcdc::load_profile(kProfilePath).upgrades.at("vigor"), 1);
+
+    // A later run in a new simulation reads the committed level and applies it from its first
+    // attack: the warden keeps 10 of its 16 health instead of 11.
+    const auto next = dcdc::make_arena_simulation(profile_config(21), boss_arena());
+    next->step({dcdc::SelectCharacter{"wanderer"}});
+    CHECK_EQ(next->view().run_key, std::string("run-2"));
+    next->step({dcdc::AttackAt{1, 0}});
+    CHECK_EQ(actor_hp(next->view(), 2), 16 - (5 + 1));
+    remove_profile();
+}
+
+void test_five_floor_defeat_grants_nothing() {
+    remove_profile();
+    dcdc::SimulationConfig config = profile_config(21);
+    config.floors = 5;
+    const std::vector<std::string> rows{"#####", "#...#", "#####"};
+    std::vector<dcdc::Floor> floors;
+    for (int floor = 1; floor <= 5; ++floor) {
+        floors.push_back(make_arena(rows, {1, 1}, {3, 1},
+                                    {dcdc::Spawn{"sentinel", dcdc::Tile{2, 1}}}));
+    }
+    {
+        const auto simulation = dcdc::make_arena_simulation(config, floors);
+        simulation->step({dcdc::SelectCharacter{"wanderer"}});
+        for (int tick = 0; tick < 2000 && simulation->view().phase == dcdc::Phase::running; ++tick) {
+            simulation->step({});
+        }
+        CHECK(simulation->view().phase == dcdc::Phase::defeat);
+        CHECK_EQ(simulation->view().floor_id.value_or(0), dcdc::Id{1});
+    }
+    CHECK(dcdc::load_profile(kProfilePath).upgrades.empty());
+    remove_profile();
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1659,6 +2006,14 @@ int main(int argc, char** argv) {
         test_player_death_is_defeat();
         test_participant_counts_are_equivalent();
         test_generated_expedition_completes();
+        test_generated_five_floor_expedition_completes();
+        test_floor_count_is_bounded();
+        test_three_and_four_floor_runs_end_on_their_final_boss();
+        test_five_floor_arena_lifecycle();
+        test_default_two_floor_control();
+        test_run_carries_identity_and_effects_across_floors();
+        test_five_floor_victory_grants_one_reward();
+        test_five_floor_defeat_grants_nothing();
         test_runs_without_a_profile_have_no_reward_key();
         test_fixture_scenario_never_opens_the_profile();
         test_profile_upgrade_applies_from_the_first_attack();

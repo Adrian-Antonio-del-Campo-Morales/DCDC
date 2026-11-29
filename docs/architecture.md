@@ -55,13 +55,13 @@ not depend on identity multipliers or zero-damage triggers.
 
 Build a connected room graph first, choosing an entrance and a reachable boss room. Generate room interiors, carve connections, place obstacles, and then flood-fill the final walkability grid from the entry using the same clearance rules as player movement. Check every mandatory room and the boss approach. Reserve entry and required passages when placing spawns. Retry invalid layouts with a deterministic attempt seed, up to 16 attempts, then use a simple connected layout generated from the floor seed. Record seed and attempt count so the generation suite can distinguish successful generation from fallback.
 
-The run moves from character selection to an active floor. Clearing its boss enables advancement. A floor transition builds the next world before replacing the old one and re-creates the player from the retained run state. Defeat or victory ends gameplay for that run. Starting another run creates a fresh run identity. A browser reconnect keeps the current run identity.
+An expedition spans a configured 2 to 5 floors, two by default. The run moves from character selection to an active floor. Clearing the boss of any floor before the last enables advancement; the last floor's boss wins the run. A floor transition builds the next world before replacing the old one and re-creates the player from the retained run state. Defeat or victory ends gameplay for that run. Starting another run creates a fresh run identity. A browser reconnect keeps the current run identity.
 
 ## Expedition economy
 
 The run starts with zero coins. Each regular enemy awards two coins when removed after defeat, and each boss awards five. Coins and purchased damage bonuses carry across floors. Each new expedition starts with a fresh balance and build.
 
-The shop window opens on the running floor whose boss has fallen and closes when the player advances; the second floor never shows one because its boss ends the run. Bandage costs four coins and restores up to three health, bounded by the character's starting maximum. Sharpen costs five coins and adds one damage to weapon hits for the rest of the run. Each offer can be bought once in a window. The simulation checks availability and balance when consuming a purchase command. Reconnecting restores the current balance and available offers from the server snapshot.
+The shop window opens on each running floor whose boss has fallen and closes when the player advances; the last floor never shows one because its boss ends the run. Bandage costs four coins and restores up to three health, bounded by the character's starting maximum. Sharpen costs five coins and adds one damage to weapon hits for the rest of the run. Each offer can be bought once in a window. The simulation checks availability and balance when consuming a purchase command. Reconnecting restores the current balance and available offers from the server snapshot.
 
 ## Browser boundary and protocol v1
 

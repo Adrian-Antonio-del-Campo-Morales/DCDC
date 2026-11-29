@@ -1,4 +1,4 @@
-/** Shared JSON wire contract v2: the two-floor expedition.
+/** Shared JSON wire contract v2: the expedition, two floors by default and 2 to 5 configured.
  *
  * Source of truth: `contracts/expedition-v2.json` (messages) and `docs/protocol-v2.md`
  * (semantics). The shapes mirror `engine/include/simulation.hpp` `GameView`, which the core

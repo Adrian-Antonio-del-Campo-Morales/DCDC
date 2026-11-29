@@ -3,11 +3,19 @@
 #include "equipment.hpp"
 
 namespace dcdc {
-// An expedition spans this many floors; clearing the last boss wins the run.
+// An expedition spans this many floors by default; clearing the last boss wins the run.
 inline constexpr Id kExpeditionFloors = 2;
+// The floor count is a bounded run setting: a shorter run would have no transition and a
+// longer one would need catalogue floors the game does not define.
+inline constexpr Id kMinimumFloors = 2;
+inline constexpr Id kMaximumFloors = 5;
+// Reject a floor count outside the supported range, naming the field and the value.
+void validate_floor_count(Id floors);
 // Active run owns floor-local state and the player build carried between floors.
 struct Run {
     Id id, floor_id, player_id, next_entity_id;
+    // Floors in this expedition. The last floor's boss ends the run, so it has no exit.
+    Id floor_count = kExpeditionFloors;
     std::uint64_t seed;
     World world;
     Loadout loadout;
@@ -32,9 +40,10 @@ struct Run {
     // are retained across floors and apply to every player weapon hit.
     std::vector<ModifierInstance> passive_modifiers;
 };
-// True once this floor's boss is defeated and a further floor exists.
+// True once this floor's boss is defeated and a further floor exists. The final floor of a
+// configured run never opens an exit, because its boss ends the run in victory.
 inline bool exit_unlocked(const Run& run) {
-    return run.floor_cleared && run.floor_id < kExpeditionFloors;
+    return run.floor_cleared && run.floor_id < run.floor_count;
 }
 // Coins awarded for one defeat: an ordinary enemy is worth 2, a boss 5.
 inline constexpr unsigned kEnemyCoins = 2;
@@ -58,9 +67,10 @@ void describe_shop(const Run& run, const Catalogue& catalogue, std::vector<ShopO
 // Resolve one purchase against the current window and balance. Return true only when the
 // purchase was accepted; an invalid, unavailable or unaffordable offer changes nothing.
 bool buy_offer(Run& run, const Catalogue& catalogue, const std::string& offer);
-// Start the chosen character at the entry and instantiate the floor's spawn list.
+// Start the chosen character at the entry and instantiate the floor's spawn list. The run keeps
+// the configured floor count, which decides when a boss defeat advances and when it wins.
 Run start_run(Id id, std::uint64_t seed, const ActorDefinition& character,
-              const Catalogue& catalogue, Floor floor);
+              const Catalogue& catalogue, Floor floor, Id floors = kExpeditionFloors);
 // Install the next validated floor and retain player health, build, and ID allocation.
 void advance_floor(Run& run, const Catalogue& catalogue, Floor next);
 // Copy the committed run into a browser-visible view for the specified tick.

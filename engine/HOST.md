@@ -16,8 +16,9 @@ Two wires are served:
 
 * **protocol v1** — `contracts/first-slice.json` / `docs/parallel-start.md`, the first-slice
   fixture sandbox. Kept unchanged for the regressions of the fixed scenario.
-* **protocol v2** — `contracts/expedition-v2.json` / `docs/protocol-v2.md`, the two-floor
-  expedition with loadout, combat, bosses, the exit and the terminal phases.
+* **protocol v2** — `contracts/expedition-v2.json` / `docs/protocol-v2.md`, the expedition
+  with loadout, combat, bosses, the exit and the terminal phases. It runs two floors by
+  default and `--floors` selects 2 to 5 without any wire change.
 
 ## Launch
 
@@ -25,6 +26,9 @@ Expedition, for the browser:
 
 ```sh
 build/host-agent/dcdc_host.exe --content data --scenario expedition --seed 1 --port 8765
+
+# Five floors instead of the default two; the wire is unchanged.
+build/host-agent/dcdc_host.exe --content data --scenario expedition --floors 5 --port 8765
 ```
 
 The endpoint is `ws://127.0.0.1:8765/` on loopback only and speaks the WebSocket subprotocol
@@ -45,7 +49,8 @@ hanging (see "Known limitations"). The wire itself is documented in `docs/protoc
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--content <dir>` | `DCDC_CONTENT_DIR`, then `data` | Catalogue directory (`catalogue.json`) |
-| `--scenario <name>` | `expedition` | `expedition`: two floors, protocol v2. `fixture`: the first-slice sandbox, protocol v1 and v2 |
+| `--scenario <name>` | `expedition` | `expedition`: the procedural game, protocol v2. `fixture`: the first-slice sandbox, protocol v1 and v2 |
+| `--floors <2..5>` | `2` | Expedition length: each floor's boss opens the exit and shop, the last floor's boss wins the run. Rejected with `--scenario fixture` |
 | `--seed <number>` | `1` | Floor generation and run seed |
 | `--port <port>` | `8765` | Loopback WebSocket port |
 | `--participants <1\|2\|4>` | `1` | Enemy-intent partitions handed to the engine |
@@ -59,6 +64,25 @@ hanging (see "Known limitations"). The wire itself is documented in `docs/protoc
 its schema are created on first use; an unreadable or unwritable profile logs
 `dcdc profile: ...` and play continues. The architecture's permanent rewards section describes
 the grant and retry behavior.
+
+## Five floors
+
+`--floors` makes the expedition 2 to 5 floors long; any other value is rejected, and so is
+`--floors` with `--scenario fixture`, which has one fixed floor. The floor count belongs to the
+run, so `exitAvailable` and the shop open after the boss of every floor before the last, and the
+last boss ends the run in victory with no exit and no shop. Health, both weapons, the active
+slot, coins, the run-local sharpen bonus and entity and effect-instance IDs carry across every
+transition. A five-floor victory grants the same single `vigor` upgrade once, at ordinal 1.
+
+Nothing on the wire changes: the browser sees floor numbers and the same messages, so a page
+pointed at `--floors 5` plays the longer expedition through character selection alone. The
+native suites cover a five-floor arena lifecycle, a generated five-floor walk (seed 28 with the
+real shop) and the default two-floor control. The browser suite adds a five-floor route against
+`--floors 5` (seed 28): the same reference walk, the real shop at each of the four windows it
+passes, and a walk budget of 2.5x the two-floor route because the route is longer. That route
+is tight by design of the content, not of the test: the run reaches the final boss with 1 to 4
+health, so its outcome follows the engine's own cadence. No character, catalogue, health or
+retry change was made to help it; `.git/five-floor-report.txt` records the measurements.
 
 Wire version policy: version 2 is accepted on every host; version 1 is accepted only by the
 fixture scenario, because v1 cannot express the expedition phases, loadout, boss flag or exit.

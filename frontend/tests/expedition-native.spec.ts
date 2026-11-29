@@ -1,7 +1,7 @@
-// Two-floor expedition against the real engine. The spec starts dcdc_host.exe on its own
-// port, plays the published run through the browser client with keyboard input only, and
-// fails unless the victory screen appears. Every position, hit and phase comes from the
-// engine: the spec reads the page's own socket and presses keys, nothing else.
+// Expedition against the real engine. The spec starts dcdc_host.exe on its own port, plays
+// the published run through the browser client with keyboard input only, and fails unless the
+// victory screen appears. Every position, hit and phase comes from the engine: the spec reads
+// the page's own socket and presses keys, nothing else.
 //
 // The walk is the reference one from engine/HOST.md: hold the direction toward the floor
 // boss, kill whatever blocks the step, take the exit when it opens. It never waits for a
@@ -17,6 +17,12 @@
 // must cost 5 and add exactly one point to the next hit, the balance and the remaining offers
 // must survive a reconnect inside the shop window, and the balance must carry to the next
 // floor while the shop stays empty there.
+//
+// The fourth route runs the same host with `--floors 5`: five generated floors from character
+// selection to the victory screen, buying at each of the four real shop windows, with a walk
+// budget that scales with the longer route rather than with retries. Because it starts with
+// `--profile`, the same host restarts on the profile its victory wrote and the next run's first
+// boss hit must remove exactly one more health: the one vigor level a five-floor victory grants.
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -39,6 +45,13 @@ const EXE = process.env.DCDC_HOST_EXE ?? fileURLToPath(new URL(
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const MSYS2_BIN = "C:/msys64/mingw64/bin";
 const BUDGET_MS = 150_000;
+// The five-floor route is 2.5x the two-floor walk, so its budget is 2.5x BUDGET_MS. The extra
+// time comes from the route's length, never from a retry.
+const FIVE_FLOOR_BUDGET_MS = 375_000;
+const FIVE_FLOOR_TIMEOUT_MS = 450_000;
+/** Fixed seed for the documented five-floor route (engine/HOST.md). The override exists only
+ *  to re-pick a friendly floor; it never changes the character or the catalogue. */
+const FIVE_FLOOR_SEED = Number(process.env.DCDC_FIVE_FLOOR_SEED ?? 28);
 const PROBE_MS = 60_000;
 // The client reconnects with a 500 ms to 4 s backoff, so ten seconds without a published tick
 // cannot be a healthy session. Pressing keys at a frozen page would only turn a host failure
@@ -281,9 +294,16 @@ type Played = {
   tick: number | undefined;
 };
 
+type PlayOptions = {
+  /** Wall-clock walk budget; the two-floor routes keep the shared default. */
+  budgetMs?: number;
+  /** Run once per shop window, before the route takes that floor's exit. */
+  shop?: (floor: number) => Promise<void>;
+};
+
 /** Play until the run reaches a terminal phase, holding the route to the floor boss. */
-async function play(page: Page, wire: Wire): Promise<Played> {
-  const deadline = Date.now() + BUDGET_MS;
+async function play(page: Page, wire: Wire, options: PlayOptions = {}): Promise<Played> {
+  const deadline = Date.now() + (options.budgetMs ?? BUDGET_MS);
   let seen = "";
   let facing: Vec = { dx: 1, dy: 0 };
   let held: string | null = null;
@@ -333,6 +353,7 @@ async function play(page: Page, wire: Wire): Promise<Played> {
 
     if (view.exitAvailable) {
       await release();
+      if (options.shop) await options.shop(view.floorId ?? 0);
       await page.keyboard.press("Enter");
       await sleep(250);
       continue;
@@ -637,7 +658,7 @@ async function chooseWanderer(page: Page): Promise<void> {
   await expect(hud(page, "phase")).toHaveText("Running", { timeout: 20_000 });
 }
 
-test.describe("two-floor expedition against the real engine", () => {
+test.describe("expedition against the real engine", () => {
   // The walk presses keys on a wall clock, so its timing varies between runs. Each test gets a
   // fresh host with the same seed, which keeps the check repeatable.
   test.beforeEach(async () => {
@@ -816,6 +837,122 @@ test.describe("two-floor expedition against the real engine", () => {
         after,
         `the first hit after the restart removed ${after} health, before it removed ${before}`,
       ).toBe(before + 1);
+      expect(errors).toEqual([]);
+    } finally {
+      await stopHost();
+      rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  test("plays five configured floors with --profile to a victory that strengthens the next run", async ({ page }) => {
+    // A longer expedition, not a slower one: the same reference walk, five floors instead of
+    // two, and the real shop at each of the four windows it passes. The host then restarts on
+    // the profile the victory wrote, and the next run's first boss hit is one higher: exactly
+    // the one vigor level a five-floor victory grants.
+    test.setTimeout(FIVE_FLOOR_TIMEOUT_MS);
+    const directory = mkdtempSync(join(tmpdir(), "dcdc-five-floor-"));
+    const profile = join(directory, "profile.sqlite");
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(String(error)));
+    await recordWire(page);
+
+    try {
+      await startHost(["--floors", "5", "--seed", String(FIVE_FLOOR_SEED), "--profile", profile]);
+
+      await openExpedition(page);
+      await chooseWanderer(page);
+      const wire = new Wire();
+      await wire.pull(page);
+      const runId = wire.view?.runId ?? null;
+      expect(runId, "character selection must open a run").not.toBeNull();
+      // The profile starts empty, so this run's first boss hit is the control for the run after
+      // the restart. It is the same measurement the preserved profile route already uses.
+      const before = await firstBossHit(page, wire);
+
+      const shopFloors: number[] = [];
+      const shopped = new Set<number>();
+      let purchases = 0;
+      const played = await play(page, wire, {
+        budgetMs: FIVE_FLOOR_BUDGET_MS,
+        shop: async (floor) => {
+          if (shopped.has(floor)) return;
+          shopped.add(floor);
+          shopFloors.push(floor);
+          const entry = { tick: wire.view?.tick, hp: wire.player()?.hp, coins: wire.coins() };
+          // Each window buys through the shop's own buttons. The click auto-waits for the offer
+          // to be published: the wire can carry the new offers before the HUD has rendered them,
+          // and an early look would skip a window the route needs.
+          const buy = async (offer: "bandage" | "sharpen", price: number): Promise<void> => {
+            const button = page.locator(`button[data-offer="${offer}"]`).first();
+            for (let attempt = 0; attempt < 3; attempt += 1) {
+              await wire.pull(page);
+              if (wire.coins() < price) return;
+              const balance = wire.coins();
+              try {
+                await button.click({ timeout: 2_000 });
+              } catch {
+                // The HUD can replace the button between publication and the press; the offer
+                // is still in the window, so press the same one again instead of losing the shop.
+                await sleep(50);
+                continue;
+              }
+              // A purchase counts only when the engine took the published price, so a dropped
+              // press or a rejected command can never be mistaken for a real purchase.
+              for (let poll = 0; poll < 25; poll += 1) {
+                await sleep(20);
+                await wire.pull(page);
+                if (wire.coins() === balance - price) {
+                  purchases += 1;
+                  return;
+                }
+                if (!wire.offers().includes(offer)) return;
+              }
+              return;
+            }
+          };
+          // Health buys survival on the next floor; damage buys a shorter fight. Healing comes
+          // first because the four windows are the route's only resupply.
+          await buy("bandage", 4);
+          await buy("sharpen", 5);
+          // The focused offer owns Enter, so hand it back before the route takes the exit.
+          await page.evaluate(() => {
+            if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+          });
+          await wire.pull(page);
+          console.log(`[shop] floor ${floor} tick ${entry.tick}->${wire.view?.tick} ` +
+            `hp ${entry.hp}->${wire.player()?.hp} coins ${entry.coins}->${wire.coins()}`);
+        },
+      });
+
+      expect(played.floorId, `reached floor ${played.floorId} at ${played.health} HP, tick ${played.tick}`)
+        .toBe(5);
+      expect(played.health, "the walker must survive").toBeGreaterThan(0);
+      expect(played.phase, `the run ended as ${played.phase} on floor ${played.floorId}`).toBe("victory");
+      expect(played.bossAlive, "the floor-five boss must be dead").toBe(false);
+      expect(shopFloors, "every floor before the last opens its shop once").toEqual([1, 2, 3, 4]);
+      expect(purchases, "the route must use the real shop").toBeGreaterThan(0);
+      expect(wire.view?.runId, "the victory keeps the run opened at selection").toBe(runId);
+      expect(wire.offers(), "a finished run has no shop").toEqual([]);
+
+      await expect(hud(page, "phase")).toHaveText("Victory");
+      await expect(hud(page, "floor")).toHaveText("5");
+      await expect(hud(page, "screen-title")).toHaveText("Victory");
+      // The end-screen copy is neutral about the configured floor count.
+      await expect(hud(page, "screen-detail")).toHaveText(/dungeon is cleared/i);
+      await expect(hud(page, "exit")).toHaveText("—");
+
+      // A true restart on the profile this victory wrote, not a second in-memory run. One
+      // five-floor victory commits exactly one vigor level, so the next run's first boss hit
+      // must remove one more health than the empty profile's control did.
+      await stopHost();
+      await startHost(["--floors", "5", "--seed", String(FIVE_FLOOR_SEED), "--profile", profile]);
+      await openExpedition(page);
+      await chooseWanderer(page);
+      const secondRun = new Wire();
+      const after = await firstBossHit(page, secondRun);
+      expect(before, "the empty profile must deal the catalogue's own damage").toBeGreaterThan(0);
+      expect(after, `the first hit after the restart removed ${after}, before it removed ${before}`)
+        .toBe(before + 1);
       expect(errors).toEqual([]);
     } finally {
       await stopHost();

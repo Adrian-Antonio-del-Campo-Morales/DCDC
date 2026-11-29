@@ -6,7 +6,8 @@ import type {
 } from "./protocol-v2";
 
 
-/** Browser side of the v2 game contract for the two-floor expedition.
+/** Browser side of the v2 game contract for the expedition (two floors by default, 2 to 5
+ * configured).
  *
  * The wire shapes live in src/protocol-v2.ts, whose fixtures are contracts/expedition-v2.json;
  * that module is the single copy of the contract. This one adds the strict decoder, the delta

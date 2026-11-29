@@ -1,6 +1,6 @@
 # DCDC
 
-A single-player fantasy roguelite with an authoritative C++17 simulation and an isometric Canvas 2D browser client. The playable expedition has two procedurally generated floors, two interchangeable weapons, roaming enemies, a boss on each floor, and victory and defeat screens. A separate fixed floor exercises movement and reconnection.
+A single-player fantasy roguelite with an authoritative C++17 simulation and an isometric Canvas 2D browser client. The playable expedition has two procedurally generated floors by default (`--floors` selects 2 to 5), two interchangeable weapons, roaming enemies, a boss on each floor, and victory and defeat screens. A separate fixed floor exercises movement and reconnection.
 
 ## Run locally on Windows
 
