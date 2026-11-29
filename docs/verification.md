@@ -73,6 +73,14 @@ full-suite result is one successful attempt rather than a stable suite. The armo
 has real-host/browser proof end to end, and the Full run and Synchronization criteria include
 this route.
 
+The walker's limit is now measured on a controlled input rather than inferred. Against the
+frozen base-1c65f95 catalogue and the base host, one quiet six-route run passed in 52.4 s with
+retries 0; the same reference driver with every published view delayed by 120 ms entered floor
+two at 4 HP after pacing y 24->26 at x=16 for eleven steps, then died with the boss at 1 HP.
+Holding the BFS plan until the player steps changed neither the path nor the arrival HP (4 HP
+entry, boss at 1 HP, runs 12-15 ticks earlier in wall-clock terms only), so no walker change was
+kept. The failures above are that latency limit, not an assertion or balance defect.
+
 ### Victory character unlock (uncommitted working tree)
 
 One profile-gated character, `vanguard` (14 HP, blade only, no passive), is implemented on top of
@@ -96,6 +104,60 @@ and no passive (its first boss hit removes exactly 4: blade 3 plus the committed
 against the wanderer control's unchanged 5 (blade 3 plus `keen_edge` 2). The full suite was not
 rerun after the recorded 3/6 attempt, per the milestone instruction; the isolated green run is
 one attempt and not a stability claim.
+
+### Ability slice (uncommitted working tree)
+
+One active ability, `sunder` (fixed 2 damage, Manhattan radius 2, 180-tick cooldown), is
+implemented on top of HEAD `1c65f95` and is unstaged. `wanderer` declares it; `vanguard` has
+none. The engine reads it from the catalogue, resolves one shared effects root per target and
+keeps its cooldown in the run. Reports: `.git/ability-native-report.txt` (core),
+`.git/ability-cooldown-fix-report.txt` (cooldown eligibility fix), `.git/ability-ui-ready.txt`
+(UI) and `.git/ability-browser-report.txt` (browser). The scripted frontend suite was run by the
+UI owner; the host results below come from the core owner's fresh build and this session's real
+browser route.
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Core suite | `build/ability-core/dcdc_engine_tests.exe --skip-generation-campaign` | exit 0, all checks passed; campaign skipped by flag |
+| Host codec and injected double | `build/ability-core/dcdc_host_tests.exe` | exit 0 |
+| Full seven-route browser attempt | `DCDC_HOST_EXE=<repo>/build/ability-core/dcdc_host.exe DCDC_EXPEDITION_PORT=8791 npx playwright test --config playwright.expedition.config.ts --retries 0` | 5/7 passed in 59.2 s, retries 0; the two failures and their corrections are described below |
+| Isolated ability route after two assertion corrections | same command with `-g "uses sunder"` | 1/1 passed in 6.3 s, retries 0 |
+| Frontend typecheck | `npm --prefix frontend run typecheck` | exit 0 |
+
+Host identity: `build/ability-core/dcdc_host.exe`, sha256
+`e926146e5761f27c8d3908a6508612ef80c95681d50c3ad73b2ae6b45e4cd9fc`, built from the current
+working tree in a deleted and reconfigured build directory. The cooldown gate now runs in the
+combat phase after the tick's decrement, so a request queued 180 ticks after a use is accepted
+and the earlier 181-tick period is gone.
+
+The seventh browser route asserts, against that host: the published definition
+`{sunder, 2, radius 2, 180}` and a ready new run, with the HUD label, `Ready` and an enabled
+button; a blade control hit on the floor-one boss of 5 (blade 3 plus `keen_edge` 2) against
+`sunder` removing exactly 2, so no weapon, passive or profile bonus reaches it; the published
+countdown after the use and a HUD `Recovering (n)` with a disabled button; a socket drop that
+keeps the run, the ability and a countdown no larger than before, never re-armed to 180; three
+further `e` presses during the countdown that leave the boss's health unchanged and do not
+restart it; a floor change taken while the countdown is still positive, after which the ability
+is published again with `ticksUntilAbility` 0, `Ready` and an enabled button; a fresh use on
+floor two that starts a new countdown; a terminal phase; and a new run that starts with
+`ticksUntilAbility` 0 after returning through `Play again`. Route 4 also asserts that `vanguard`
+publishes no ability and keeps the block at `None`/disabled.
+
+One full seven-route attempt passed five routes in 59.2 s with retries 0. Route 1, the preserved
+two-floor victory route, died at 0 HP on floor two with the boss at 1 HP, the reference walk's
+latency limit described above. The ability route reached its final leg and ended in defeat on
+floor two with the boss at 6 HP, before its terminal assertion was corrected to accept the
+engine's own terminal phase. That assertion now accepts victory or defeat, because the route's
+control hit and reconnect spend health the reference walk does not; a defeat removes the player
+entity, and the engine publishes the ability from that entity, so a defeated view legitimately
+has none. After those two assertion corrections the route passed alone in 6.3 s, retries 0. The
+full suite was not repeated, per the one-attempt instruction, so 7/7 on this route set is not
+claimed.
+
+Limits: the ability proof is an isolated route after one full-suite attempt, not a stable-suite
+claim; abort-on-content-failure mid-ability and a multi-target `hit_echo` count are covered by
+native tests only; the browser check reads HUD text and disabled states, and the canvas is
+unchanged by this slice; no 10,000-floor campaign, benchmark or manual visual review was run.
 
 ### Performance
 
@@ -128,19 +190,21 @@ summary statistic for the Performance criterion are still to be decided.
 | Floors per expedition | 2 to 5, boss on each | five-floor browser route |
 | Shop offers | bandage 4, sharpen 5, hit echo 5, spiked vest 6 | echo and the body armor are real once-per-run purchases, carried across floors and reset by a new run |
 | Pieces of armor | 1 (`spiked_vest`) | core purchase, damage, floor-carry and new-run reset checks reported in `.git/armor-native-report.txt`; real browser route passes in the 6/6 run below |
+| Active abilities | 1 (`sunder`) | character-bound, no slot; fixed 2 damage, Manhattan radius 2, 180-tick cooldown; native report and the seventh real browser route |
 
 The catalogue also defines the `blade_focus` modifier and the `hit_echo` / `death_backlash`
 triggers; only `hit_echo` has an acquisition path, through the shop. `vanguard` is the one actor
 gated by a permanent unlock; characters without an `unlock` field remain always selectable.
-Modifier, equipment and ability acquisition remain unimplemented.
+Modifier and equipment acquisition remain unimplemented; the one active ability is carried by its character rather than bought.
 
 ### Remaining targets
 
 Against the minimums in [Design and scope](design.md), the slice is short of every content
 target: 2 of 5 playable characters, 1 of 20 distinct regular enemies, 1 of 5 floor bosses and
-0 of 1 additional final boss, 2 of 10 weapons, and 1 of 50 pieces of armor. Character abilities,
-magic weapon behaviour and rolled modifiers are still described only in the architecture; the
-two weapon slots and the single body slot are implemented.
+0 of 1 additional final boss, 2 of 10 weapons, and 1 of 50 pieces of armor. Character abilities
+beyond the single active one, magic weapon behaviour and rolled modifiers are still described
+only in the architecture; the two weapon slots, the single body slot and one active ability are
+implemented.
 
 ### Not certified
 
@@ -162,5 +226,8 @@ two weapon slots and the single body slot are implemented.
   the same routes passed alone. The armor assertions themselves (null to object, +1 damage,
   floor carry, reconnect retention, terminal item, new-run reset) passed in every attempt that
   reached them; no walker balance was changed.
+* The ability browser proof is one isolated pass after one full-suite attempt. The ability
+  assertions passed in both, but the route's victory leg is subject to the reference walk's
+  survival limit, and the suite was not repeated until green.
 * Performance figures are a comparison snapshot, not a certified target: no CPU pinning, no
   rich-effects fixture, and the scenario is still to be decided.

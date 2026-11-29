@@ -1,7 +1,8 @@
 import type { Decoded } from "./connection";
 import { applyDelta as mergeSharedDelta } from "./protocol-v2";
 import type {
-  Armor, ClientMessage, Delta, Floor, GameActor, GameEnvelope, GamePhase, GameView, Intent, ShopOffer,
+  Ability, Armor, ClientMessage, Delta, Floor, GameActor, GameEnvelope, GamePhase, GameView, Intent,
+  ShopOffer,
   Snapshot, Weapon,
 } from "./protocol-v2";
 
@@ -19,7 +20,7 @@ import type {
  */
 
 export { PROTOCOL_VERSION } from "./protocol-v2";
-export type { Armor, Floor, GameActor, GamePhase, GameView, ShopOffer, Weapon } from "./protocol-v2";
+export type { Ability, Armor, Floor, GameActor, GamePhase, GameView, ShopOffer, Weapon } from "./protocol-v2";
 
 export type GameSnapshot = Snapshot;
 export type GameDelta = Delta;
@@ -36,6 +37,7 @@ const LABELS: Readonly<Record<string, string>> = {
   bandage: "Bandage",
   sharpen: "Sharpen",
   spiked_vest: "Spiked vest",
+  sunder: "Sunder",
 };
 
 /** Human label for a character, enemy or weapon definition published by the engine. */
@@ -143,6 +145,16 @@ function decodeArmor(value: unknown, path: string): Armor {
   };
 }
 
+function decodeAbility(value: unknown, path: string): Ability {
+  const ability = asObject(value, path);
+  return {
+    definition: asText(ability.definition, `${path}.definition`),
+    damage: asInteger(ability.damage, `${path}.damage`, 0),
+    radius: asInteger(ability.radius, `${path}.radius`, 0),
+    cooldownTicks: asInteger(ability.cooldownTicks, `${path}.cooldownTicks`, 0),
+  };
+}
+
 /** The economy fields are optional on input: a v1 host publishes neither, so both stay
  * undefined and the HUD keeps its shop hidden instead of showing a zero balance.
  */
@@ -202,6 +214,13 @@ function decodeView(message: JsonObject): GameView {
     armor: message.armor === undefined || message.armor === null
       ? null
       : decodeArmor(message.armor, "armor"),
+    // A v1 host and an older v2 snapshot publish no `ability`; both mean no ability and a ready
+    // cooldown, which is exactly what the next use request is gated on.
+    ability: message.ability === undefined || message.ability === null
+      ? null
+      : decodeAbility(message.ability, "ability"),
+    ticksUntilAbility: optional(message.ticksUntilAbility, (value) =>
+      asInteger(value, "ticksUntilAbility", 0), 0),
   };
 }
 
@@ -248,6 +267,14 @@ function decodeViewDelta(value: unknown): Partial<GameView> {
     // Only an absent key retains the equipped item; an explicit null clears the slot, so the
     // null must survive decoding instead of being folded into "absent".
     partial.armor = view.armor === null ? null : decodeArmor(view.armor, "delta.view.armor");
+  }
+  if (view.ability !== undefined) {
+    // Same rule as armor: an omitted key retains the published definition, and only an explicit
+    // null in a delta clears the ability.
+    partial.ability = view.ability === null ? null : decodeAbility(view.ability, "delta.view.ability");
+  }
+  if (view.ticksUntilAbility !== undefined) {
+    partial.ticksUntilAbility = asInteger(view.ticksUntilAbility, "delta.view.ticksUntilAbility", 0);
   }
   return partial;
 }
@@ -354,4 +381,11 @@ export function activeWeaponOf(view: GameView): Weapon | null {
  */
 export function equippedArmorOf(view: GameView): Armor | null {
   return view.armor ?? null;
+}
+
+/** The run's active ability, or null. An absent field (v1 or an older v2 baseline), an explicit
+ * null and a run whose character declares no ability all read as no ability.
+ */
+export function abilityOf(view: GameView): Ability | null {
+  return view.ability ?? null;
 }

@@ -21,6 +21,9 @@ struct Run {
     Loadout loadout;
     // Ticks until the player may attack again. Owned by the run so it survives publication.
     unsigned player_attack_cooldown = 0;
+    // Ticks until the character's active ability may be used again. Independent of the weapon
+    // cadence and reset by a floor transition and by a new run, like the attack cadence.
+    unsigned player_ability_cooldown = 0;
     // Set when this floor's boss is defeated; the player decides when to use the exit.
     bool floor_cleared = false;
     // Profile-wide identity used by reward grant keys; empty when no profile is configured.

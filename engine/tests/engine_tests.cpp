@@ -1,6 +1,7 @@
 // Native verification for the first playable slice: catalogue loading, character selection,
 // fixed-step movement, collision, detached views, and replay determinism.
 
+#include "combat.hpp"
 #include "content.hpp"
 #include "effects.hpp"
 #include "dungeon.hpp"
@@ -178,7 +179,17 @@ void test_catalogue() {
     CHECK_EQ(catalogue.actors.size(), static_cast<std::size_t>(4));
     CHECK_EQ(catalogue.weapons.size(), static_cast<std::size_t>(2));
     CHECK_EQ(catalogue.passives.size(), static_cast<std::size_t>(1));
+    CHECK_EQ(catalogue.abilities.size(), static_cast<std::size_t>(1));
     CHECK_EQ(catalogue.upgrades.size(), static_cast<std::size_t>(1));
+
+    // One active ability: a fixed two damage around the caster, on its own long cadence.
+    const auto sunder = catalogue.abilities.find("sunder");
+    CHECK(sunder != catalogue.abilities.end());
+    if (sunder != catalogue.abilities.end()) {
+        CHECK_EQ(sunder->second.damage, 2);
+        CHECK_EQ(sunder->second.radius, 2);
+        CHECK_EQ(sunder->second.cooldown_ticks, 180u);
+    }
 
     const auto vigor = catalogue.upgrades.find("vigor");
     CHECK(vigor != catalogue.upgrades.end());
@@ -192,6 +203,7 @@ void test_catalogue() {
         CHECK_EQ(wanderer->second.weapons.size(), static_cast<std::size_t>(2));
         CHECK_EQ(wanderer->second.passives.size(), static_cast<std::size_t>(1));
         CHECK(wanderer->second.unlock.empty()); // the reference character is always available
+        CHECK_EQ(wanderer->second.ability, std::string("sunder"));
     }
 
     // The unlocked character adds no stats beyond the actor itself: 14 HP, blade only, no
@@ -207,6 +219,7 @@ void test_catalogue() {
         }
         CHECK(vanguard->second.passives.empty());
         CHECK_EQ(vanguard->second.unlock, std::string("vanguard"));
+        CHECK(vanguard->second.ability.empty()); // exactly one character has the ability
     }
 
     const auto sentinel = catalogue.actors.find("sentinel");
@@ -604,6 +617,46 @@ void test_invalid_catalogue_is_rejected() {
     const std::string armor_bounds = expect_catalogue_error(directory, threw);
     CHECK(threw);
     CHECK(armor_bounds.find("at most 8") != std::string::npos);
+
+    // An ability reference must resolve, an ability id is unique, and its bounds are checked.
+    write_text(path, "{" + blade +
+                         "\"abilities\":[{\"id\":\"sunder\",\"damage\":2,\"radius\":2,\"cooldown_ticks\":180}],"
+                         "\"actors\":[{\"id\":\"wanderer\",\"kind\":\"player\",\"initial_hp\":10,"
+                         "\"weapons\":[\"blade\"],\"ability\":\"missing_ability\"}]}");
+    threw = false;
+    const std::string unknown_ability = expect_catalogue_error(directory, threw);
+    CHECK(threw);
+    CHECK(unknown_ability.find("missing_ability") != std::string::npos);
+
+    write_text(path, "{" + blade +
+                         "\"abilities\":[{\"id\":\"sunder\",\"damage\":2,\"radius\":2,\"cooldown_ticks\":180},"
+                         "{\"id\":\"sunder\",\"damage\":2,\"radius\":2,\"cooldown_ticks\":180}],"
+                         "\"actors\":" + valid_actor + "}");
+    threw = false;
+    const std::string duplicate_ability = expect_catalogue_error(directory, threw);
+    CHECK(threw);
+    CHECK(duplicate_ability.find("duplicate ability definition") != std::string::npos);
+
+    write_text(path, "{" + blade +
+                         "\"abilities\":[{\"id\":\"sunder\",\"damage\":2,\"radius\":4,\"cooldown_ticks\":180}],"
+                         "\"actors\":" + valid_actor + "}");
+    threw = false;
+    const std::string ability_radius = expect_catalogue_error(directory, threw);
+    CHECK(threw);
+    CHECK(ability_radius.find("between 1 and 3") != std::string::npos);
+
+    // `ability` is a player field; an enemy actor rejects it.
+    write_text(path, "{" + blade +
+                         "\"abilities\":[{\"id\":\"sunder\",\"damage\":2,\"radius\":2,\"cooldown_ticks\":180}],"
+                         "\"actors\":["
+                         "{\"id\":\"wanderer\",\"kind\":\"player\",\"initial_hp\":10,\"weapons\":[\"blade\"]},"
+                         "{\"id\":\"warden\",\"kind\":\"enemy\",\"initial_hp\":5,"
+                         "\"attack_damage\":1,\"attack_range\":1,\"attack_cooldown_ticks\":60,"
+                         "\"ability\":\"sunder\"}]}");
+    threw = false;
+    const std::string enemy_ability = expect_catalogue_error(directory, threw);
+    CHECK(threw);
+    CHECK(enemy_ability.find("ability") != std::string::npos);
 
     // A character unlock must resolve to a defined player character.
     write_text(path, "{" + blade +
@@ -1625,10 +1678,16 @@ void test_a_lost_run_pays_no_coins() {
 }
 
 void test_player_death_is_defeat() {
-    const std::vector<dcdc::Floor> floors{make_arena({"#####", "#...#", "#####"}, {1, 1}, {3, 1},
-                                                     {dcdc::Spawn{"sentinel", dcdc::Tile{2, 1}}})};
+    // Two adjacent wardens out-damage the player's 10 health inside one ability cooldown, so the
+    // defeat view still carries a running countdown when the player leaves the world.
+    const std::vector<dcdc::Floor> floors{make_arena({"#####", "#...#", "#...#", "#####"}, {1, 1},
+                                                     {3, 1},
+                                                     {dcdc::Spawn{"warden", dcdc::Tile{2, 1}},
+                                                      dcdc::Spawn{"warden", dcdc::Tile{1, 2}}})};
     const auto simulation = arena_simulation(floors);
     simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    simulation->step({dcdc::UseAbility{}});
+    CHECK_EQ(simulation->view().ticks_until_ability, 180u);
     for (int tick = 0; tick < 2000 && simulation->view().phase == dcdc::Phase::running; ++tick) {
         simulation->step({});
     }
@@ -1636,6 +1695,15 @@ void test_player_death_is_defeat() {
     CHECK(view.phase == dcdc::Phase::defeat);
     CHECK_EQ(view.player_health, 0);
     CHECK(find_actor(view, 1) == nullptr);
+    // The ability is derived from the live player, so a defeat publishes none; the run's own
+    // countdown survives the terminal phase instead of being zeroed.
+    CHECK(!view.ability.has_value());
+    CHECK(view.ticks_until_ability > 0);
+    // A new run starts armed with a fresh ability and a fresh countdown.
+    simulation->step({dcdc::ReturnToSelection{}});
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    CHECK(simulation->view().ability.has_value());
+    CHECK_EQ(simulation->view().ticks_until_ability, 0u);
 }
 
 std::vector<std::string> record_expedition(unsigned participants) {
@@ -1803,6 +1871,156 @@ void clear_boss_floor(dcdc::Simulation& simulation) {
         if (view.phase != dcdc::Phase::running || view.exit_available) return;
         simulation.step({dcdc::AttackAt{1, 0}});
     }
+}
+
+// --- Active ability: sunder ----------------------------------------------------------
+
+// Entry (2,2). Four sentinels sit at Manhattan distance 2, diagonals included, and one sits
+// at distance 3; only the first group is inside sunder's radius 2.
+std::vector<dcdc::Floor> ability_arena() {
+    const std::vector<std::string> rows{"#######", "#.....#", "#.....#", "#.....#", "#.....#",
+                                        "#######"};
+    return {make_arena(rows, {2, 2}, {5, 4},
+                       {dcdc::Spawn{"sentinel", dcdc::Tile{2, 4}},
+                        dcdc::Spawn{"sentinel", dcdc::Tile{3, 3}},
+                        dcdc::Spawn{"sentinel", dcdc::Tile{1, 1}},
+                        dcdc::Spawn{"sentinel", dcdc::Tile{5, 2}},
+                        dcdc::Spawn{"sentinel", dcdc::Tile{3, 1}}})};
+}
+
+void test_ability_targets_are_live_and_ordered() {
+    const dcdc::Catalogue catalogue = dcdc::load_catalogue(g_content_directory);
+    dcdc::World world;
+    world.entities.emplace(1, dcdc::spawn_entity(1, catalogue.actors.at("wanderer"), {2, 2}));
+    const dcdc::ActorDefinition& sentinel = catalogue.actors.at("sentinel");
+    world.entities.emplace(7, dcdc::spawn_entity(7, sentinel, {2, 4})); // distance 2
+    world.entities.emplace(3, dcdc::spawn_entity(3, sentinel, {3, 3})); // distance 2, diagonal
+    world.entities.emplace(4, dcdc::spawn_entity(4, sentinel, {1, 1})); // distance 2, diagonal
+    world.entities.emplace(9, dcdc::spawn_entity(9, sentinel, {5, 2})); // distance 3
+    world.entities.at(4).hp = 0;                                       // dead: never a target
+
+    const std::vector<dcdc::Id> targets = dcdc::ability_targets(world, 1, 2);
+    CHECK_EQ(targets.size(), static_cast<std::size_t>(2));
+    if (targets.size() == 2) {
+        CHECK_EQ(targets[0], dcdc::Id{3}); // ascending entity ID
+        CHECK_EQ(targets[1], dcdc::Id{7});
+    }
+}
+
+void test_ability_damages_radius_two_with_fixed_damage() {
+    const auto simulation = arena_simulation(ability_arena());
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    dcdc::GameView view = simulation->view();
+    CHECK(view.ability.has_value());
+    if (view.ability) {
+        CHECK_EQ(view.ability->definition, std::string("sunder"));
+        CHECK_EQ(view.ability->damage, 2);
+        CHECK_EQ(view.ability->radius, 2);
+        CHECK_EQ(view.ability->cooldown_ticks, 180u);
+    }
+    CHECK_EQ(view.ticks_until_ability, 0u);
+
+    simulation->step({dcdc::UseAbility{}});
+    view = simulation->view();
+    // The wanderer's keen_edge (+2) applies to a weapon hit, never to the ability: exactly 2.
+    CHECK_EQ(actor_hp(view, 2), 3);
+    CHECK_EQ(actor_hp(view, 3), 3);
+    CHECK_EQ(actor_hp(view, 4), 3);
+    CHECK_EQ(actor_hp(view, 5), 5); // distance 3 is outside the radius
+    CHECK_EQ(actor_hp(view, 6), 3);
+    CHECK_EQ(view.ticks_until_ability, 180u);
+    CHECK_EQ(view.ticks_until_attack, 0u); // independent of the weapon cadence
+
+    // A second request while the ability is cooling down is a consumed no-op.
+    simulation->step({dcdc::UseAbility{}});
+    view = simulation->view();
+    CHECK_EQ(view.ticks_until_ability, 179u);
+    CHECK_EQ(actor_hp(view, 2), 3);
+    CHECK_EQ(actor_hp(view, 5), 5);
+}
+
+void test_ability_cooldown_is_independent_and_resets() {
+    // A sealed enemy beyond radius 2 cannot reach the player, so the clock can be advanced
+    // without combat noise while the cooldown drains.
+    const std::vector<std::string> rows{"#######", "#..#..#", "#######"};
+    const std::vector<dcdc::Floor> floors{
+        make_arena(rows, {1, 1}, {4, 1}, {dcdc::Spawn{"sentinel", dcdc::Tile{4, 1}}})};
+    const auto simulation = arena_simulation(floors);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    simulation->step({dcdc::UseAbility{}});
+    CHECK_EQ(simulation->view().ticks_until_ability, 180u);
+    CHECK_EQ(actor_hp(simulation->view(), 2), 5); // no target in radius: the use still fires
+
+    // The readiness gate runs in the combat phase after that tick's decrement, exactly like
+    // the weapon cadence: 179 ticks after the use the request is still rejected, and the
+    // request on tick 180 is accepted. The period is exactly 180 ticks, never 181.
+    advance(*simulation, 178);
+    CHECK_EQ(simulation->view().ticks_until_ability, 2u);
+    simulation->step({dcdc::UseAbility{}}); // tick 179 after the use: still cooling down
+    CHECK_EQ(simulation->view().ticks_until_ability, 1u);
+    CHECK_EQ(actor_hp(simulation->view(), 2), 5);
+    simulation->step({dcdc::UseAbility{}}); // tick 180 after the use: ready, new cadence
+    CHECK_EQ(simulation->view().ticks_until_ability, 180u);
+    CHECK_EQ(actor_hp(simulation->view(), 2), 5);
+
+    // The floor transition and a new run reset the cadence exactly like the weapon clock.
+    const auto run = arena_simulation(boss_arena());
+    run->step({dcdc::SelectCharacter{"wanderer"}});
+    run->step({dcdc::UseAbility{}});
+    CHECK_EQ(actor_hp(run->view(), 2), 14); // warden 16 - 2; keen_edge is not applied
+    clear_boss_floor(*run);
+    CHECK(run->view().exit_available);
+    run->step({dcdc::AdvanceFloor{}});
+    CHECK_EQ(run->view().floor_id.value_or(0), dcdc::Id{2});
+    CHECK_EQ(run->view().ticks_until_ability, 0u);
+    run->step({dcdc::UseAbility{}});
+    CHECK_EQ(run->view().ticks_until_ability, 180u);
+    clear_boss_floor(*run);
+    CHECK(run->view().phase == dcdc::Phase::victory);
+
+    const unsigned terminal_cooldown = run->view().ticks_until_ability;
+    run->step({dcdc::UseAbility{}}); // terminal phases ignore the command
+    CHECK_EQ(run->view().ticks_until_ability, terminal_cooldown);
+    run->step({dcdc::ReturnToSelection{}});
+    run->step({dcdc::SelectCharacter{"wanderer"}});
+    CHECK_EQ(run->view().ticks_until_ability, 0u);
+}
+
+void test_ability_runs_actor_triggers_and_awards_the_defeat() {
+    const std::string directory = "dcdc_ability_content";
+    remove_directory(directory);
+    if (!make_directory(directory)) {
+        std::cerr << "engine_tests.cpp: cannot create " << directory << " for the ability check\n";
+        ++g_failures;
+        return;
+    }
+    write_text(directory + "/catalogue.json",
+               "{\"version\":1,"
+               "\"triggers\":[{\"id\":\"hit_echo\",\"event\":\"hit_dealt\","
+               "\"target\":\"event_target\",\"damage\":1}],"
+               "\"abilities\":[{\"id\":\"sunder\",\"damage\":2,\"radius\":2,\"cooldown_ticks\":180}],"
+               "\"weapons\":[{\"id\":\"blade\",\"kind\":\"melee\",\"damage\":3,\"range\":1,"
+               "\"cooldown_ticks\":12}],"
+               "\"actors\":["
+               "{\"id\":\"wanderer\",\"kind\":\"player\",\"initial_hp\":10,\"weapons\":[\"blade\"],"
+               "\"ability\":\"sunder\",\"triggers\":[\"hit_echo\"]},"
+               "{\"id\":\"warden\",\"kind\":\"enemy\",\"initial_hp\":3,\"attack_damage\":1,"
+               "\"attack_range\":1,\"attack_cooldown_ticks\":60}]}");
+    const std::vector<dcdc::Floor> floors{
+        make_arena({"#####", "#...#", "#####"}, {1, 1}, {3, 1},
+                   {dcdc::Spawn{"warden", dcdc::Tile{2, 1}, true}})};
+    const auto simulation = arena_simulation(floors, directory);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    simulation->step({dcdc::UseAbility{}});
+    const dcdc::GameView view = simulation->view();
+    // Root 2 plus the player's own hit_echo 1 leaves the warden at zero: the shared effects
+    // path fired the actor trigger, finalize removed it, paid five coins and opened the exit.
+    CHECK(find_actor(view, 2) == nullptr);
+    CHECK_EQ(view.coins, 5u);
+    CHECK(view.exit_available);
+
+    std::remove((directory + "/catalogue.json").c_str());
+    remove_directory(directory);
 }
 
 void test_runs_without_a_profile_have_no_reward_key() {
@@ -2392,6 +2610,8 @@ void test_unlock_survives_a_restart_and_a_profile_refresh() {
     restarted->step({dcdc::SelectCharacter{"vanguard"}});
     CHECK(restarted->view().phase == dcdc::Phase::running);
     CHECK_EQ(restarted->view().player_health, 14);
+    CHECK(!restarted->view().ability.has_value()); // only the wanderer declares an ability
+    CHECK_EQ(restarted->view().ticks_until_ability, 0u);
     restarted->step({dcdc::AttackAt{1, 0}});
     CHECK_EQ(actor_hp(restarted->view(), 2), 12); // the earned vigor level applies again
 
@@ -2482,6 +2702,10 @@ int main(int argc, char** argv) {
         test_spiked_vest_is_bought_once_and_carries_across_floors();
         test_spiked_vest_resets_with_a_new_run();
         test_spiked_vest_identities_are_stable();
+        test_ability_targets_are_live_and_ordered();
+        test_ability_damages_radius_two_with_fixed_damage();
+        test_ability_cooldown_is_independent_and_resets();
+        test_ability_runs_actor_triggers_and_awards_the_defeat();
         test_full_health_hides_bandage_but_keeps_sharpen();
         test_a_lost_run_pays_no_coins();
         test_player_death_is_defeat();

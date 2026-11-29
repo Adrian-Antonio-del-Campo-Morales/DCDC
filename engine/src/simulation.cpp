@@ -93,6 +93,7 @@ public:
         ++tick_;
         pending_attacks_.clear();
         request_exit_ = false;
+        ability_requested_ = false;
 
         if (phase_ == Phase::selection) {
             for (const Command& command : commands) {
@@ -122,6 +123,11 @@ public:
                 const bool armed = active_weapon(run_->loadout) != nullptr;
                 pending_attacks_.push_back(
                     PendingAttack{attack->dx, attack->dy, armed ? static_cast<int>(run_->loadout.active_slot) : -1});
+            } else if (std::holds_alternative<UseAbility>(command)) {
+                // Independent of the weapon cadence. The request is queued for the combat
+                // phase, where readiness is checked after that tick's decrement exactly like
+                // the weapon cadence; a request still cooling down is consumed there for good.
+                ability_requested_ = true;
             } else if (const auto* weapon = std::get_if<SelectWeapon>(&command)) {
                 switch_weapon(run_->loadout, weapon->slot);
             } else if (std::get_if<AdvanceFloor>(&command) != nullptr) {
@@ -200,6 +206,7 @@ private:
 
     void expedition_tick(Run& run) {
         if (run.player_attack_cooldown > 0) --run.player_attack_cooldown;
+        if (run.player_ability_cooldown > 0) --run.player_ability_cooldown;
         for (auto& entry : run.world.entities) {
             if (entry.second.cooldown_remaining > 0) --entry.second.cooldown_remaining;
         }
@@ -211,6 +218,11 @@ private:
         apply_enemy_movement(run, intents);
         // 4. Combat: player intentions in order, then enemy attacks by actor ID.
         resolve_player_attacks(run);
+        if (!effect_error_.empty()) {
+            abort_effects();
+            return;
+        }
+        resolve_player_ability(run);
         if (!effect_error_.empty()) {
             abort_effects();
             return;
@@ -350,6 +362,35 @@ private:
             if (!apply_hit(run, *hit, build)) return;
             run.player_attack_cooldown = weapon->cooldown_ticks;
         }
+    }
+
+    // The character ability: one fixed-damage root per live enemy around the player, in
+    // ascending entity ID. The empty build is deliberate: only the catalogue damage applies,
+    // never the weapon, passives, sharpen, profile or armor, while the actor's own triggers and
+    // defeat accounting still resolve through the shared effects path.
+    void resolve_player_ability(Run& run) {
+        if (!ability_requested_) return;
+        ability_requested_ = false;
+        // Readiness is checked here, after the tick's decrement, so the period is exactly the
+        // catalogue cooldown, exactly like the weapon cadence in resolve_player_attacks.
+        if (run.player_ability_cooldown > 0) return;
+        const auto player = run.world.entities.find(run.player_id);
+        if (player == run.world.entities.end() || player->second.hp <= 0) return;
+        const auto character = catalogue_.actors.find(player->second.definition);
+        if (character == catalogue_.actors.end() || character->second.ability.empty()) return;
+        const AbilityDefinition* ability = find_ability(catalogue_, character->second.ability);
+        if (ability == nullptr) return;
+
+        const std::vector<Id> targets = ability_targets(run.world, run.player_id, ability->radius);
+        for (const Id target : targets) {
+            // A trigger from an earlier target may already have removed this one.
+            const auto victim = run.world.entities.find(target);
+            if (victim == run.world.entities.end() || victim->second.hp <= 0) continue;
+            const Hit hit{run.player_id, target, ability->damage, ability->id};
+            if (!apply_hit(run, hit, DamageBuild{})) return;
+        }
+        // The area action fires even with no enemy in radius, so it always spends its cadence.
+        run.player_ability_cooldown = ability->cooldown_ticks;
     }
 
     void resolve_enemy_attacks(Run& run, const std::vector<EnemyIntent>& moves) {
@@ -546,6 +587,8 @@ private:
     std::optional<SetMovement> held_;
     std::vector<PendingAttack> pending_attacks_;
     bool request_exit_ = false;
+    // One remembered UseAbility per tick; repeats collapse and it resolves after movement.
+    bool ability_requested_ = false;
     int passive_damage_bonus_ = 0;
     // Permanent progression read at construction and at every run start, plus a flat bonus.
     Profile profile_;

@@ -57,6 +57,14 @@
       ]
     }
   ],
+  "abilities": [
+    {
+      "id": "sunder",
+      "damage": 2,
+      "radius": 2,
+      "cooldown_ticks": 180
+    }
+  ],
   "upgrades": [
     {
       "id": "vigor",
@@ -74,7 +82,8 @@
       ],
       "passives": [
         "keen_edge"
-      ]
+      ],
+      "ability": "sunder"
     },
     {
       "id": "vanguard",

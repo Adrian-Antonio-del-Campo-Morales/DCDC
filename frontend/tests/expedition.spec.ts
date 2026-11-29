@@ -264,6 +264,112 @@ test("buys the body armor from the shop and keeps it equipped across a reconnect
   await expect(vest).toHaveCount(0);
 });
 
+test("uses the published ability, spends its cooldown and keeps both across a reconnect", async ({ page, peer }) => {
+  await openGame(page, peer);
+  await selectWanderer(page);
+
+  const button = page.locator('[data-role="ability-button"]');
+  await expect(hud(page, "ability")).toHaveText("Sunder — 2 dmg, radius 2");
+  await expect(hud(page, "ability-state")).toHaveText("Ready");
+  await expect(button).toBeEnabled();
+
+  // The key is an intent: nothing happens until the engine publishes the result.
+  peer.clearReceived();
+  await page.keyboard.press("e");
+  await expect.poll(
+    () => peer.commands().filter((command) => command.intent.kind === "useAbility").length,
+  ).toBe(1);
+  expect(peer.commands().map((command) => command.intent.kind)).toEqual(["useAbility"]);
+  expect(peer.commands()[0]?.intent).toEqual({ kind: "useAbility" });
+
+  // The sentinel two tiles away takes the scripted 2 damage, and the published catalogue
+  // cooldown arrives with the same delta.
+  const sentinel = () => peer.view().entities.find((actor) => actor.definition === "sentinel");
+  await expect.poll(() => sentinel()?.hp).toBe(3);
+  await expect(hud(page, "ability-state")).toHaveText("Recovering (180)");
+  await expect(button).toBeDisabled();
+
+  // A request the published cooldown forbids never leaves the page, pressed twice or not.
+  peer.clearReceived();
+  await page.keyboard.press("e");
+  await page.keyboard.press("e");
+  await page.waitForTimeout(100);
+  expect(peer.commands().filter((command) => command.intent.kind === "useAbility")).toHaveLength(0);
+
+  // The countdown is the server's number: one published step drains it by three.
+  await page.keyboard.press("ArrowRight");
+  await expect(hud(page, "tile")).toHaveText("2, 1");
+  await expect(hud(page, "ability-state")).toHaveText("Recovering (177)");
+
+  // A reconnect restores the ability and the remaining cooldown from the authoritative snapshot.
+  // While the socket is gone the button is disabled rather than offering a request that could
+  // not be delivered.
+  const sessionBefore = peer.currentSession;
+  await peer.terminate();
+  await expect(hud(page, "ability-state")).toHaveText("Disconnected");
+  await expect(button).toBeDisabled();
+
+  await expect.poll(() => peer.currentSession, { timeout: 15_000 }).toBeGreaterThan(sessionBefore);
+  await expect(hud(page, "status")).toHaveText("Connected", { timeout: 15_000 });
+  await expect(hud(page, "ability")).toHaveText("Sunder — 2 dmg, radius 2");
+  await expect(hud(page, "ability-state")).toHaveText("Recovering (177)");
+  await expect(hud(page, "run")).toHaveText("1");
+  await expect(button).toBeDisabled();
+});
+
+test("keeps the ability through an omitted delta and clears only an explicit null", async ({ page, peer }) => {
+  await openGame(page, peer);
+  await selectWanderer(page);
+  const button = page.locator('[data-role="ability-button"]');
+  await expect(button).toBeEnabled();
+
+  // A delta that changes another field omits `ability`, which retains the definition.
+  peer.sim.publishDelta([], [], { ticksUntilAttack: 0 });
+  await expect(hud(page, "ability")).toHaveText("Sunder — 2 dmg, radius 2");
+  await expect(button).toBeEnabled();
+
+  // Only an explicit null clears it, and no ability disables the button.
+  peer.sim.ability = null;
+  peer.sim.publishDelta([], [], { ability: null, ticksUntilAbility: 0 });
+  await expect(hud(page, "ability")).toHaveText("None");
+  await expect(hud(page, "ability-state")).toHaveText("None");
+  await expect(button).toBeDisabled();
+
+  // A legacy snapshot that omits both keys reads the same way, and sends nothing.
+  peer.sim.ability = undefined;
+  peer.sendSnapshot();
+  await expect(hud(page, "ability")).toHaveText("None");
+  await expect(button).toBeDisabled();
+  peer.clearReceived();
+  await page.keyboard.press("e");
+  await page.waitForTimeout(100);
+  expect(peer.commands().filter((command) => command.intent.kind === "useAbility")).toHaveLength(0);
+});
+
+test("disables the ability outside a running phase", async ({ page, peer }) => {
+  await openGame(page, peer);
+  const button = page.locator('[data-role="ability-button"]');
+
+  // Selection has no run yet, so there is no authority that could accept a use.
+  await expect(hud(page, "phase")).toHaveText("Selection");
+  await expect(hud(page, "ability")).toHaveText("None");
+  await expect(button).toBeDisabled();
+
+  await selectWanderer(page);
+  await expect(hud(page, "ability-state")).toHaveText("Ready");
+  await expect(button).toBeEnabled();
+
+  // A terminal phase keeps the published ability, but never accepts a use.
+  peer.hurtPlayer(10);
+  await expect(hud(page, "phase")).toHaveText("Defeat");
+  await expect(hud(page, "ability-state")).toHaveText("Unavailable");
+  await expect(button).toBeDisabled();
+  peer.clearReceived();
+  await page.keyboard.press("e");
+  await page.waitForTimeout(100);
+  expect(peer.commands().filter((command) => command.intent.kind === "useAbility")).toHaveLength(0);
+});
+
 test("keeps health and weapon across a reconnect and drops the held key", async ({ page, peer }) => {
   await openGame(page, peer);
   await selectWanderer(page);
@@ -503,6 +609,44 @@ test.describe("expedition contract", () => {
     expect(() => snapshot({ armor: { itemId: 0, definition: "spiked_vest" } }))
       .toThrow(/Invalid server message/);
     expect(() => snapshot({ armor: { itemId: 3, definition: "" } }))
+      .toThrow(/Invalid server message/);
+  });
+
+  test("keeps the ability through omitted deltas and clears only an explicit null", () => {
+    // A v1 snapshot and an older v2 baseline publish neither key: no ability, ready cooldown.
+    const legacy = snapshot();
+    expect(legacy.ability).toBeNull();
+    expect(legacy.ticksUntilAbility).toBe(0);
+
+    const ability = { definition: "sunder", damage: 2, radius: 2, cooldownTicks: 180 };
+    const armed = snapshot({ ability, ticksUntilAbility: 180 });
+    expect(armed.ability).toEqual(ability);
+    expect(armed.ticksUntilAbility).toBe(180);
+
+    // An omitted ability key retains the definition and the cooldown.
+    const retained = applyGameDelta(armed, delta({ view: { ticksUntilAttack: 0 } }));
+    expect(retained?.ability).toEqual(ability);
+    expect(retained?.ticksUntilAbility).toBe(180);
+
+    // An explicit null clears the ability; the cooldown field is independent of it.
+    const cleared = applyGameDelta(armed, delta({ view: { ability: null } }));
+    expect(cleared?.ability).toBeNull();
+    const recovered = applyGameDelta(armed, delta({ view: { ticksUntilAbility: 0 } }));
+    expect(recovered?.ability).toEqual(ability);
+    expect(recovered?.ticksUntilAbility).toBe(0);
+
+    // The use intent carries no payload and no client-side target.
+    const command: GameClientMessage = {
+      type: "command", session: 1, runId: 1, seq: 3, intent: { kind: "useAbility" },
+    };
+    expect(JSON.parse(JSON.stringify(command)).intent).toEqual({ kind: "useAbility" });
+
+    // Malformed definitions are rejected before they reach the client state.
+    expect(() => snapshot({ ability: { definition: "", damage: 2, radius: 2, cooldownTicks: 180 } }))
+      .toThrow(/Invalid server message/);
+    expect(() => snapshot({ ability: { definition: "sunder", damage: -1, radius: 2, cooldownTicks: 180 } }))
+      .toThrow(/Invalid server message/);
+    expect(() => snapshot({ ability: { definition: "sunder", damage: 2, radius: 2, cooldownTicks: -5 } }))
       .toThrow(/Invalid server message/);
   });
 });

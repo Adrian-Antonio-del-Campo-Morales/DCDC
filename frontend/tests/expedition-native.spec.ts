@@ -36,6 +36,11 @@
 // the next blade hit, the victory, and a new run that starts unarmored again. The route reads the
 // item identity the engine publishes instead of assuming a number, because only the shipped
 // catalogue makes the vest item three.
+//
+// The seventh route covers the run's one active ability, `sunder`: the published definition and
+// its fixed damage against the same boss the blade control measures, the cooldown that blocks a
+// second request, the published countdown that survives a reconnect instead of re-arming, the
+// floor change that clears a still-running cooldown, and the new run that starts it ready again.
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -295,6 +300,25 @@ async function strike(page: Page, wire: Wire, id: number, facing: Vec): Promise<
     }
   }
   return { facing, damage: null };
+}
+
+/** Press the ability key once and return the health the resolved use removed from `id`. The
+ *  press happens only when the published view says the ability is ready, so a returned number
+ *  is a real engine resolution; `null` means the use did not land inside the wait. */
+async function abilityHit(page: Page, wire: Wire, id: number): Promise<number | null> {
+  await wire.pull(page);
+  const target = wire.view?.entities.find((actor) => actor.id === id);
+  if (!target || (wire.view?.ticksUntilAbility ?? 0) > 0) return null;
+  const before = target.hp;
+  await page.keyboard.press("e");
+  for (let poll = 0; poll < 60; poll += 1) {
+    await sleep(20);
+    await wire.pull(page);
+    const after = wire.view?.entities.find((actor) => actor.id === id);
+    if (!after) return before;
+    if (after.hp < before) return before - after.hp;
+  }
+  return null;
 }
 
 type Played = {
@@ -1030,6 +1054,12 @@ test.describe("expedition against the real engine", () => {
         "vanguard carries the single blade slot and no second weapon",
       ).toEqual(["blade"]);
       expect(vanguardView?.activeWeaponSlot).toBe(0);
+      // vanguard declares no ability in the catalogue, so the published view carries none and
+      // the HUD keeps the ability block disabled for the whole run.
+      expect(vanguardView?.ability ?? null, "vanguard must publish no ability").toBeNull();
+      await expect(hud(page, "ability")).toHaveText("None");
+      await expect(hud(page, "ability-state")).toHaveText("None");
+      await expect(page.locator('[data-role="ability-button"]')).toBeDisabled();
       await expect(hud(page, "health")).toHaveText("14");
       await expect(hud(page, "player")).toHaveText("Vanguard · 14 HP");
       await expect(hud(page, "weapon")).toHaveText("Blade");
@@ -1307,6 +1337,155 @@ test.describe("expedition against the real engine", () => {
     await expect(hud(page, "run")).toHaveText(String(nextRun));
     await expect(hud(page, "armor")).toHaveText("None");
     await expect(hud(page, "armor")).not.toHaveAttribute("data-item-id", /.+/);
+    expect(errors).toEqual([]);
+  });
+  test("uses sunder for its fixed damage, blocks on cooldown and resets per floor and run", async ({ page }) => {
+    test.setTimeout(240_000);
+    await startHost();
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(String(error)));
+    await recordWire(page);
+
+    await openExpedition(page);
+    // Selection has no run, so no ability is published and the block stays inert.
+    await expect(hud(page, "ability")).toHaveText("None");
+    await expect(hud(page, "ability-state")).toHaveText("None");
+    await expect(page.locator('[data-role="ability-button"]')).toBeDisabled();
+
+    await chooseWanderer(page);
+    const wire = new Wire();
+    await wire.pull(page);
+
+    // The catalogue's own numbers, published by the engine: one ability, two damage, radius two
+    // and a 180-tick cooldown. The page copies them and computes none.
+    expect(wire.view?.ability, "wanderer's catalogue ability is published").toEqual({
+      definition: "sunder", damage: 2, radius: 2, cooldownTicks: 180,
+    });
+    expect(wire.view?.ticksUntilAbility, "a new run starts with the ability ready").toBe(0);
+    const cooldown = wire.view?.ability?.cooldownTicks ?? 0;
+    const fixedDamage = wire.view?.ability?.damage ?? 0;
+    await expect(hud(page, "ability")).toHaveText("Sunder — 2 dmg, radius 2");
+    await expect(hud(page, "ability-state")).toHaveText("Ready");
+    await expect(page.locator('[data-role="ability-button"]')).toBeEnabled();
+
+    // The blade hit is this run's control on the same boss: wanderer's blade and keen_edge both
+    // apply to it, so it must remove more than the ability's flat two.
+    const control = await firstBossHit(page, wire);
+    expect(control, "the control blade hit must remove health").toBeGreaterThan(fixedDamage);
+    const boss = wire.boss();
+    if (!boss) throw new Error("the floor-one boss left before sunder could be used");
+
+    // One `e` press: the engine resolves sunder against the adjacent boss and anything else in
+    // radius two, then starts the cooldown in the same tick it deals the damage.
+    const dealt = await abilityHit(page, wire, boss.id);
+    expect(dealt, `sunder removed ${dealt}, the blade control removed ${control}`).toBe(fixedDamage);
+    await expect.poll(async () => { await wire.pull(page); return wire.view?.ticksUntilAbility ?? 0; })
+      .toBeGreaterThan(0);
+    const cooling = wire.view?.ticksUntilAbility ?? 0;
+    expect(cooling, "the cooldown starts with the catalogue's own length")
+      .toBeLessThanOrEqual(cooldown);
+    await expect(hud(page, "ability-state")).toHaveText(/^Recovering \(\d+\)$/);
+    await expect(page.locator('[data-role="ability-button"]')).toBeDisabled();
+
+    // A reconnect inside the cooldown restores the ability and keeps the countdown running
+    // instead of re-arming it.
+    const sessionBefore = wire.view?.session;
+    const ticksBefore = wire.view?.ticksUntilAbility ?? 0;
+    await dropGameSocket(page);
+    await expect.poll(async () => {
+      await wire.pull(page);
+      return wire.view !== null && wire.view.session !== sessionBefore;
+    }, { timeout: 20_000 }).toBe(true);
+    const ticksAfter = wire.view?.ticksUntilAbility ?? 0;
+    expect(wire.view?.ability, "the reconnect keeps the published ability").toEqual({
+      definition: "sunder", damage: 2, radius: 2, cooldownTicks: cooldown,
+    });
+    expect(ticksAfter, `the reconnect kept ${ticksAfter} of ${ticksBefore} ticks`)
+      .toBeLessThanOrEqual(ticksBefore);
+    expect(ticksAfter, "a reconnect must not re-arm the ability").not.toBe(cooldown);
+    await expect.poll(async () => {
+      await wire.pull(page);
+      const remaining = wire.view?.ticksUntilAbility ?? 0;
+      const shown = (await hud(page, "ability-state").textContent())?.trim() ?? "";
+      return shown === (remaining > 0 ? `Recovering (${remaining})` : "Ready");
+    }, { timeout: 10_000 }).toBe(true);
+
+    // While the published countdown stays positive the HUD disables the request, so repeated
+    // presses cannot damage anything and cannot restart the timer.
+    const beforeBlocked = wire.boss()?.hp ?? null;
+    for (let press = 0; press < 3; press += 1) {
+      await page.keyboard.press("e");
+      await sleep(40);
+    }
+    await sleep(200);
+    await wire.pull(page);
+    expect(beforeBlocked, "the boss is still published during the cooldown").not.toBeNull();
+    expect(wire.boss()?.hp, "a blocked press must not damage the boss").toBe(beforeBlocked);
+    expect(wire.view?.ticksUntilAbility ?? 0, "a blocked press must not restart the cooldown")
+      .toBeLessThanOrEqual(cooling);
+
+    // Finish the boss with the blade: the walk has to kill it anyway, and its death opens the
+    // exit while the cooldown is still running, so the floor change can prove the reset from a
+    // positive countdown instead of standing in the open until it runs out.
+    await swing(page, wire, boss.id, { dx: 1, dy: 0 });
+    await expect(hud(page, "exit")).toHaveText(/Open/);
+    await wire.pull(page);
+    const spentOnFloorOne = wire.view?.ticksUntilAbility ?? 0;
+    expect(spentOnFloorOne, "the floor-one use must still be cooling down at the exit")
+      .toBeGreaterThan(0);
+    await expect(hud(page, "ability-state")).toHaveText(/^Recovering \(\d+\)$/);
+    await expect(page.locator('[data-role="ability-button"]')).toBeDisabled();
+
+    // The floor change clears the cooldown: the ability is the character's, and a new floor
+    // starts it ready even though the previous floor spent it.
+    const floorDeadline = Date.now() + 20_000;
+    while (Date.now() < floorDeadline && wire.view?.floorId === 1) {
+      await page.keyboard.press("Enter");
+      await sleep(150);
+      await wire.pull(page);
+    }
+    expect(
+      wire.view?.floorId,
+      `the exit leads to floor two (phase ${wire.view?.phase}, hp ${wire.view?.playerHealth}, ` +
+        `tick ${wire.view?.tick})`,
+    ).toBe(2);
+    expect(wire.view?.ability, "the ability belongs to the character, not the floor").toEqual({
+      definition: "sunder", damage: 2, radius: 2, cooldownTicks: cooldown,
+    });
+    expect(wire.view?.ticksUntilAbility, "a floor change readies the ability again").toBe(0);
+    await expect(hud(page, "ability-state")).toHaveText("Ready");
+    await expect(page.locator('[data-role="ability-button"]')).toBeEnabled();
+
+    // The reset is usable, not only a published zero: the next request starts a fresh cooldown.
+    await page.keyboard.press("e");
+    await expect.poll(async () => { await wire.pull(page); return wire.view?.ticksUntilAbility ?? 0; },
+      { timeout: 10_000 }).toBeGreaterThan(0);
+
+    // The walk still has to finish the expedition; the ability changes no balance, seed or
+    // budget, so the preserved route plays the same two floors. The route's own contract checks
+    // (the blade control and the reconnect) spend health the reference walk does not, so either
+    // terminal phase is accepted: the ability is not a victory condition, and only its state is
+    // asserted at the end.
+    const played = await play(page, wire);
+    expect(played.floorId, "the ability run reaches floor two").toBe(2);
+    expect(played.phase, `the ability run ended as ${played.phase}`).toMatch(/^(victory|defeat)$/);
+    // A defeat removes the player entity, and the engine publishes the ability from that entity,
+    // so a defeated run legitimately has none; a victory keeps it. Both screens offer Play again.
+    if (played.phase === "victory") {
+      expect(wire.view?.ability, "a victory keeps the ability published").not.toBeNull();
+    }
+    await expect(page.locator("#screen")).toBeVisible();
+
+    // A new run starts the same character's ability ready, with no cooldown carried over.
+    await page.getByRole("button", { name: "Play again" }).click();
+    await expect(hud(page, "phase")).toHaveText("Selection");
+    await expect(hud(page, "ability")).toHaveText("None");
+    await expect(hud(page, "ability-state")).toHaveText("None");
+    await expect(page.locator('[data-role="ability-button"]')).toBeDisabled();
+    await chooseWanderer(page);
+    await wire.pull(page);
+    expect(wire.view?.ticksUntilAbility, "a new run starts with the ability ready").toBe(0);
+    await expect(hud(page, "ability-state")).toHaveText("Ready");
     expect(errors).toEqual([]);
   });
 });

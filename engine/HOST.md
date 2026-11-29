@@ -153,7 +153,9 @@ The script spawns the host twice — seed 2 fought to a victory, seed 8 to a def
 opens each socket with the `dcdc` subprotocol, plays the expedition and compares the entries with
 what the engine produced: type, phase, session, run, floor, floor rows, characters, weapons, the
 actor ids installed by the floor change, the boss leaving the view at victory and the player
-leaving it at defeat. It exits non-zero on a mismatch and prints both sides.
+leaving it at defeat, and the derived ability with its countdown (null once the player leaves
+the view, which is why the defeat entry carries no ability). It exits non-zero on a mismatch and
+prints both sides.
 
 The replay is a live run, so ticks, revisions, health and actor positions differ every time;
 only the engine-owned structure is compared. Coin balances and shop offers are not compared,
@@ -184,7 +186,9 @@ the reconnect baseline with the equipped body item, the floor change, victory an
 compared field by field; the
 encoder refuses a delta across floors; a reference client applier accepts a chained delta, keeps
 omitted fields, and rejects both a previous-floor delta and a wrong base revision; the new
-intents decode and their invalid forms are rejected.
+intents decode and their invalid forms are rejected. The ability view and its independent
+cooldown are compared in the snapshot and in a delta, an explicit null clear is accepted, and
+`useAbility` is accepted on v2 and refused on v1.
 
 Endpoint (v2): a version 2 hello, a version 1 client refused, the running baseline with both
 weapon cadences and the boss flag, a melee hit as a delta on the delivered base revision, the

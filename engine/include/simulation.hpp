@@ -28,9 +28,12 @@ struct ReturnToSelection {};
 // Buy one inter-floor shop offer by its stable content ID. Ignored when the shop is closed,
 // the offer is not available or already bought, and when the player cannot afford it.
 struct BuyOffer { std::string offer; };
+// Use the player character's active ability. Ignored outside a running phase, by a character
+// without an ability, and while the ability's independent cooldown is still running.
+struct UseAbility {};
 
 using Command = std::variant<SelectCharacter, SetMovement, AttackAt, SelectWeapon, AdvanceFloor,
-                             ReturnToSelection, BuyOffer>;
+                             ReturnToSelection, BuyOffer, UseAbility>;
 
 struct FloorView { std::vector<std::string> rows; };
 enum class ActorKind { player, enemy };
@@ -59,6 +62,14 @@ struct ArmorView {
     Id item_id = 0;
     std::string definition;
 };
+// The player character's active ability: catalogue values plus its own cadence. Empty for a
+// character without one. The engine owns the cooldown; no client prices or ranges it.
+struct AbilityView {
+    std::string definition;
+    int damage = 0;
+    int radius = 0;
+    unsigned cooldown_ticks = 0;
+};
 // One inter-floor shop offer: its stable content ID and its price in coins.
 struct ShopOfferView {
     std::string id;
@@ -80,6 +91,10 @@ struct GameView {
     int active_weapon_slot = -1;
     int player_health = 0;
     unsigned ticks_until_attack = 0;
+    // Active character ability and the ticks left before it may be used again. Additive: v1
+    // never publishes them and an older v2 reader treats a missing field as no ability / 0.
+    std::optional<AbilityView> ability;
+    unsigned ticks_until_ability = 0;
     // True once the current floor's boss is defeated; the player then chooses when to leave.
     bool exit_available = false;
     // Equipped body item, empty while the run is unarmored. Additive: v1 never publishes it

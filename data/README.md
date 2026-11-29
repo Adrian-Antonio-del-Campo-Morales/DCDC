@@ -1,6 +1,6 @@
 # Game content
 
-JSON files in this directory define character and enemy attributes, weapon and body armor stats, and the damage modifiers and triggers the engine installs on actors. `catalogue.json` is the only file here today; abilities arrive with a later milestone and will bring their own parameters.
+JSON files in this directory define character and enemy attributes, weapon and body armor stats, and the damage modifiers and triggers the engine installs on actors. `catalogue.json` is the only file here today; it defines the one active character ability alongside the actors, weapons and effects.
 
 The engine content module reads these shared definitions when preparing a run. Equipment and combat use their values alongside the current loadout of each character. Permanent unlocks and upgrade levels are kept by the engine's metaprogression module in a SQLite profile; only an expedition run configured with `SimulationConfig::profile_path` (the host's `--profile <path>` flag) opens it, while a host without the flag and the fixture scenario never read or write it. A victory with a profile commits the `vigor` upgrade and unlocks the `vanguard` character, which is then selectable after `returnToSelection` or a restart. Coins, shop offers and prices, and the `vigor`/`vanguard` victory reward IDs are engine constants in `engine/include/run.hpp` and `engine/src/simulation.cpp`; this directory supplies the damage each stored upgrade level is worth and the character definitions selection publishes.
 
@@ -29,12 +29,15 @@ The engine content module reads these shared definitions when preparing a run. E
   "armor": [
     { "id": "spiked_vest", "modifiers": ["spiked_plate"] }
   ],
+  "abilities": [
+    { "id": "sunder", "damage": 2, "radius": 2, "cooldown_ticks": 180 }
+  ],
   "upgrades": [
     { "id": "vigor", "damage_bonus_per_level": 1 }
   ],
   "actors": [
     { "id": "wanderer", "kind": "player", "initial_hp": 10,
-      "weapons": ["blade", "wand"], "passives": ["keen_edge"] },
+      "weapons": ["blade", "wand"], "passives": ["keen_edge"], "ability": "sunder" },
     { "id": "vanguard", "kind": "player", "initial_hp": 14,
       "weapons": ["blade"], "unlock": "vanguard" },
     { "id": "sentinel", "kind": "enemy", "initial_hp": 5, "attack_damage": 1,
@@ -57,9 +60,10 @@ The engine content module reads these shared definitions when preparing a run. E
 * `weapons` is an optional array of weapon definitions. Fields are `id`, `kind` (`melee` or `ranged`), `damage` (1 to 100), `range` (1 to 24, and exactly 1 for melee), `cooldown_ticks` (1 to 600), the number of ticks until the weapon may attack again, and optional `modifiers` (up to eight IDs). A weapon's modifier instances apply only while it is the active weapon.
 * `passives` is an optional array of passive definitions. Fields are `id`, optional `damage_bonus` (0 to 20, a flat bonus added to every attack by an actor holding it), and optional `modifiers` (up to eight IDs). Omitting `damage_bonus` means 0, so a passive may carry only modifiers. A passive's modifier instances are installed on the player when the run starts and survive a floor change.
 * `armor` is an optional array of body armor definitions. Fields are `id` and optional `modifiers` (up to eight IDs). An armor entry has no stat outside the shared modifier path: the equipped body item contributes those modifier instances to every player weapon hit. The run has one body slot, starts unarmored, and equips a piece only through the shop offer whose id is its definition id (`spiked_vest`, six coins, once per run). Its modifier instances are installed once on the live player at purchase, owned by the player's actor ID; unlike weapon modifiers, they are not owned by the Item ID. IDs are unique within `armor`; unknown modifier references, unknown fields and duplicate armor IDs are rejected at load.
+* `abilities` is an optional array of active character abilities. Fields are `id`, `damage` (1 to 100), `radius` (1 to 3 Manhattan tiles) and `cooldown_ticks` (1 to 600). An ability is independent of the weapon: using it deals exactly `damage` to every live enemy within `radius` tiles, diagonals included, with no weapon, passive, sharpen, profile or armor bonus. Each use is one root hit per target in ascending entity ID, so the `hit_dealt`, `hit_taken`, `defeat_dealt` and `defeat_taken` triggers of the actors still fire, and defeat coins and the exit finalize exactly as for a weapon hit. The cooldown starts when the ability resolves and is reset by a floor transition and a new run. IDs are unique within `abilities`; unknown references and duplicate IDs are rejected at load.
 * `upgrades` is an optional array of permanent upgrade definitions. Fields are `id` and `damage_bonus_per_level` (1 to 20), the attack damage added per stored level of that upgrade in a profile. IDs are unique within `upgrades`; a profile level for an upgrade ID this file does not define adds nothing.
 * `actors` is required and holds every actor definition. Common fields are `id`, `kind`, `initial_hp` (1 to 100000), and optional `triggers` and `modifiers` (up to eight IDs each). Every actor installs those instances once when it enters the world; a player keeps them across floors. A list may name the same definition more than once: every occurrence installs its own independent instance with its own instance ID, so the effect applies once per occurrence and each entry uses one of the eight slots.
-* A `player` actor adds `weapons` (one or two weapon IDs, in slot order), optional `passives` (up to eight IDs) and optional `unlock` (a player character ID the loaded profile must contain before this character is listed or selectable). The reference `wanderer` declares no `unlock`; `vanguard` declares `vanguard`, so a profile victory that commits that unlock makes it available. `unlock` must resolve to a defined player actor and is rejected on enemies; enemy-only fields are rejected on players.
+* A `player` actor adds `weapons` (one or two weapon IDs, in slot order), optional `passives` (up to eight IDs), optional `unlock` (a player character ID the loaded profile must contain before this character is listed or selectable) and optional `ability` (one ability ID, independent of the loadout). The reference `wanderer` declares no `unlock` and declares `sunder`; `vanguard` declares `vanguard`, so a profile victory that commits that unlock makes it available, and it declares no ability. `unlock` must resolve to a defined player actor and is rejected on enemies; `ability` must resolve to a defined ability and is rejected on enemies; enemy-only fields are rejected on players.
 * An `enemy` actor adds `attack_damage` (1 to 100), `attack_range` (1 to 24) and `attack_cooldown_ticks` (1 to 600). Player-only fields are rejected on enemies.
 * `id` is a stable string of lowercase letters, digits, `_` and `-`, starting with a letter, at most 64 characters.
 * At least one `player` definition is required; only player definitions can be selected, and an actor declaring `unlock` is selectable only while the profile holds that unlock.
@@ -89,6 +93,11 @@ references it.
 
 Acquiring `blade_focus`, `hit_echo` or `death_backlash` other than the existing `hit_echo`
 shop offer is not yet playable.
+
+The one shipped active ability is real content: `sunder` deals exactly 2 damage to every live
+enemy within Manhattan radius 2 of the caster, including diagonals, on a 180-tick cooldown that
+is independent of the active weapon. Only `wanderer` declares it, so `vanguard` still has no
+ability. It is a manual action with no shop, pickup or slot.
 
 Real Simulation integration was checked using controlled catalogues in the core owner's
 recorded probe (multiplier, retaliation, defeat backlash, defeat precedence and work-cap

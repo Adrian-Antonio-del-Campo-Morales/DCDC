@@ -76,6 +76,8 @@ struct ActorDefinition {
     // Optional player-only content ID the loaded profile must contain before this character
     // may be selected. Empty means always selectable. It resolves to a player definition.
     std::string unlock;
+    // Optional player-only active ability content ID. Empty means the character has none.
+    std::string ability;
     // Effect definitions every actor of this kind installs when it enters the world.
     std::vector<std::string> triggers;
     std::vector<std::string> modifiers;
@@ -103,6 +105,14 @@ struct ArmorDefinition {
     std::string id;
     std::vector<std::string> modifiers;
 };
+// One active character ability. It is independent of the equipped weapon: its damage is a fixed
+// catalogue value and it hits every live enemy around the caster within `radius` Manhattan tiles.
+struct AbilityDefinition {
+    std::string id;
+    int damage = 0;
+    int radius = 0;
+    unsigned cooldown_ticks = 0;
+};
 // A permanent upgrade is earned in a profile and raises the player's attacks per level.
 struct UpgradeDefinition { std::string id; int damage_bonus_per_level = 0; };
 struct Catalogue {
@@ -110,6 +120,7 @@ struct Catalogue {
     std::map<std::string, WeaponDefinition> weapons;
     std::map<std::string, PassiveDefinition> passives;
     std::map<std::string, ArmorDefinition> armor;
+    std::map<std::string, AbilityDefinition> abilities;
     std::map<std::string, UpgradeDefinition> upgrades;
     std::map<std::string, ModifierDefinition> modifiers;
     std::map<std::string, TriggerDefinition> triggers;
@@ -117,6 +128,7 @@ struct Catalogue {
 // Resolve a weapon, armor or effect definition; nullptr when the catalogue does not define it.
 const WeaponDefinition* find_weapon(const Catalogue& catalogue, const std::string& id);
 const ArmorDefinition* find_armor(const Catalogue& catalogue, const std::string& id);
+const AbilityDefinition* find_ability(const Catalogue& catalogue, const std::string& id);
 // Resolve a modifier or trigger definition; nullptr when the catalogue does not define it.
 const ModifierDefinition* find_modifier(const Catalogue& catalogue, const std::string& id);
 const TriggerDefinition* find_trigger(const Catalogue& catalogue, const std::string& id);

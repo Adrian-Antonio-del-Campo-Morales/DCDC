@@ -87,6 +87,16 @@ bool player_vitals(const Run& run, const Catalogue& catalogue, const Entity** pl
     return true;
 }
 
+// The active ability of the run's player character, or nullptr when the character declares none
+// or the catalogue no longer defines it. One ability per character; there is no ability slot.
+const AbilityDefinition* player_ability(const Run& run, const Catalogue& catalogue) {
+    const auto player = run.world.entities.find(run.player_id);
+    if (player == run.world.entities.end()) return nullptr;
+    const auto character = catalogue.actors.find(player->second.definition);
+    if (character == catalogue.actors.end() || character->second.ability.empty()) return nullptr;
+    return find_ability(catalogue, character->second.ability);
+}
+
 bool bought_offer(const Run& run, const std::string& offer) {
     return std::find(run.purchased_offers.begin(), run.purchased_offers.end(), offer) !=
            run.purchased_offers.end();
@@ -184,6 +194,7 @@ void advance_floor(Run& run, const Catalogue& catalogue, Floor next) {
     run.world.floor = std::move(next);
     ++run.floor_id;
     run.player_attack_cooldown = 0;
+    run.player_ability_cooldown = 0;
     run.floor_cleared = false;
     // Coins, damage bonuses and health are carried; the previous floor's shop record is not,
     // because each shop sells its offers once and the next window is a new shop. The run-level
@@ -308,6 +319,15 @@ GameView describe_run(const Run& run, const Catalogue& catalogue, Id tick,
     const auto player = run.world.entities.find(run.player_id);
     view.player_health = player == run.world.entities.end() ? 0 : player->second.hp;
     view.ticks_until_attack = run.player_attack_cooldown;
+    view.ticks_until_ability = run.player_ability_cooldown;
+    if (const AbilityDefinition* ability = player_ability(run, catalogue)) {
+        AbilityView published;
+        published.definition = ability->id;
+        published.damage = ability->damage;
+        published.radius = ability->radius;
+        published.cooldown_ticks = ability->cooldown_ticks;
+        view.ability = published;
+    }
     view.exit_available = exit_unlocked(run);
     view.run_key = run.reward_key;
     if (const Item* armor = equipped_armor(run.loadout)) {

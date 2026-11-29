@@ -32,14 +32,17 @@ playable in a browser without building the native host. Point the page elsewhere
 | `W A S D` or arrows | Move one tile in that direction. |
 | `Space` or `J` | Attack in the direction the player last moved (the facing direction). |
 | `1` / `2` | Select the weapon in that slot; `Q` cycles through the loadout. |
+| `E` | Use the active ability. The server publishes whether one exists and whether it is ready. |
 | `Enter` or `F` | Use the exit, which turns from `SEALED` to `EXIT` once the floor is cleared. |
 | Click, or focus an offer with `Tab` and press `Enter`/`Space` | Buy a shop offer once the floor boss has opened the shop. |
 | `Play again` | After victory or defeat, return to character selection for a fresh run. |
 
-The HUD repeats the movement, attack, weapon and exit keys, so the page is playable without
-this file. It shows phase, session, run, floor and tick, the player and tile, health with a bar,
-the loadout with the active slot highlighted, the equipped body armor, attack readiness, exit
-state, boss health and the threat count.
+The HUD repeats the movement, attack, weapon, ability and exit keys, so the page is playable
+without this file. It shows phase, session, run, floor and tick, the player and tile, health with
+a bar, the loadout with the active slot highlighted, the equipped body armor, attack readiness,
+exit state, boss health and the threat count. The ability block names the published ability with
+its damage and radius and shows `Ready`, the published cooldown, `Unavailable` outside a run or
+`Disconnected`; its button is disabled whenever the server would not accept a use.
 
 The shop block shows the run's coins and, when the floor boss has fallen, one button per offer
 with its name, price and effect. An offer the run cannot afford is disabled rather than hidden,
@@ -77,9 +80,9 @@ Run from `frontend/`:
 | `src/protocol-v2.ts` | Shared v2 wire contract and the delta merge rule (`Snapshot`, `Delta`, `GameView`, intents). Owned with the fixtures, not by this client. |
 | `src/game.ts` | Re-exports the shared v2 shapes for the browser, adds the strict decoder for untrusted payloads, `GameClientState` (two coherent views, one resync per mismatch), the merge entry point and the view helpers (`playerOf`, `bossOf`, `activeWeaponOf`, `labelFor`). |
 | `src/connection.ts` | One session-bound socket: versioned `hello`, sequenced commands, one resync, reconnect with 500 ms backoff up to 4 s. The payload decoder is injected, so this module never learns the game shapes. |
-| `src/input.ts` | Maps key transitions to intents (movement, attack with the facing direction, weapon slot, exit) and releases held movement on key-up, blur and tab hide. |
+| `src/input.ts` | Maps key transitions to intents (movement, attack with the facing direction, weapon slot, ability use, exit) and releases held movement on key-up, blur and tab hide. |
 | `src/renderer.ts` | 2:1 isometric projection, a camera that follows the player and clamps to the floor, tile culling, procedural floor and walls, depth-sorted actors with a tie-breaker, boss crown and nameplate, health badges, and the `SEALED`/`EXIT` gate. |
-| `src/ui.ts` | HUD, coin and shop block, control legend and the selection/victory/defeat screens. Rebuilds only the parts that changed, so repeated updates do not accumulate handlers or drop a focused buy button. |
+| `src/ui.ts` | HUD, ability block, coin and shop block, control legend and the selection/victory/defeat screens. Rebuilds only the parts that changed, so repeated updates do not accumulate handlers or drop a focused buy button. |
 | `src/main.ts` | Wires socket, state, input, HUD and animation frame; falls back to protocol v1 once when a pre-v2 host rejects the handshake. |
 | `tests/page.ts` | Shared harness for the browser specs: the `data-role` HUD locator, the `peer` fixture that starts and closes one scripted peer per test, the `openGame`/`selectWanderer` steps and the `snapshotOf`/`deltaOf` decoders. It holds no assertions. |
 
@@ -99,6 +102,13 @@ Run from `frontend/`:
   than assuming an equip. A v1 host and an older v2 snapshot/delta omit the field and read as
   unarmored, a delta that omits it retains the equipped item, and an explicit null alone clears
   it (this slice has no unequip, so the engine only publishes null before a purchase).
+- The active ability is published state too. `ability` is
+  `{ definition, damage, radius, cooldownTicks }` or null, and `ticksUntilAbility` is the
+  server's remaining cooldown. A v1 host and an older v2 baseline omit both and read as no
+  ability with a ready cooldown; a delta that omits `ability` retains the definition, and only
+  an explicit null clears it. `E` and the HUD button send `useAbility` with no payload, and only
+  while the published view says the ability is ready, so the page never predicts a hit, a target
+  or a cooldown.
 - The economy is server-driven as well. `coins` and `shopOffers` are optional on input, so a
   v1 view hides the shop block instead of showing a zero balance. An offer button is enabled
   from the published balance only while the offer is still in `shopOffers`, and a click sends
@@ -153,6 +163,12 @@ is also the path the v1 fallback takes.
 - The body armor offer shows the published price and effect, is bought with `Space` from the
   existing generic keyboard flow, and its HUD row survives a delta that omits `armor`, an
   explicit-null clear and a reconnect on the same run.
+- The published ability: the HUD names `Sunder` with its damage and radius, `E` sends one
+  `useAbility`, the scripted 2 damage and 180-tick cooldown replace the local view, a request
+  during the cooldown sends nothing, and a reconnect restores the ability with its remaining
+  cooldown on the same run.
+- The ability's absence: a delta that omits `ability` keeps the definition, an explicit null and
+  a legacy snapshot clear it, and a selection or terminal phase disables the button.
 - (unit) A floor change replaces the geometry, keeps one view, and rejects a delta from the
   previous floor.
 - (unit) The shared fixtures in `contracts/expedition-v2.json` decode, merge in order
@@ -161,6 +177,9 @@ is also the path the v1 fallback takes.
   satisfy the client-message types, `buyOffer` included.
 - (unit) Malformed payloads (unknown phase, weapon kind or damage, negative health, ragged
   floor, unknown actor kind, non-JSON) are rejected before they reach the client.
+- (unit) `ability` and `ticksUntilAbility` decode from a snapshot, survive a delta that omits
+  them, clear only on an explicit null, reject a malformed definition, and the `useAbility`
+  intent stays payload-free.
 
 ## Native-host route (`npm run test:native`)
 
@@ -215,12 +234,26 @@ missing binary is obvious instead of a 30-second timeout.
 ## Expedition integration test
 
 Run `npm run test:expedition` after building the native host. It launches its own processes and
-covers six routes once each (retries 0): both generated floors played with keyboard input to
+covers seven routes once each (retries 0): both generated floors played with keyboard input to
 victory, a return to selection and a second run; coins earned from defeats, the floor-one shop,
 a sharpen purchase, and the extra point of damage on the next weapon hit; the floor-one hit echo
 carried to floor two; five configured floors with `--profile` and the real shop to a victory that
-strengthens the next run; the body armor purchased, carried and reset; and a `--profile` victory
-that unlocks `vanguard` and survives a host restart, where the next run selects vanguard at
-14 HP with a single blade, no passive and a 4-damage first hit. The default seed is 2
+strengthens the next run; the body armor purchased, carried and reset; the character's `sunder`
+ability at its published 2 damage against a blade control, its cooldown blocking further
+requests, the countdown surviving a reconnect, and the floor change and new run clearing it,
+beside `vanguard` publishing none; and a `--profile` victory that unlocks `vanguard` and
+survives a host restart, where the next run selects vanguard at 14 HP with a single blade, no
+passive and a 4-damage first hit. The default seed is 2
 (`DCDC_EXPEDITION_SEED` overrides it). Set `DCDC_HOST_EXE` to the absolute binary path when building outside `build/host-agent/`. The fixed-floor route above
 uses a separately running host. Run `npm run test:browsers` once to provision Chromium.
+
+The walk presses keys on a wall clock, so machine latency bounds it. Measured against the frozen
+base-1c65f95 catalogue and the base host, one quiet run passed all six routes in 52.4 s with
+retries 0; delaying every published view by 120 ms made the walk pace y 24->26 at x=16 for
+eleven steps, enter floor two at 4 HP and die with the boss at 1 HP. Holding the route plan
+until the player steps produced the same path and the same arrival HP, so the failure is the
+stale view, not the planner; a loaded machine can lose a route that passes quiet. The ability
+route accepts either terminal phase on its last leg, because its control hit and reconnect spend
+health the reference walk does not, and every ability assertion runs before that leg. In the one
+full seven-route attempt on this machine, route 1 and the ability route both died on floor two
+(boss at 1 and 6 HP); the ability route then passed alone in 6.3 s.

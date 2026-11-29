@@ -35,4 +35,18 @@ std::optional<Hit> resolve_direct_attack(const World& world, const Attack& attac
     return std::nullopt;
 }
 
+std::vector<Id> ability_targets(const World& world, Id source, int radius) {
+    std::vector<Id> targets;
+    const auto caster = world.entities.find(source);
+    if (caster == world.entities.end() || caster->second.hp <= 0) return targets;
+    // std::map iteration is ascending entity ID, so the target order is deterministic.
+    for (const auto& entry : world.entities) {
+        if (entry.second.kind != ActorKind::enemy || entry.second.hp <= 0) continue;
+        if (tile_distance(caster->second.position, entry.second.position) <= radius) {
+            targets.push_back(entry.first);
+        }
+    }
+    return targets;
+}
+
 } // namespace dcdc

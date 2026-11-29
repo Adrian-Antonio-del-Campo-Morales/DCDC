@@ -1073,6 +1073,7 @@ dcdc::GameView expedition_floor_one(dcdc::Id tick) {
     view.weapons = expedition_weapons();
     view.active_weapon_slot = 0;
     view.player_health = 10;
+    view.ability = dcdc::AbilityView{"sunder", 2, 2, 180};
     return view;
 }
 
@@ -1188,6 +1189,7 @@ dcdc::GameView expedition_floor_two(dcdc::Id tick) {
     view.active_weapon_slot = 0;
     view.player_health = 6;
     view.coins = 7; // one sentinel and the floor-one boss fell before this capture
+    view.ability = dcdc::AbilityView{"sunder", 2, 2, 180};
     return view;
 }
 
@@ -1261,6 +1263,8 @@ dcdc::GameView expedition_defeat(dcdc::Id tick) {
     view.active_weapon_slot = 1;
     view.player_health = 0;
     view.coins = 11;
+    // The player left the view, so describe_run derives no ability; this capture never used it,
+    // so the run's countdown is still 0. Both values are the observed ones, not forced.
     return view;
 }
 
@@ -1296,6 +1300,14 @@ Json buy_message(dcdc::Id session, dcdc::Id run_id, dcdc::Id sequence, const std
                 {"runId", run_id},
                 {"seq", sequence},
                 {"intent", {{"kind", "buyOffer"}, {"offer", offer}}}};
+}
+
+Json ability_message(dcdc::Id session, dcdc::Id run_id, dcdc::Id sequence) {
+    return Json{{"type", "command"},
+                {"session", session},
+                {"runId", run_id},
+                {"seq", sequence},
+                {"intent", {{"kind", "useAbility"}}}};
 }
 
 bool upsert_hp(const Json& message, dcdc::Id id, int hp) {
@@ -1379,6 +1391,30 @@ void run_v2_codec_tests(const Json& fixture) {
               cleared_delta["view"].contains("armor") && cleared_delta["view"]["armor"].is_null(),
           "a delta clears the equipped item with an explicit null");
 
+    // The ability view and its independent cooldown travel additively: the cooldown in a delta
+    // and an explicit null clear, while an omitted ability key keeps the baseline.
+    dcdc::HostSession ability_delivery = v2_session(9, 8);
+    ability_delivery.last_sent = expedition_floor_one(22);
+    dcdc::GameView used = expedition_floor_one(25);
+    used.ticks_until_ability = 180;
+    const Json used_delta = parse(dcdc::encode_delta_v2(ability_delivery, used, 9));
+    check(used_delta["type"] == "delta" && used_delta["view"].is_object() &&
+              used_delta["view"].contains("ticksUntilAbility") &&
+              used_delta["view"]["ticksUntilAbility"] == 180 &&
+              !used_delta["view"].contains("ability"),
+          "a delta carries the ability cooldown but omits the unchanged ability");
+
+    dcdc::HostSession clearing_ability = v2_session(10, 9);
+    clearing_ability.last_sent = used;
+    dcdc::GameView none = expedition_floor_one(28);
+    none.ability.reset();
+    const Json cleared_ability = parse(dcdc::encode_delta_v2(clearing_ability, none, 10));
+    check(cleared_ability["view"].is_object() &&
+              cleared_ability["view"].contains("ability") &&
+              cleared_ability["view"]["ability"].is_null() &&
+              cleared_ability["view"]["ticksUntilAbility"] == 0,
+          "a delta clears the ability with an explicit null and zeroes its cooldown");
+
     check(parse(dcdc::encode_snapshot_v2(v2_session(39, 0), expedition_floor_two(185), 90)) ==
               fixture["floorTwo"],
           "the captured floor change re-encodes field by field");
@@ -1392,8 +1428,9 @@ void run_v2_codec_tests(const Json& fixture) {
     // v1 is byte-compatible with the first delivery: the economy fields never appear there.
     const Json v1_baseline = parse(dcdc::encode_snapshot(v2_session(1, 0), expedition_boss_down(13), 1));
     check(!v1_baseline.contains("coins") && !v1_baseline.contains("shopOffers") &&
-              !v1_baseline.contains("armor"),
-          "a v1 snapshot carries no economy or armor fields even when the view has them");
+              !v1_baseline.contains("armor") && !v1_baseline.contains("ability") &&
+              !v1_baseline.contains("ticksUntilAbility"),
+          "a v1 snapshot carries no economy, armor or ability fields even when the view has them");
     dcdc::HostSession v1_delivery = v2_session(5, 4);
     v1_delivery.last_sent = expedition_switched(10);
     const Json v1_delta = parse(dcdc::encode_delta(v1_delivery, expedition_boss_down(13), 5));
@@ -1449,6 +1486,13 @@ void run_v2_codec_tests(const Json& fixture) {
     const auto legacy_applied = apply_reference_delta(legacy_baseline, fixture["attacked"]);
     check(legacy_applied.has_value() && !legacy_applied->contains("armor"),
           "an older v2 baseline without armor stays valid and reads as unarmored");
+    Json legacy_ability_baseline = fixture["running"];
+    legacy_ability_baseline.erase("ability");
+    legacy_ability_baseline.erase("ticksUntilAbility");
+    const auto legacy_ability_applied =
+        apply_reference_delta(legacy_ability_baseline, fixture["attacked"]);
+    check(legacy_ability_applied.has_value() && !legacy_ability_applied->contains("ability"),
+          "an older v2 baseline without ability stays valid and reads as none");
     check(!apply_reference_delta(fixture["floorTwo"], fixture["staleFloorDelta"]).has_value(),
           "a delta from the previous floor is never applied to the new floor");
     check(!apply_reference_delta(fixture["running"], fixture["staleFloorDelta"]).has_value(),
@@ -1466,6 +1510,16 @@ void run_v2_codec_tests(const Json& fixture) {
     const auto exit = dcdc::decode_command(fixture["advanceFloor"].dump());
     check(exit.has_value() && std::holds_alternative<dcdc::AdvanceFloor>(exit->command),
           "the v2 floor advance decodes");
+
+    const auto use_ability = dcdc::decode_command(fixture["useAbility"].dump());
+    check(use_ability.has_value() && use_ability->run_id == 1 &&
+              std::holds_alternative<dcdc::UseAbility>(use_ability->command),
+          "the v2 useAbility intent decodes");
+    check(command_rejected(Json{{"type", "command"},
+                                {"runId", 1},
+                                {"seq", 1},
+                                {"intent", {{"kind", "useAbility"}}}}),
+          "a useAbility without a session is rejected");
 
     const auto purchase = dcdc::decode_command(fixture["buyOffer"].dump());
     check(purchase.has_value() && purchase->run_id == 1 &&
@@ -1642,7 +1696,18 @@ void run_v2_live_tests(const Json& fixture) {
         revision = (*after_buy)["revision"].get<long long>();
     }
 
-    int sequence = 5;
+    // A well-formed useAbility is transport-accepted and acknowledged; the double owns no
+    // ability, so the view stays unchanged and only the ack moves.
+    client.send(ability_message(1, 1, 5));
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    client.send(resync_message(1));
+    const auto after_ability = client.receive_matching(
+        [](const Json& message) { return message["type"] == "snapshot"; }, 3000);
+    check(after_ability.has_value() && (*after_ability)["ack"] == 5,
+          "a useAbility is consumed and acknowledged like any other transport command");
+    if (after_ability) revision = (*after_ability)["revision"].get<long long>();
+
+    int sequence = 6;
     bool boss_down = false;
     for (int attempt = 0; attempt < 8 && !boss_down; ++attempt) {
         client.send(attack_message(1, 1, sequence++, 1, 0));

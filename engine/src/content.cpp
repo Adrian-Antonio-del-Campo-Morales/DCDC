@@ -43,7 +43,8 @@ public:
         for (auto member = root_.begin(); member != root_.end(); ++member) {
             const std::string key = member.key();
             if (key != "version" && key != "actors" && key != "weapons" && key != "passives" &&
-                key != "armor" && key != "upgrades" && key != "modifiers" && key != "triggers") {
+                key != "armor" && key != "abilities" && key != "upgrades" && key != "modifiers" &&
+                key != "triggers") {
                 fail(key, "unknown field");
             }
         }
@@ -61,6 +62,7 @@ public:
         read_weapons(catalogue);
         read_passives(catalogue);
         read_armor(catalogue);
+        read_abilities(catalogue);
         read_upgrades(catalogue);
         read_actors(catalogue);
 
@@ -362,6 +364,32 @@ private:
         }
     }
 
+    // Active character abilities: one fixed-damage area action with its own cooldown. The
+    // radius is Manhattan tiles, so a diagonal neighbour is at distance 2 and included.
+    void read_abilities(Catalogue& catalogue) const {
+        const auto abilities = root_.find("abilities");
+        if (abilities == root_.end()) return;
+        if (!abilities->is_array()) fail("abilities", "expected an array of ability definitions");
+
+        for (std::size_t index = 0; index < abilities->size(); ++index) {
+            const std::string where = "abilities[" + std::to_string(index) + "]";
+            const Json& item = abilities->at(index);
+            if (!item.is_object()) fail(where, "expected an ability object");
+            reject_unknown_fields(item, where, {"id", "damage", "radius", "cooldown_ticks"});
+
+            AbilityDefinition ability;
+            ability.id = read_identifier(item, where);
+            ability.damage = read_integer(item, "damage", where, 1, 100);
+            ability.radius = read_integer(item, "radius", where, 1, 3);
+            ability.cooldown_ticks = static_cast<unsigned>(read_integer(item, "cooldown_ticks", where, 1, 600));
+
+            if (catalogue.abilities.find(ability.id) != catalogue.abilities.end()) {
+                fail(where + ".id", "duplicate ability definition '" + ability.id + "'");
+            }
+            catalogue.abilities.emplace(ability.id, ability);
+        }
+    }
+
     void read_upgrades(Catalogue& catalogue) const {
         const auto upgrades = root_.find("upgrades");
         if (upgrades == root_.end()) return;
@@ -400,7 +428,7 @@ private:
             if (actor.kind == ActorKind::player) {
                 reject_unknown_fields(item, where,
                                       {"id", "kind", "initial_hp", "weapons", "passives", "unlock",
-                                       "triggers", "modifiers"});
+                                       "ability", "triggers", "modifiers"});
             } else {
                 reject_unknown_fields(item, where,
                                       {"id", "kind", "initial_hp", "attack_damage", "attack_range",
@@ -427,6 +455,12 @@ private:
                 // Optional gate: this character is selectable only while the loaded profile
                 // holds this unlock content ID.
                 actor.unlock = read_optional_identifier(item, "unlock", where);
+                // Optional active ability, resolved against the abilities read above.
+                actor.ability = read_optional_identifier(item, "ability", where);
+                if (!actor.ability.empty() &&
+                    catalogue.abilities.find(actor.ability) == catalogue.abilities.end()) {
+                    fail(where + ".ability", "unknown ability '" + actor.ability + "'");
+                }
             } else {
                 actor.attack_damage = read_integer(item, "attack_damage", where, 1, 100);
                 actor.attack_range = read_integer(item, "attack_range", where, 1, 24);
@@ -481,6 +515,11 @@ const WeaponDefinition* find_weapon(const Catalogue& catalogue, const std::strin
 const ArmorDefinition* find_armor(const Catalogue& catalogue, const std::string& id) {
     const auto found = catalogue.armor.find(id);
     return found == catalogue.armor.end() ? nullptr : &found->second;
+}
+
+const AbilityDefinition* find_ability(const Catalogue& catalogue, const std::string& id) {
+    const auto found = catalogue.abilities.find(id);
+    return found == catalogue.abilities.end() ? nullptr : &found->second;
 }
 
 const ModifierDefinition* find_modifier(const Catalogue& catalogue, const std::string& id) {

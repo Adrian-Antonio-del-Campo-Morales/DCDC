@@ -385,6 +385,11 @@ function compareEntry(name, expected, actual) {
   compare("floor.rows", expected.floor && expected.floor.rows,
           actual.floor && actual.floor.rows, issues);
   compare("exitAvailable", expected.exitAvailable, actual.exitAvailable, issues);
+  // The ability is derived from the live player, so the defeat view carries null; the countdown
+  // is the run's own value and is never zeroed by the terminal phase. A snapshot always carries
+  // both keys, so an older entry without them only matches a replay without them.
+  compare("ability", expected.ability, actual.ability, issues);
+  compare("ticksUntilAbility", expected.ticksUntilAbility, actual.ticksUntilAbility, issues);
 
   const ids = message => message.entities.map(actor => actor.id).sort((a, b) => a - b);
   const hasPlayer = message => message.entities.some(actor => actor.id === message.playerId);

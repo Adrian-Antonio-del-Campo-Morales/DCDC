@@ -54,6 +54,12 @@ export type ShopOffer = { id: string; price: number };
  */
 export type Armor = { itemId: number; definition: string };
 
+/** The run's one active ability. `definition`, `damage`, `radius` (Manhattan tiles) and
+ * `cooldownTicks` are catalogue values published by the engine; the client never computes,
+ * scales or pays for them.
+ */
+export type Ability = { definition: string; damage: number; radius: number; cooldownTicks: number };
+
 /** The complete game state a snapshot carries. */
 export type GameView = {
   phase: GamePhase;
@@ -78,6 +84,14 @@ export type GameView = {
    * the baseline item; an explicit null in a delta clears the slot.
    */
   armor?: Armor | null;
+  /** Active ability, or null when the player has none. Absent on a v1 host or an older v2
+   * baseline and null when the run's character declares no ability. A delta omits the field
+   * when it did not change, so an omitted `ability` retains the baseline; an explicit null in a
+   * delta clears it. `undefined` and `null` both mean no ability.
+   */
+  ability?: Ability | null;
+  /** Ticks left before the ability is usable again; `0` means ready. Absent reads as 0. */
+  ticksUntilAbility?: number;
 };
 
 /** Fields every server message repeats, so a stale message is recognisable on its own. */
@@ -116,6 +130,7 @@ export type Intent =
   | { kind: "attack"; dx: number; dy: number }
   | { kind: "selectWeapon"; slot: number }
   | { kind: "buyOffer"; offer: string }
+  | { kind: "useAbility" }
   | { kind: "advanceFloor" }
   | { kind: "returnToSelection" };
 

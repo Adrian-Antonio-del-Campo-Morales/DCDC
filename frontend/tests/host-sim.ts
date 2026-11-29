@@ -1,6 +1,6 @@
 import type {
-  Armor, GameActor, GameClientMessage, GameDelta, GameIntent, GamePhase, GameSnapshot, GameView, ShopOffer,
-  Weapon,
+  Ability, Armor, GameActor, GameClientMessage, GameDelta, GameIntent, GamePhase, GameSnapshot, GameView,
+  ShopOffer, Weapon,
 } from "../src/game";
 
 /** Wire version this stand-in speaks; mirrors PROTOCOL_VERSION in src/protocol-v2.ts.
@@ -58,6 +58,9 @@ export class HostSim {
   coins?: number;
   shopOffers?: ShopOffer[];
   armor?: Armor | null;
+  /** Ability state stays absent until a run installs it, so older views stay unchanged. */
+  ability?: Ability | null;
+  ticksUntilAbility = 0;
   /** Transport hook: the peer and the demo host decide where messages go. */
   send: (message: Outbound) => void = () => undefined;
 
@@ -93,6 +96,8 @@ export class HostSim {
     this.coins = undefined;
     this.shopOffers = undefined;
     this.armor = undefined;
+    this.ability = undefined;
+    this.ticksUntilAbility = 0;
     this.nextEntityId = 1;
   }
 
@@ -124,6 +129,10 @@ export class HostSim {
     if (this.coins !== undefined) view.coins = this.coins;
     if (this.shopOffers !== undefined) view.shopOffers = this.shopOffers.map((offer) => ({ ...offer }));
     if (this.armor !== undefined) view.armor = this.armor === null ? null : { ...this.armor };
+    if (this.ability !== undefined) {
+      view.ability = this.ability === null ? null : { ...this.ability };
+      view.ticksUntilAbility = this.ticksUntilAbility;
+    }
     return view;
   }
 
@@ -174,6 +183,7 @@ export class HostSim {
       case "setMovement": this.move(intent.dx, intent.dy); return;
       case "attack": this.attack(intent.dx, intent.dy); return;
       case "selectWeapon": this.selectWeapon(intent.slot); return;
+      case "useAbility": this.useAbility(); return;
       case "returnToSelection":
         if (this.phase === "victory" || this.phase === "defeat") {
           this.resetRun();
@@ -198,6 +208,58 @@ export class HostSim {
     }
     this.tick += 3;
     this.publishDelta([{ ...player }], [], { playerHealth: this.playerHealth });
+  }
+
+  /** One published three-tick step: both cooldowns drain, like the engine's tick start. */
+  private advanceTicks(): Partial<GameView> {
+    this.tick += 3;
+    this.ticksUntilAttack = Math.max(0, this.ticksUntilAttack - 3);
+    if (this.ability === undefined) return { ticksUntilAttack: this.ticksUntilAttack };
+    this.ticksUntilAbility = Math.max(0, this.ticksUntilAbility - 3);
+    return { ticksUntilAttack: this.ticksUntilAttack, ticksUntilAbility: this.ticksUntilAbility };
+  }
+
+  /** Fixed damage inside the published Manhattan radius; the use spends the cooldown even with
+   *  no target in reach, and defeat accounting stays in this scripted finalize.
+   */
+  private useAbility(): void {
+    if (this.phase !== "running") return;
+    const ability = this.ability;
+    const player = this.player();
+    if (!ability || !player || this.ticksUntilAbility > 0) return;
+
+    const ticks = this.advanceTicks();
+    this.ticksUntilAbility = ability.cooldownTicks;
+    const view: Partial<GameView> = { ...ticks, ticksUntilAbility: this.ticksUntilAbility };
+
+    const upsert: GameActor[] = [];
+    const remove: number[] = [];
+    let bossDefeated = false;
+    for (const target of this.entities) {
+      if (target.kind !== "enemy" || target.hp === 0) continue;
+      const distance = Math.abs(target.x - player.x) + Math.abs(target.y - player.y);
+      if (distance > ability.radius) continue;
+      target.hp = Math.max(0, target.hp - ability.damage);
+      if (target.hp === 0) {
+        remove.push(target.id);
+        bossDefeated = bossDefeated || target.boss;
+      } else {
+        upsert.push({ ...target });
+      }
+    }
+    this.entities = this.entities.filter((actor) => !remove.includes(actor.id));
+
+    if (bossDefeated && this.floorId === 2) {
+      this.phase = "victory";
+      this.exitAvailable = false;
+      this.publishSnapshot();
+      return;
+    }
+    if (bossDefeated || !this.entities.some((actor) => actor.kind === "enemy")) {
+      this.exitAvailable = true;
+      view.exitAvailable = true;
+    }
+    this.publishDelta(upsert, remove, view);
   }
 
   private player(): GameActor | null {
@@ -233,6 +295,9 @@ export class HostSim {
     this.weapons = LOADOUT.map((weapon) => ({ ...weapon }));
     this.activeWeaponSlot = 0;
     this.playerHealth = 10;
+    // The wanderer is the character with the catalogue ability; vanguard has none.
+    this.ability = { definition: "sunder", damage: 2, radius: 2, cooldownTicks: 180 };
+    this.ticksUntilAbility = 0;
     this.tick = 1;
     this.publishSnapshot();
   }
@@ -242,17 +307,16 @@ export class HostSim {
     if (Math.abs(dx) + Math.abs(dy) !== 1) return;
     const player = this.player();
     if (!player) return;
-    this.tick += 3;
-    this.ticksUntilAttack = Math.max(0, this.ticksUntilAttack - 3);
+    const ticks = this.advanceTicks();
     const x = player.x + dx;
     const y = player.y + dy;
     if (this.blocked(x, y, player.id)) {
-      this.publishDelta([], [], { ticksUntilAttack: this.ticksUntilAttack });
+      this.publishDelta([], [], ticks);
       return;
     }
     player.x = x;
     player.y = y;
-    this.publishDelta([{ ...player }], [], { ticksUntilAttack: this.ticksUntilAttack });
+    this.publishDelta([{ ...player }], [], ticks);
   }
 
   private attack(dx: number, dy: number): void {
@@ -262,8 +326,9 @@ export class HostSim {
     const player = this.player();
     if (!weapon || !player) return;
 
-    this.tick += 3;
+    const ticks = this.advanceTicks();
     this.ticksUntilAttack = weapon.cooldownTicks;
+    ticks.ticksUntilAttack = this.ticksUntilAttack;
 
     let target: GameActor | null = null;
     for (let step = 1; step <= weapon.range; step += 1) {
@@ -279,7 +344,7 @@ export class HostSim {
     }
 
     if (!target) {
-      this.publishDelta([], [], { ticksUntilAttack: this.ticksUntilAttack });
+      this.publishDelta([], [], ticks);
       return;
     }
 
@@ -303,10 +368,7 @@ export class HostSim {
     } else {
       upsert = [{ ...target }];
     }
-    this.publishDelta(upsert, remove, {
-      ticksUntilAttack: this.ticksUntilAttack,
-      exitAvailable: this.exitAvailable,
-    });
+    this.publishDelta(upsert, remove, { ...ticks, exitAvailable: this.exitAvailable });
   }
 
   private selectWeapon(slot: number): void {
@@ -332,6 +394,8 @@ export class HostSim {
     this.rows = [...FLOOR_TWO];
     this.tick += 3;
     this.ticksUntilAttack = 0;
+    // A floor transition clears the ability cooldown, exactly like the engine.
+    this.ticksUntilAbility = 0;
     this.exitAvailable = false;
     this.entities = [
       {

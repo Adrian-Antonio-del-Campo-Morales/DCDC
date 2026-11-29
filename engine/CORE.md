@@ -99,6 +99,7 @@ inline, `2` and `4` evaluate the same partitions on worker threads.
 | `SelectWeapon{slot}` | Choose a weapon slot, zero-based | Ignored for an empty or out-of-range slot |
 | `AdvanceFloor{}` | Leave through the exit | Ignored unless the run is running and the current floor's boss is defeated |
 | `BuyOffer{offer}` | Buy one shop offer by id | Ignored when the shop is closed, the offer is unknown or already bought, or the balance is short |
+| `UseAbility{}` | Use the character's active ability | Ignored outside `running`, by a character without an ability, and while its independent cooldown is still running |
 | `ReturnToSelection{}` | Leave a finished expedition | Ignored while the run is still running; the next selection allocates a new run |
 
 Directions are integer tiles from the top left, `x` right and `y` down. Melee weapons hit the
@@ -106,7 +107,14 @@ adjacent tile; ranged weapons hit the first live enemy on the ray, stopping at w
 the weapon range. Damage is the weapon damage plus the player's passive bonuses, the run's
 sharpen bonus and the permanent upgrade bonus read from the profile. An attack sets the active
 weapon's cooldown, which is decremented once per tick, so `cooldown_ticks` is the number of
-ticks until the next attack.
+ticks until the next attack. The character ability is separate: it resolves in the same combat
+phase after the player's weapon attacks, deals exactly its catalogue `damage` to every live
+enemy within `radius` Manhattan tiles in ascending entity ID (diagonals included, distance 3
+excluded) with an empty damage build, and sets its own `cooldown_ticks` when it resolves.
+Readiness is checked there, after that tick's decrement, exactly like the weapon cadence, so
+it is usable again exactly `cooldown_ticks` ticks after a use. No weapon, passive, sharpen,
+profile or armor bonus applies to it; the actor's hit and defeat triggers, defeat coins and
+finalization still run through the shared effects path.
 
 ### Public view
 
@@ -122,6 +130,11 @@ ticks until the next attack.
 * `active_weapon_slot`: selected slot, `-1` when the player holds no weapon;
 * `player_health`: convenience copy of the player's current hit points;
 * `ticks_until_attack`: cadence remaining, `0` when an attack is allowed;
+* `ability`: the character's active ability as `{definition, damage, radius, cooldown_ticks}`,
+  empty for a character without one. It is independent of the weapon and published in every
+  phase;
+* `ticks_until_ability`: the ability's own cadence remaining, `0` when it may be used; it
+  resets with a floor transition and a new run;
 * `exit_available`: true once the floor boss is dead; `AdvanceFloor` is accepted while the
   run is still running (the second boss ends it in victory);
 * `coins`: the run's balance; zero in selection and at the start of every run;
@@ -178,7 +191,8 @@ modules:
   `EnemyIntent` (attack, or one dominant-axis step on the sixth-tick enemy cadence).
 * `engine/src/combat.cpp`: `resolve_direct_attack` checks the live source, cardinal direction,
   walls and the first live enemy on the ray within the weapon reach, then returns a `Hit`
-  carrying the catalogue base damage.
+  carrying the catalogue base damage. `ability_targets` returns the live enemies within a
+  Manhattan radius in ascending entity ID for the character ability.
 * `engine/src/effects.cpp`: `resolve_effects` owns every health change. It applies the flat
   adjustments, the catalogue multipliers and the FIFO trigger queue; see
   [Effects and damage](#effects-and-damage).
@@ -229,10 +243,13 @@ of the tick and ends the run in `Phase::defeat`; later steps accept only `Return
 ## Expedition rules
 
 * Fixed tick order: 1 input (commands in the supplied order, weapon selection applied before
-  attacks), 2 enemy decisions against one frozen tick-start snapshot, 3 movement in ascending
-  actor ID (player is ID 1, so the player moves first and contested tiles resolve to the lower
-  ID), 4 combat by actor ID then intention order, 5 finalize: remove defeated entities, mark
-  the boss defeat, evaluate the exit and the run outcome once.
+  attacks, one ability request remembered while it is ready), 2 enemy decisions against one
+  frozen tick-start snapshot, 3 movement in ascending actor ID (player is ID 1, so the player
+  moves first and contested tiles resolve to the lower ID), 4 combat: player attacks in
+  intention order, then the ability by ascending target ID, then enemy attacks by actor ID,
+  5 finalize: remove defeated entities, mark the boss defeat, evaluate the exit and the run
+  outcome once. A resolver content failure after the attacks or the ability aborts the run the
+  same way.
 * Enemies decide individually: attack when the player is within `attack_range` and their
   cooldown is ready, otherwise step toward the player along the dominant axis on every sixth
   tick. Enemy attacks are re-checked against positions and cooldowns at resolution time, so a
@@ -257,7 +274,8 @@ of the tick and ends the run in `Phase::defeat`; later steps accept only `Return
 
 `engine/src/content.cpp` reads `catalogue.json` from `SimulationConfig::content_directory`
 with `nlohmann::json` and rejects invalid data with the file and field. The format is
-documented in `data/README.md`. The passive `keen_edge` adds a flat damage bonus to the
+documented in `data/README.md`. The one active ability, `sunder` (fixed 2 damage, Manhattan radius 2, 180-tick cooldown), is
+declared by the `wanderer`; `vanguard` declares none. The passive `keen_edge` adds a flat damage bonus to the
 holder's attacks; the native suite runs the same attack with and without it and compares the
 target's health. The optional top-level `armor` array defines body pieces; the shipped
 `spiked_vest` carries the flat `spiked_plate` modifier (+1 damage). The shop sells it once per
@@ -328,6 +346,13 @@ The native suite covers, in one executable:
   accepted purchase auto-equips item 3, its installed modifier adds its documented point to
   both weapon slots (5 becomes 6 for blade plus `keen_edge`), it carries across the floor
   change, a new run starts unarmored and can buy it again;
+* the active ability: target selection is live-only and ID-ordered, distance 2 with diagonals
+  is hit while distance 3 is not, exactly 2 damage is applied despite `keen_edge`, a request
+  179 ticks after a use is rejected while the one on tick 180 is accepted, so the period is
+  exactly 180 ticks, the use still fires with no target in radius,
+  an actor's own `hit_echo` trigger and the defeat coin/exit finalization run, the cooldown
+  resets with the floor and a new run, terminal phases ignore it, and `vanguard` publishes no
+  ability;
 * permanent progression: no profile without a path, the fixture never opening one, an earned
   victory surviving a restart and applying from the first hit, run keys unique across runs,
   and a failed commit keeping the run and retrying the same grant;
@@ -374,9 +399,10 @@ page is pending host work:
   the publication falls back to a snapshot, so both terminal phases reach the client as a full
   baseline instead of a changed field.
 * v2 snapshots also carry `weapons`, `activeWeaponSlot`, `playerHealth`, `ticksUntilAttack`,
-  `exitAvailable`, `coins`, `shopOffers` and `boss` on every actor; v2 deltas carry only the
-  fields that changed and send `view: null` when none did. `decode_command` accepts `attack`,
-  `selectWeapon`, `advanceFloor`, `buyOffer` and `returnToSelection` alongside the v1 intents.
+  `ability`, `ticksUntilAbility`, `exitAvailable`, `coins`, `shopOffers` and `boss` on every
+  actor; v2 deltas carry only the fields that changed and send `view: null` when none did.
+  `decode_command` accepts `attack`, `selectWeapon`, `advanceFloor`, `buyOffer`, `useAbility`
+  and `returnToSelection` alongside the v1 intents.
 * protocol v1 still reports every non-selection phase as `"running"` and omits the new fields.
   That is deliberate, not pending work: v1 is accepted only on the fixture host, which has no
   loadout, exit or terminal phase. `engine/HOST.md`, `docs/protocol-v2.md` and
@@ -394,8 +420,9 @@ loop, `host_tests.cpp` through the WebSocket host), with no dependency on either
   Its run-local shop offers healing, a weapon damage bonus and the one body armor piece.
   Further unlocked characters and the larger catalogue remain for another milestone.
 * Enemy AI is a greedy step with one perpendicular fallback, not a path search.
-* One body armor piece (`spiked_vest`) is implemented end to end. Abilities and the rest of
-  the armor catalogue (the design target is 50 pieces) remain for another milestone. Apart
+* One body armor piece (`spiked_vest`) and one active ability (`sunder`) are implemented end
+  to end. The rest of the armor catalogue (the design target is 50 pieces), further abilities
+  and ability slots remain for another milestone. Apart
   from the `hit_echo` and `spiked_vest` shop offers, acquisition is not implemented: no
   expedition reward or drop grants a modifier or trigger, so a shipped definition runs only
   where an actor, weapon, passive or the equipped body item references it.

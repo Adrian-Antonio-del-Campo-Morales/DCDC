@@ -27,4 +27,8 @@ struct Hit {
 // in between. Return the hit, or nothing when the attack is not eligible.
 std::optional<Hit> resolve_direct_attack(const World& world, const Attack& attack,
                                          const WeaponDefinition& weapon);
+// Every live enemy within `radius` Manhattan tiles of `source`, in ascending entity ID order.
+// Walls and line of sight are ignored: the ability is an area effect around the caster, and the
+// caller re-checks each target's liveness at its own resolution time.
+std::vector<Id> ability_targets(const World& world, Id source, int radius);
 } // namespace dcdc

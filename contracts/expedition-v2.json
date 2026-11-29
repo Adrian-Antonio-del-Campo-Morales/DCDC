@@ -5,6 +5,7 @@
     "status": "checked by the host codec tests; floorTwo, victory and defeat are captured from the real engine",
     "checked_by": "engine/tests/host_tests.cpp compares these messages with encode_snapshot_v2 and encode_delta_v2",
     "same_shape_as": "engine/include/simulation.hpp GameView (owner: the core agent)",
+    "ability": "ability is the active character ability or null and ticksUntilAbility is its independent remaining cooldown, both always present in a v2 snapshot and present in a delta view only when they changed; a v1 message never carries them. A missing key in an older v2 baseline means no ability and a zero cooldown; an explicit null clears it. The catalogue values travel with the ability so the client never derives damage, radius or cadence. A defeat view has no live player, so it publishes null and keeps the run's remaining countdown",
     "economy": "coins and shopOffers are part of every v2 snapshot and travel in a delta view only when they change; a v1 message never carries them. Coin totals of the captured entries were observed in a capture replay; a wall-clock walk varies by a sentinel or two",
     "armor": "armor is the equipped body item or null, always present in a v2 snapshot and present in a delta view only when it changed; a v1 message never carries it. In a snapshot a missing key means unarmored; in a delta an omitted key retains the baseline item and an explicit null clears it"
   },
@@ -16,7 +17,7 @@
     "bossDefeated": "host codec; describes the boss leaving the view and the exit opening",
     "floorTwo": "captured from dcdc_host.exe with the real engine, seed 2, tick 185; replayed by node engine/tools/capture-expedition.mjs; coins observed in that replay",
     "victory": "captured from dcdc_host.exe with the real engine, seed 2, tick 329; replayed by node engine/tools/capture-expedition.mjs; coins follow the same run (floor-one balance plus the floor-two boss)",
-    "defeat": "captured from dcdc_host.exe with the real engine, seed 8, tick 277; replayed by node engine/tools/capture-expedition.mjs; coins observed in that replay",
+    "defeat": "captured from dcdc_host.exe with the real engine, seed 8, tick 277; replayed by node engine/tools/capture-expedition.mjs; coins and the null ability with a zero countdown (this run never uses it) observed in that replay",
     "armored": "host codec; a reconnect baseline after the body armor was bought and auto-equipped",
     "armorBought": "host codec; the generic buyOffer purchase travels as the balance, the withdrawn offer and the equipped item",
     "staleFloorDelta": "negative example: a client must reject it, the host never sends it"
@@ -90,6 +91,15 @@
       "offer": "sharpen"
     }
   },
+  "useAbility": {
+    "type": "command",
+    "session": 1,
+    "runId": 1,
+    "seq": 7,
+    "intent": {
+      "kind": "useAbility"
+    }
+  },
   "selection": {
     "type": "snapshot",
     "session": 1,
@@ -112,7 +122,9 @@
     "exitAvailable": false,
     "coins": 0,
     "shopOffers": [],
-    "armor": null
+    "armor": null,
+    "ability": null,
+    "ticksUntilAbility": 0
   },
   "running": {
     "type": "snapshot",
@@ -189,7 +201,14 @@
     "exitAvailable": false,
     "coins": 0,
     "shopOffers": [],
-    "armor": null
+    "armor": null,
+    "ability": {
+      "definition": "sunder",
+      "damage": 2,
+      "radius": 2,
+      "cooldownTicks": 180
+    },
+    "ticksUntilAbility": 0
   },
   "attacked": {
     "type": "delta",
@@ -364,7 +383,14 @@
     "armor": {
       "itemId": 3,
       "definition": "spiked_vest"
-    }
+    },
+    "ability": {
+      "definition": "sunder",
+      "damage": 2,
+      "radius": 2,
+      "cooldownTicks": 180
+    },
+    "ticksUntilAbility": 0
   },
   "armorBought": {
     "type": "delta",
@@ -527,7 +553,14 @@
     "exitAvailable": false,
     "coins": 7,
     "shopOffers": [],
-    "armor": null
+    "armor": null,
+    "ability": {
+      "definition": "sunder",
+      "damage": 2,
+      "radius": 2,
+      "cooldownTicks": 180
+    },
+    "ticksUntilAbility": 0
   },
   "staleFloorDelta": {
     "type": "delta",
@@ -671,7 +704,14 @@
     "exitAvailable": false,
     "coins": 12,
     "shopOffers": [],
-    "armor": null
+    "armor": null,
+    "ability": {
+      "definition": "sunder",
+      "damage": 2,
+      "radius": 2,
+      "cooldownTicks": 180
+    },
+    "ticksUntilAbility": 0
   },
   "defeat": {
     "type": "snapshot",
@@ -792,6 +832,8 @@
     "exitAvailable": false,
     "coins": 11,
     "shopOffers": [],
-    "armor": null
+    "armor": null,
+    "ability": null,
+    "ticksUntilAbility": 0
   }
 }

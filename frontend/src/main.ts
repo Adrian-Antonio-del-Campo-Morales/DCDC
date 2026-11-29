@@ -69,6 +69,10 @@ export function startClient(page: Document, url: string): () => void {
         return (state.shopOffers ?? []).some((offer) => offer.id === intent.offer);
       case "advanceFloor":
         return state.exitAvailable;
+      case "useAbility":
+        // Targeting, damage and the cooldown stay in the engine; this only declines a request
+        // the published view already says would be ignored.
+        return state.ability != null && (state.ticksUntilAbility ?? 0) === 0;
     }
   };
 

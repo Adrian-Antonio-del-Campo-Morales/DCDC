@@ -219,6 +219,24 @@ bool same_armor(const std::optional<ArmorView>& left, const std::optional<ArmorV
     return left->item_id == right->item_id && left->definition == right->definition;
 }
 
+// The character ability is published with its catalogue values; the client never derives them.
+Json ability_json(const std::optional<AbilityView>& ability) {
+    if (!ability) return Json(nullptr);
+    Json value;
+    value["definition"] = ability->definition;
+    value["damage"] = ability->damage;
+    value["radius"] = ability->radius;
+    value["cooldownTicks"] = ability->cooldown_ticks;
+    return value;
+}
+
+bool same_ability(const std::optional<AbilityView>& left, const std::optional<AbilityView>& right) {
+    if (left.has_value() != right.has_value()) return false;
+    if (!left) return true;
+    return left->definition == right->definition && left->damage == right->damage &&
+           left->radius == right->radius && left->cooldown_ticks == right->cooldown_ticks;
+}
+
 const ActorView* find_actor(const std::vector<ActorView>& actors, Id id) {
     for (const ActorView& actor : actors) {
         if (actor.id == id) return &actor;
@@ -282,6 +300,8 @@ Json snapshot_message(const HostSession& session, const GameView& current, Id re
     message["coins"] = current.coins;
     message["shopOffers"] = shop_offers_json(current.shop_offers);
     message["armor"] = armor_json(current.armor);
+    message["ability"] = ability_json(current.ability);
+    message["ticksUntilAbility"] = current.ticks_until_ability;
     return message;
 }
 
@@ -324,6 +344,9 @@ Json delta_message(const HostSession& session, const GameView& current, Id revis
     if (base.ticks_until_attack != current.ticks_until_attack) {
         view["ticksUntilAttack"] = current.ticks_until_attack;
     }
+    if (base.ticks_until_ability != current.ticks_until_ability) {
+        view["ticksUntilAbility"] = current.ticks_until_ability;
+    }
     if (base.exit_available != current.exit_available) {
         view["exitAvailable"] = current.exit_available;
     }
@@ -338,6 +361,11 @@ Json delta_message(const HostSession& session, const GameView& current, Id revis
     // The equipped body item travels only when it changed, like every other view field.
     if (!same_armor(base.armor, current.armor)) {
         view["armor"] = armor_json(current.armor);
+    }
+    // The ability identity only changes with a new player, but the codec can still clear it
+    // with an explicit null; an omitted field retains the baseline value.
+    if (!same_ability(base.ability, current.ability)) {
+        view["ability"] = ability_json(current.ability);
     }
     message["view"] = view.empty() ? Json(nullptr) : view;
     return message;
@@ -429,6 +457,10 @@ std::optional<QueuedCommand> decode_command_message(const Json& message) {
     }
     if (intent_kind == "advanceFloor") {
         queued.command = AdvanceFloor{};
+        return queued;
+    }
+    if (intent_kind == "useAbility") {
+        queued.command = UseAbility{};
         return queued;
     }
     if (intent_kind == "buyOffer") {
@@ -944,9 +976,11 @@ void LocalHost::handle_command(Id connection, QueuedCommand command) {
 
     SessionState& state = session->second;
     if (command.session != state.session.id) return;
-    // v1 has no economy, so a v2-only intent is refused there exactly like an unknown kind and
-    // the v1 contract stays unchanged.
-    if (state.version < kProtocolV2 && std::holds_alternative<BuyOffer>(command.command)) {
+    // v1 has no economy or abilities, so a v2-only intent is refused there exactly like an
+    // unknown kind and the v1 contract stays unchanged.
+    if (state.version < kProtocolV2 &&
+        (std::holds_alternative<BuyOffer>(command.command) ||
+         std::holds_alternative<UseAbility>(command.command))) {
         send_error(connection, "invalidMessage");
         return;
     }

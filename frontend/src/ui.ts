@@ -1,5 +1,5 @@
 import type { GameIntent, GameSnapshot, GameView, ShopOffer, Weapon } from "./game";
-import { activeWeaponOf, bossOf, equippedArmorOf, labelFor, playerOf } from "./game";
+import { abilityOf, activeWeaponOf, bossOf, equippedArmorOf, labelFor, playerOf } from "./game";
 
 type Layout = {
   status: HTMLElement;
@@ -15,6 +15,9 @@ type Layout = {
   healthTrack: HTMLElement;
   weapon: HTMLElement;
   armor: HTMLElement;
+  ability: HTMLElement;
+  abilityState: HTMLElement;
+  abilityButton: HTMLButtonElement;
   weapons: HTMLElement;
   shop: HTMLElement;
   coins: HTMLElement;
@@ -190,6 +193,30 @@ function createLayout(root: HTMLElement, emit: (intent: GameIntent) => void): La
   weapons.dataset.role = "weapons";
   armory.body.append(weaponLine, armorLine, weapons);
 
+  // The ability block is server-driven like the rest: the definition and its numbers come from
+  // the published view, the cooldown is the published countdown, and the button only asks for a
+  // use the view already allows. It is built once, so its handler survives every update.
+  const abilityBlock = section(doc, "Ability");
+  abilityBlock.element.dataset.block = "ability";
+  const abilityLine = doc.createElement("p");
+  abilityLine.className = "ability";
+  const ability = doc.createElement("span");
+  ability.dataset.role = "ability";
+  ability.textContent = "None";
+  abilityLine.append(ability);
+  const abilityButton = doc.createElement("button");
+  abilityButton.type = "button";
+  abilityButton.className = "ability__button";
+  abilityButton.dataset.role = "ability-button";
+  abilityButton.textContent = "Use ability (E)";
+  abilityButton.disabled = true;
+  abilityButton.addEventListener("click", () => emit({ kind: "useAbility" }));
+  const abilityState = doc.createElement("span");
+  abilityState.className = "ability__state";
+  abilityState.dataset.role = "ability-state";
+  abilityState.textContent = "None";
+  abilityBlock.body.append(abilityLine, abilityButton, abilityState);
+
   const supply = section(doc, "Shop");
   supply.element.dataset.block = "shop";
   const coinsLine = doc.createElement("p");
@@ -236,6 +263,7 @@ function createLayout(root: HTMLElement, emit: (intent: GameIntent) => void): La
     ["WASD / arrows", "Move"],
     ["Space or J", "Attack in the facing direction"],
     ["1 / 2 or Q", "Switch weapon"],
+    ["E", "Use the active ability when it is ready"],
     ["Enter or F", "Use the exit when it opens"],
   ] as const) {
     const item = doc.createElement("li");
@@ -250,13 +278,14 @@ function createLayout(root: HTMLElement, emit: (intent: GameIntent) => void): La
   // Vitals, loadout, objective and controls come first: they stay on screen in small
   // windows, while the diagnostic details sink to the bottom.
   expedition.element.classList.add("block--details");
-  panel.append(header, vitals.element, armory.element, supply.element, objective.element, controls.element,
-               expedition.element);
+  panel.append(header, vitals.element, armory.element, abilityBlock.element, supply.element,
+               objective.element, controls.element, expedition.element);
   root.append(panel);
 
   const layout: Layout = {
     status, phase, session, run, floor, tick, player, tile,
-    health, healthBar, healthTrack, weapon, armor, weapons, shop: supply.element, coins, shopOffers, shopHint,
+    health, healthBar, healthTrack, weapon, armor, ability, abilityState, abilityButton, weapons,
+    shop: supply.element, coins, shopOffers, shopHint,
     attack, exit, boss, threats,
   };
   layouts.set(root, layout);
@@ -461,6 +490,23 @@ export function renderUI(root: HTMLElement, screen: HTMLElement, view: GameSnaps
     layout.weapons.replaceChildren();
     layout.weapons.dataset.list = "";
   }
+
+  // The ability's availability is the server's: no definition, a non-running phase, a published
+  // cooldown or a lost socket all disable the button instead of hiding it, so the HUD and the
+  // keyboard gate never disagree.
+  const ability = view ? abilityOf(view) : null;
+  const cooldown = Math.max(0, view?.ticksUntilAbility ?? 0);
+  layout.ability.textContent = ability
+    ? `${labelFor(ability.definition)} — ${ability.damage} dmg, radius ${ability.radius}`
+    : "None";
+  layout.abilityButton.disabled = !(ability !== null && view?.phase === "running" && cooldown === 0 &&
+    status === "connected");
+  layout.abilityState.textContent = !ability
+    ? "None"
+    : status !== "connected" ? "Disconnected"
+      : view?.phase !== "running" ? "Unavailable"
+        : cooldown > 0 ? `Recovering (${cooldown})`
+          : "Ready";
 
   renderShop(layout, view);
 

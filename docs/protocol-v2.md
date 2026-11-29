@@ -49,6 +49,7 @@ run id afterwards; the host compares it with the run it currently holds.
 | `attack` | `{"kind":"attack","dx":0,"dy":1}` | exactly one cardinal direction; the engine resolves the target from the active weapon |
 | `selectWeapon` | `{"kind":"selectWeapon","slot":1}` | a loadout slot of the player; out-of-range slots are ignored by the engine |
 | `buyOffer` | `{"kind":"buyOffer","offer":"bandage"}` | any non-empty offer id; one that is not in `shopOffers`, or that the run cannot afford, is ignored by the engine |
+| `useAbility` | `{"kind":"useAbility"}` | the run is still `running`, the character declares an ability and `ticksUntilAbility` is 0; otherwise the intent is consumed with no effect |
 | `returnToSelection` | `{"kind":"returnToSelection"}` | victory or defeat; publish a selection snapshot, allocate a new run ID on the next selection |
 | `advanceFloor` | `{"kind":"advanceFloor"}` | the run is still `running` and the floor boss is defeated (`exitAvailable`) |
 
@@ -56,7 +57,8 @@ The host rejects a malformed envelope (missing or non-integer `session`/`seq`, m
 unknown intent kind, diagonal or non-unit movement, non-cardinal attack, a negative slot or one
 above 31, or a `buyOffer` without a non-empty string `offer`) with `invalidMessage`.
 An intent the engine ignores is still consumed and acknowledged: acceptance means "delivered to
-the tick", never "had an effect".
+the tick", never "had an effect". `useAbility` is v2-only: a v1 session answers it with
+`invalidMessage` and leaves it out of the batch, exactly like `buyOffer`.
 
 ## Server to client
 
@@ -81,7 +83,9 @@ A complete baseline. `contracts/expedition-v2.json` `selection`, `running`, `flo
     { "slot": 1, "definition": "wand", "kind": "ranged", "damage": 2, "range": 5, "cooldownTicks": 18 }
   ],
   "activeWeaponSlot": 0, "playerHealth": 10, "ticksUntilAttack": 0, "exitAvailable": false,
-  "coins": 0, "shopOffers": [], "armor": null
+  "coins": 0, "shopOffers": [], "armor": null,
+  "ability": { "definition": "sunder", "damage": 2, "radius": 2, "cooldownTicks": 180 },
+  "ticksUntilAbility": 0
 }
 ```
 
@@ -101,6 +105,8 @@ A complete baseline. `contracts/expedition-v2.json` `selection`, `running`, `flo
 | `activeWeaponSlot` | Selected slot, `-1` without a weapon |
 | `playerHealth` | The player's hit points, `0` without a run |
 | `ticksUntilAttack` | Ticks left before the next attack with the active weapon, `0` when ready |
+| `ability` | The character's active ability `{"definition":"sunder","damage":2,"radius":2,"cooldownTicks":180}`, or `null` for a character without one. `damage` is fixed and never includes weapon, passive, sharpen, profile or armor bonuses; `radius` is Manhattan tiles; the client derives none of these values. A defeat view has no live player, so it publishes `null` and keeps the run's remaining countdown. In a snapshot a missing key means no ability; in a delta an omitted key retains the baseline value and an explicit `null` clears it |
+| `ticksUntilAbility` | Ticks left before the ability may be used again, `0` when ready. It starts at `cooldownTicks` when a use resolves, decays once per tick, and resets on a floor transition and a new run. A missing key in an older v2 baseline reads as `0` |
 | `exitAvailable` | True once the floor boss is defeated; `advanceFloor` is then accepted while the run is still `running` |
 | `coins` | Coins this run has earned: `0` at the start, carried between floors, reset by a new run |
 | `shopOffers` | `[{"id":"bandage","price":4}]` the shop sells right now; `[]` outside the shop window, and independent of what the run can afford |
@@ -127,8 +133,10 @@ A delta carries the actors that changed and only the view fields that changed. `
 * `upsert` holds complete actor records (never partial), `remove` holds ids that left the view.
   A dead enemy, a boss included, leaves through `remove`.
 * `view` is `null` when only actors changed. It carries `weapons`, `activeWeaponSlot`,
-  `playerHealth`, `ticksUntilAttack`, `exitAvailable`, `coins`, `shopOffers` and `armor`, and
-  only the ones that changed; an omitted field keeps its previous value. `armor` changes once,
+  `playerHealth`, `ticksUntilAttack`, `ability`, `ticksUntilAbility`, `exitAvailable`, `coins`,
+  `shopOffers` and `armor`, and only the ones that changed; an omitted field keeps its previous
+  value. `ability` only changes with a new player in this slice, but the codec can still clear
+  it with an explicit `null`. `armor` changes once,
   from `null` to the equipped item, and is omitted while unchanged, because this slice has no
   unequip; the codec can still express an explicit `null` clear if a later path removes the
   item. Nothing else travels in `view`:
@@ -176,10 +184,10 @@ window, or for one the run cannot afford does nothing: the command is still cons
 acknowledged, exactly like any other engine-side no-op, and the next publication carries the
 unchanged balance. Nothing is spent optimistically.
 
-Protocol v1 has no economy and no equipment metadata. Its snapshots and deltas carry neither
-the economy fields nor `armor`, and a `buyOffer` on a v1 session is answered with
-`invalidMessage` and left out of the batch, so the v1 contract is unchanged in both
-directions. A client reading an older v2 entry that lacks `coins`, `shopOffers` or `armor` must
+Protocol v1 has no economy, no equipment metadata and no abilities. Its snapshots and deltas
+carry neither the economy fields, `armor`, `ability` nor `ticksUntilAbility`, and a `buyOffer`
+or `useAbility` on a v1 session is answered with `invalidMessage` and left out of the batch, so
+the v1 contract is unchanged in both directions. A client reading an older v2 entry that lacks `coins`, `shopOffers` or `armor` must
 treat them as absent rather than guess a balance or an equipped item; a missing `armor` in a
 snapshot means unarmored, while an omitted `armor` in a delta keeps the baseline item.
 

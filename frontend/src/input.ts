@@ -86,6 +86,14 @@ export function bindControls(target: Window, emit: (action: InputAction) => void
       emit({ kind: "cycleWeapon" });
       return;
     }
+    if (key === "e") {
+      // One request per press: the auto-repeat of a held key never asks the engine again, and
+      // whether a request is accepted at all is still the published cooldown's decision.
+      event.preventDefault();
+      if (event.repeat) return;
+      emit({ kind: "useAbility" });
+      return;
+    }
     if (key === "enter" || key === "f") {
       event.preventDefault();
       if (event.repeat) return;
