@@ -38,6 +38,7 @@
 #else
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <unistd.h> // ::rmdir
 #endif
 
 #ifndef DCDC_DATA_DIR
@@ -3521,6 +3522,18 @@ ReplayStep replay_fact(const dcdc::TestLiveState& live) {
     return fact;
 }
 
+// Optional cross-platform artifact: DCDC_REPLAY_TRACE names an explicit output file, and the
+// already-computed canonical records are written in binary mode so every platform
+// emits LF. Unset means no write, and the caller owns the path (an ignored build directory).
+void write_replay_trace(const std::vector<std::string>& states) {
+    const char* path = std::getenv("DCDC_REPLAY_TRACE");
+    if (path == nullptr || *path == '\0') return;
+    std::ofstream output(path, std::ios::out | std::ios::binary | std::ios::trunc);
+    for (const std::string& state : states) output << state << '\n';
+    output.close();
+    CHECK(output.good());
+}
+
 struct ReplayResult {
     std::vector<std::string> states;
     std::vector<ReplayStep> facts;
@@ -3736,6 +3749,10 @@ void test_replay_of_one_thousand_actions() {
                   << concurrent_mismatch << "\n  one:  " << a.states[concurrent_mismatch]
                   << "\n  four: " << c.states[concurrent_mismatch] << "\n";
     }
+
+    // Opt-in artifact for the cross-platform byte comparison: the same strings already compared
+    // here, never a re-serialization from the view or a hash summary.
+    write_replay_trace(a.states);
 
     std::set<std::string> distinct;
     std::size_t running = 0;

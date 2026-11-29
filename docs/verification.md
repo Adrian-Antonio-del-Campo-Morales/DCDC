@@ -300,6 +300,23 @@ performance measurement; 1000 timeline entries, one command batch each, is the d
 criterion, not the 10,000 campaign or a benchmark; and the seam is internal test support that
 production and host code must not call.
 
+#### Cross-platform artifact (2026-11-29)
+
+The same focused 1000-action tape was replayed at `f6d8347` on Windows (GCC 15.2.0, MSYS2,
+`build/ranged-host`) and Linux (Ubuntu 20.04 on WSL2, GCC 9.4.0, the core-only standalone driver
+over `engine/core.cmake`). The test writes the canonical states it already compared to one file
+only when `DCDC_REPLAY_TRACE` names it: the export is off by default, binary and LF-framed, and
+serializes the computed full states rather than the published view or a hash summary. Both runs
+exited 0 with identical counters (1000 entries, 977/3/20, 974/975, 33 blocked moves, controls at
+242/297/297); both single- and four-participant comparisons were retained. The two traces are
+924,933 bytes with 1000 `tick` records and no CR byte, and `cmp` reports them byte-identical
+(SHA-256 `40012113d7ccd6332b0d817b015679415cf41a97e0198210df1e7eb45f17de04`), so all 1000 states
+match. The Linux build uses the test's own `#include <unistd.h>` for POSIX `::rmdir`; the earlier
+forced `-include unistd.h` flag is gone. Limits: one machine pair, tape and seed; the Linux
+runtime SQLite 3.31.1 differs from the 3.52.0 compile-time header, but this tape configures no
+profile, so SQLite, network and reconnect are untouched; no host Linux build, benchmark,
+10,000-floor campaign or browser run was performed.
+
 ### Performance
 
 One comparable pair on the 100-actor synthetic fixture (seed `20261128`, 1,000 measured ticks,
