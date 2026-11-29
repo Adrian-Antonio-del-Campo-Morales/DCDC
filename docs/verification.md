@@ -43,10 +43,10 @@ against an independent reference and all 1,000 executed through the production a
 8,047 operations, with the hand and integration entries green beside the campaign in
 the same 8/8 set above.
 
-### Armor slice (uncommitted working tree)
+### Armor slice (committed fd9c00f)
 
-One body piece, `spiked_vest`, is implemented and unstaged on top of HEAD `22fbb87`. No commit
-has been made, so none of it is covered by the committed evidence above. These results are as
+One body piece, `spiked_vest`, is implemented in commit `fd9c00f` on top of `22fbb87`, so the
+slice is committed and sits inside the history above rather than outside it. These results are as
 reported by the core, UI and browser owners in `.git/armor-native-report.txt`,
 `.git/armor-ui-ready.txt` and `.git/armor-browser-report.txt`; they were not re-run for this
 documentation pass.
@@ -81,10 +81,10 @@ Holding the BFS plan until the player steps changed neither the path nor the arr
 entry, boss at 1 HP, runs 12-15 ticks earlier in wall-clock terms only), so no walker change was
 kept. The failures above are that latency limit, not an assertion or balance defect.
 
-### Victory character unlock (uncommitted working tree)
+### Victory character unlock (committed 1c65f95)
 
-One profile-gated character, `vanguard` (14 HP, blade only, no passive), is implemented on top of
-HEAD `fd9c00f`. A profile victory commits its unlock at grant ordinal 2 beside the existing
+One profile-gated character, `vanguard` (14 HP, blade only, no passive), is implemented in commit
+`1c65f95` on top of `fd9c00f`. A profile victory commits its unlock at grant ordinal 2 beside the existing
 `vigor` upgrade at ordinal 1; selection publishes it only while the profile holds the unlock.
 No schema, wire or browser source changed for the unlock, and the existing selection
 `characters` list carries it. Reports: `.git/unlock-native-report.txt` (core) and
@@ -105,10 +105,10 @@ against the wanderer control's unchanged 5 (blade 3 plus `keen_edge` 2). The ful
 rerun after the recorded 3/6 attempt, per the milestone instruction; the isolated green run is
 one attempt and not a stability claim.
 
-### Ability slice (uncommitted working tree)
+### Ability slice (committed 9389107)
 
 One active ability, `sunder` (fixed 2 damage, Manhattan radius 2, 180-tick cooldown), is
-implemented on top of HEAD `1c65f95` and is unstaged. `wanderer` declares it; `vanguard` has
+implemented in commit `9389107` on top of `1c65f95`. `wanderer` declares it; `vanguard` has
 none. The engine reads it from the catalogue, resolves one shared effects root per target and
 keeps its cooldown in the run. Reports: `.git/ability-native-report.txt` (core),
 `.git/ability-cooldown-fix-report.txt` (cooldown eligibility fix), `.git/ability-ui-ready.txt`
@@ -159,10 +159,10 @@ claim; abort-on-content-failure mid-ability and a multi-target `hit_echo` count 
 native tests only; the browser check reads HUD text and disabled states, and the canvas is
 unchanged by this slice; no 10,000-floor campaign, benchmark or manual visual review was run.
 
-### Rolled weapon slice (uncommitted working tree)
+### Rolled weapon slice (committed fbb44d7)
 
-One purchasable weapon, `ashen_edge` (melee, catalogue base 4, price 6), is implemented on top of
-HEAD `9389107` and is unstaged. Buying it replaces the weapon in the active slot with exactly one
+One purchasable weapon, `ashen_edge` (melee, catalogue base 4, price 6), is implemented in commit
+`fbb44d7` on top of `9389107`. Buying it replaces the weapon in the active slot with exactly one
 modifier rolled once inside the accepted purchase from the shipped pool
 `["whetted_edge", "blade_focus"]`; the roll is
 `splitmix64(run.seed ^ 0x4C4F4F54 ^ item_id) % pool_size`, fixed for the run and never evaluated
@@ -206,10 +206,10 @@ run rolled `blade_focus` and measured its 9; the `whetted_edge` 7-damage branch 
 native locked vector (seed 4/item 3) and the scripted double, not by this browser attempt, since
 one seed produces one roll.
 
-### Ranged enemy slice (uncommitted working tree)
+### Ranged enemy slice (committed 1acdb9c)
 
 The `archer` is the second regular enemy: ranged, 4 HP, 1 damage, range 4 and a 120-tick cadence,
-implemented on top of HEAD `fbb44d7` and unstaged. Generated floors 3 and later alternate
+implemented in commit `1acdb9c` on top of `fbb44d7`. Generated floors 3 and later alternate
 sentinels and archers by spawn index; floors 1 and 2, the default two-floor expedition and the
 frozen fixture keep the sentinel only. No wire field was added: `ActorView` already publishes
 `definition` and `kind`. The rules are the core owner's evidence
@@ -239,7 +239,7 @@ line-of-sight predicate, range, wall and diagonal cases and 120-tick cadence are
 native suite over the real combat path, not by the browser; the browser evidence here is that
 the authoritative definition reaches the page on real later floors.
 
-### 1000-step replay, one command batch per step (uncommitted working tree)
+### 1000-step replay, one command batch per step (committed f6d8347)
 
 A 1000-entry tape is replayed against the shipped catalogue by two separately constructed arena
 simulations and compared at every step on canonical simulation state, never on the published
@@ -302,10 +302,12 @@ production and host code must not call.
 
 #### Cross-platform artifact (2026-11-29)
 
-The same focused 1000-action tape was replayed at `f6d8347` on Windows (GCC 15.2.0, MSYS2,
+The same focused 1000-action tape was replayed at `34b7fad` on Windows (GCC 15.2.0, MSYS2,
 `build/ranged-host`) and Linux (Ubuntu 20.04 on WSL2, GCC 9.4.0, the core-only standalone driver
-over `engine/core.cmake`). The test writes the canonical states it already compared to one file
-only when `DCDC_REPLAY_TRACE` names it: the export is off by default, binary and LF-framed, and
+over `engine/core.cmake`). `34b7fad` adds the tape's opt-in `DCDC_REPLAY_TRACE` export and its own
+POSIX `<unistd.h>` include on top of `f6d8347`, so these two traces could only be produced there.
+The test writes the canonical states it already compared to one file only when
+`DCDC_REPLAY_TRACE` names it: the export is off by default, binary and LF-framed, and
 serializes the computed full states rather than the published view or a hash summary. Both runs
 exited 0 with identical counters (1000 entries, 977/3/20, 974/975, 33 blocked moves, controls at
 242/297/297); both single- and four-participant comparisons were retained. The two traces are
@@ -316,6 +318,27 @@ forced `-include unistd.h` flag is gone. Limits: one machine pair, tape and seed
 runtime SQLite 3.31.1 differs from the 3.52.0 compile-time header, but this tape configures no
 profile, so SQLite, network and reconnect are untouched; no host Linux build, benchmark,
 10,000-floor campaign or browser run was performed.
+
+**Host capture replay (2026-11-29).** `dcdc_host_capture` now passes on the frozen host
+`build/ranged-host/dcdc_host.exe` (sha256 `fea8e6c4…`): `ctest --test-dir build/ranged-host -R
+dcdc_host_capture --output-on-failure` exited 0 in 9.21 s and again in 9.74 s after the temporary
+diagnostics were removed, with the floor-two, victory and defeat entries matching
+(`.git/capture-fixed.log`, which records the CTest verdict only; the first-attempt detail is the
+owner's report). Before the fix the head suite was 3/4 in 47.07 s: this entry failed at 27.77 s
+with all four seed-2 victory attempts dying on floor two, while the same host content passed 8/8
+real-browser routes that day, so the roster, the fixtures and the engine were not the cause. The
+failure is timing-dependent, not deterministic: a pre-fix diagnostic trace lost a seed-2 attempt at
+tick 349 with the warden at 2 HP and won the retry. The cause was the driver, not the engine:
+`engine/tools/capture-expedition.mjs` gated each decision on fixed wall-clock sleeps of 60 to
+200 ms, about 8 ticks at 60 Hz, while the blade cadence is 12 ticks, so hits landed roughly 17
+ticks apart; the warden strikes for 2 every 45 ticks, so one lost hit decided the floor. The driver
+now paces on the engine's own progress — the `ack` sequence each publication reports for the
+command just sent, and the next published tick when no command was sent — instead of a guessed
+delay. Seeds, attempt budget, phases, walk decisions and every fixture comparison are unchanged,
+and no engine, content, contract or frontend file was touched. Limits: two passing attempts on one
+machine with a thin content margin, not a stability claim, and the full `-R host` set was not
+re-run after the fix, so 4/4 is not claimed; the host needs the MSYS2 runtime directory on `PATH`
+when it is launched outside the CTest environment.
 
 ### Performance
 

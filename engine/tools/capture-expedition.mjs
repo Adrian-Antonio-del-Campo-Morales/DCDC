@@ -111,6 +111,7 @@ class Peer {
     this.socket = socket;
     this.messages = [];
     this.lastRevision = 0;
+    this.lastAck = 0;
     this.waiters = [];
     socket.on("message", raw => this.receive(raw));
   }
@@ -125,6 +126,9 @@ class Peer {
     this.messages.push(message);
     if (typeof message.revision === "number" && message.revision > this.lastRevision) {
       this.lastRevision = message.revision;
+    }
+    if (typeof message.ack === "number" && message.ack > this.lastAck) {
+      this.lastAck = message.ack;
     }
     for (let index = 0; index < this.waiters.length; index += 1) {
       if (!this.waiters[index].predicate(message)) continue;
@@ -149,6 +153,22 @@ class Peer {
       }, timeoutMs);
       this.waiters.push(waiter);
     });
+  }
+
+  // The host consumes queued commands at a tick boundary and reports the highest consumed
+  // sequence on every publication, so waiting for that ack paces the driver on the engine
+  // itself instead of guessing how many ticks a fixed sleep is worth.
+  acknowledged(sequence, timeoutMs = 5000) {
+    if (this.lastAck >= sequence) return Promise.resolve();
+    return this.expect(message => typeof message.ack === "number" && message.ack >= sequence,
+                       timeoutMs);
+  }
+
+  // The next published tick past `tick`. The host publishes every third completed tick, so this
+  // is the engine's own clock rather than a wall-clock delay.
+  nextTick(tick, timeoutMs = 5000) {
+    return this.expect(message => typeof message.tick === "number" && message.tick > tick,
+                       timeoutMs);
   }
 
   resync(session) {
@@ -254,8 +274,11 @@ async function play(peer, mode) {
   let state = await peer.expect(message => message.type === "snapshot");
   const session = state.session;
   let sequence = 1;
-  const command = intent =>
-      peer.send({ type: "command", session, runId: state.runId, seq: sequence++, intent });
+  const command = intent => {
+    const issued = sequence++;
+    peer.send({ type: "command", session, runId: state.runId, seq: issued, intent });
+    return issued;
+  };
 
   const selected = peer.expect(message => message.type === "snapshot" && message.phase === "running");
   command({ kind: "selectCharacter", definition: "wanderer" });
@@ -283,12 +306,11 @@ async function play(peer, mode) {
     const aggressive = mode === "victory" || from.floorId === 1;
 
     if (!aggressive && boss && adjacent.some(actor => actor.boss)) {
-      command({ kind: "setMovement", dx: 0, dy: 0 });
-      await sleep(200);
+      await peer.acknowledged(command({ kind: "setMovement", dx: 0, dy: 0 }));
       continue;
     }
     if (!boss) {
-      await sleep(60);
+      await peer.nextTick(from.tick);
       continue;
     }
 
@@ -297,8 +319,8 @@ async function play(peer, mode) {
       const target = adjacent.find(actor => actor.boss) || adjacent[0];
       if (from.activeWeaponSlot !== 0) command({ kind: "selectWeapon", slot: 0 });
       command({ kind: "setMovement", dx: 0, dy: 0 });
-      command({ kind: "attack", dx: target.x - me.x, dy: target.y - me.y });
-      await sleep(120);
+      await peer.acknowledged(
+          command({ kind: "attack", dx: target.x - me.x, dy: target.y - me.y }));
       continue;
     }
 
@@ -307,8 +329,7 @@ async function play(peer, mode) {
     const ray = aggressive ? firstEnemyOnRay(from, me, 5) : null;
     if (ray && ray.enemy.boss && ray.distance >= 2) {
       command({ kind: "setMovement", dx: 0, dy: 0 });
-      command({ kind: "attack", dx: ray.dx, dy: ray.dy });
-      await sleep(120);
+      await peer.acknowledged(command({ kind: "attack", dx: ray.dx, dy: ray.dy }));
       continue;
     }
 
@@ -325,9 +346,11 @@ async function play(peer, mode) {
           !enemies.some(other => other.id !== enemy.id && other.x === goal.x && other.y === goal.y)));
       step = bfsStep(from, goals);
     }
-    if (step) command({ kind: "setMovement", dx: step.dx, dy: step.dy });
-    if (ray && ray.enemy.boss) command({ kind: "attack", dx: ray.dx, dy: ray.dy });
-    await sleep(90);
+    let issued = 0;
+    if (step) issued = command({ kind: "setMovement", dx: step.dx, dy: step.dy });
+    if (ray && ray.enemy.boss) issued = command({ kind: "attack", dx: ray.dx, dy: ray.dy });
+    if (issued > 0) await peer.acknowledged(issued);
+    else await peer.nextTick(from.tick);
   }
 
   return { state, messages: peer.messages };
