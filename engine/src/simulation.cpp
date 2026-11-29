@@ -325,6 +325,11 @@ private:
                 build.modifiers.insert(build.modifiers.end(), item->modifier_instances.begin(),
                                        item->modifier_instances.end());
             }
+            // The equipped body item contributes the instances installed when it entered the run.
+            if (const Item* armor = equipped_armor(run.loadout)) {
+                build.modifiers.insert(build.modifiers.end(), armor->modifier_instances.begin(),
+                                       armor->modifier_instances.end());
+            }
             build.modifiers.insert(build.modifiers.end(), player->second.modifiers.begin(),
                                    player->second.modifiers.end());
             build.modifiers.insert(build.modifiers.end(), run.passive_modifiers.begin(),

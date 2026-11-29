@@ -12,12 +12,18 @@ struct Item {
     std::vector<std::string> modifiers;
     std::vector<ModifierInstance> modifier_instances;
 };
-// Build retained across floors; weapon slots use zero-based indices.
+// Build retained across floors; weapon slots use zero-based indices. The body has exactly
+// one armor slot: once equipped it stays for the run and cannot be replaced or duplicated.
 struct Loadout {
     std::array<std::optional<Item>, 2> weapons;
     unsigned active_slot;
-    std::vector<Item> armor, passives;
+    std::optional<Item> armor;
+    std::vector<Item> passives;
 };
+// Equip a body item. Return false and preserve the loadout when the slot is already occupied.
+bool equip_armor(Loadout& loadout, Item item);
+// Return the equipped body item, or nullptr when the run is unarmored.
+const Item* equipped_armor(const Loadout& loadout);
 // Select an occupied weapon slot. Return false and preserve the loadout on invalid input.
 bool switch_weapon(Loadout& loadout, unsigned slot);
 // Return the weapon in a slot, or nullptr when the slot is empty or out of range.

@@ -43,7 +43,7 @@ public:
         for (auto member = root_.begin(); member != root_.end(); ++member) {
             const std::string key = member.key();
             if (key != "version" && key != "actors" && key != "weapons" && key != "passives" &&
-                key != "upgrades" && key != "modifiers" && key != "triggers") {
+                key != "armor" && key != "upgrades" && key != "modifiers" && key != "triggers") {
                 fail(key, "unknown field");
             }
         }
@@ -60,6 +60,7 @@ public:
         read_triggers(catalogue);
         read_weapons(catalogue);
         read_passives(catalogue);
+        read_armor(catalogue);
         read_upgrades(catalogue);
         read_actors(catalogue);
 
@@ -322,6 +323,30 @@ private:
         }
     }
 
+    // Body armor definitions: a stable id plus optional modifier references, resolved against
+    // the modifiers already read. A piece carries no stat outside the shared modifier path.
+    void read_armor(Catalogue& catalogue) const {
+        const auto armor = root_.find("armor");
+        if (armor == root_.end()) return;
+        if (!armor->is_array()) fail("armor", "expected an array of armor definitions");
+
+        for (std::size_t index = 0; index < armor->size(); ++index) {
+            const std::string where = "armor[" + std::to_string(index) + "]";
+            const Json& item = armor->at(index);
+            if (!item.is_object()) fail(where, "expected an armor object");
+            reject_unknown_fields(item, where, {"id", "modifiers"});
+
+            ArmorDefinition definition;
+            definition.id = read_identifier(item, where);
+            definition.modifiers = read_modifier_references(item, where, catalogue);
+
+            if (catalogue.armor.find(definition.id) != catalogue.armor.end()) {
+                fail(where + ".id", "duplicate armor definition '" + definition.id + "'");
+            }
+            catalogue.armor.emplace(definition.id, definition);
+        }
+    }
+
     void read_upgrades(Catalogue& catalogue) const {
         const auto upgrades = root_.find("upgrades");
         if (upgrades == root_.end()) return;
@@ -422,6 +447,11 @@ private:
 const WeaponDefinition* find_weapon(const Catalogue& catalogue, const std::string& id) {
     const auto found = catalogue.weapons.find(id);
     return found == catalogue.weapons.end() ? nullptr : &found->second;
+}
+
+const ArmorDefinition* find_armor(const Catalogue& catalogue, const std::string& id) {
+    const auto found = catalogue.armor.find(id);
+    return found == catalogue.armor.end() ? nullptr : &found->second;
 }
 
 const ModifierDefinition* find_modifier(const Catalogue& catalogue, const std::string& id) {

@@ -71,8 +71,8 @@ the grant and retry behavior.
 `--floors` with `--scenario fixture`, which has one fixed floor. The floor count belongs to the
 run, so `exitAvailable` and the shop open after the boss of every floor before the last, and the
 last boss ends the run in victory with no exit and no shop. Health, both weapons, the active
-slot, coins, the run-local sharpen bonus and entity and effect-instance IDs carry across every
-transition. A five-floor victory grants the same single `vigor` upgrade once, at ordinal 1.
+slot, the equipped body item and its installed modifier instances, coins, the run-local sharpen
+bonus and entity and effect-instance IDs carry across every transition. A five-floor victory grants the same single `vigor` upgrade once, at ordinal 1.
 
 Nothing on the wire changes: the browser sees floor numbers and the same messages, so a page
 pointed at `--floors 5` plays the longer expedition through character selection alone. The
@@ -179,8 +179,9 @@ revision, duplicate sequence, resync, second connection superseding the first, l
 superseded socket, unsupported version.
 
 Codec (v2): every message of `contracts/expedition-v2.json` — selection, running, attack,
-weapon switch, the boss defeat that opens the shop, the shop purchase, the floor change,
-victory and defeat — compared field by field; the
+weapon switch, the boss defeat that opens the shop, the shop purchase, the armor purchase,
+the reconnect baseline with the equipped body item, the floor change, victory and defeat —
+compared field by field; the
 encoder refuses a delta across floors; a reference client applier accepts a chained delta, keeps
 omitted fields, and rejects both a previous-floor delta and a wrong base revision; the new
 intents decode and their invalid forms are rejected.
@@ -197,8 +198,11 @@ snapshot, malformed JSON and unknown message types answered with `invalidMessage
 ending the session, and every delta chaining onto the previously delivered revision.
 
 The economy is checked on the same route: the boss delta opens the shop with its coins, a
-purchase travels as the new balance and the withdrawn offer, deltas that omit the economy keep
-the baseline's values, and v1 snapshots and deltas never carry either field.
+purchase travels as the new balance and the withdrawn offer, the armor purchase also carries
+`view.armor` as the item appears, a disconnect that follows reads it from the full snapshot,
+deltas that omit the economy keep the baseline's values, an explicit `view.armor: null` can
+clear it, an older v2 baseline without the field stays valid as unarmored, and v1 snapshots
+and deltas never carry the economy fields or armor.
 
 Transport faults are provoked by the client: duplicate and foreign identities, raw malformed
 payloads, abrupt reconnection, and a client that stops reading for two seconds while the run

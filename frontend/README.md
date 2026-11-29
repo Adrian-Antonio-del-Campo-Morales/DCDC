@@ -38,12 +38,16 @@ playable in a browser without building the native host. Point the page elsewhere
 
 The HUD repeats the movement, attack, weapon and exit keys, so the page is playable without
 this file. It shows phase, session, run, floor and tick, the player and tile, health with a bar,
-the loadout with the active slot highlighted, attack readiness, exit state, boss health and
-the threat count.
+the loadout with the active slot highlighted, the equipped body armor, attack readiness, exit
+state, boss health and the threat count.
 
 The shop block shows the run's coins and, when the floor boss has fallen, one button per offer
 with its name, price and effect. An offer the run cannot afford is disabled rather than hidden,
-so the list never disagrees with the engine about what is available.
+so the list never disagrees with the engine about what is available. The body armor is one such
+offer: buying `spiked_vest` for 6 coins installs it as the run's single body item, withdraws the
+offer for the rest of the run, and the engine adds its one damage through its existing modifier
+path. The HUD's `Body armor` row reads the published item, so it shows `None` until the engine
+reports the purchase.
 
 Movement is intent based and cardinal: holding a key keeps the same direction and repeats
 until it is released, and releasing a key, blurring the window or hiding the tab sends
@@ -90,6 +94,11 @@ Run from `frontend/`:
 - The availability of actions comes from the server. `ticksUntilAttack > 0` shows a cooldown,
   a missing weapon disables attacking, and the exit legend only invites `Enter` once
   `exitAvailable` is true.
+- The body armor is server-driven too. `armor` is `{ itemId, definition }` or null, where
+  `itemId` is the engine's run-local item identity; the HUD shows the published definition rather
+  than assuming an equip. A v1 host and an older v2 snapshot/delta omit the field and read as
+  unarmored, a delta that omits it retains the equipped item, and an explicit null alone clears
+  it (this slice has no unequip, so the engine only publishes null before a purchase).
 - The economy is server-driven as well. `coins` and `shopOffers` are optional on input, so a
   v1 view hides the shop block instead of showing a zero balance. An offer button is enabled
   from the published balance only while the offer is still in `shopOffers`, and a click sends
@@ -141,6 +150,9 @@ is also the path the v1 fallback takes.
 - The shop block stays hidden without economy fields (v1), shows the published coins and
   offers, keeps an unaffordable offer visible but disabled, and buys a focused offer with
   `Space` without attacking or taking the exit behind it.
+- The body armor offer shows the published price and effect, is bought with `Space` from the
+  existing generic keyboard flow, and its HUD row survives a delta that omits `armor`, an
+  explicit-null clear and a reconnect on the same run.
 - (unit) A floor change replaces the geometry, keeps one view, and rejects a delta from the
   previous floor.
 - (unit) The shared fixtures in `contracts/expedition-v2.json` decode, merge in order

@@ -28,6 +28,14 @@
 // the clearly labelled offer, the offer is withdrawn for the rest of the run, the purchase and the
 // installed effect survive both a reconnect and the floor change, and the next blade hit removes
 // exactly one more health than the run's own control.
+//
+// The sixth route covers the body armor: an unarmored control hit on the floor-one boss, the
+// purchase at its published price once that floor's purse can pay it, the withdrawn offer, the
+// new balance, the equipped item in the snapshot and the HUD, a reconnect that keeps the same run,
+// floor, balance and item identity, the floor change that keeps the item and adds its one point to
+// the next blade hit, the victory, and a new run that starts unarmored again. The route reads the
+// item identity the engine publishes instead of assuming a number, because only the shipped
+// catalogue makes the vest item three.
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -539,6 +547,72 @@ async function firstBossHit(page: Page, wire: Wire): Promise<number> {
   throw new Error("probe: never reached the floor boss");
 }
 
+/** Fight non-boss enemies until the purse covers `goal`. The floor-one boss pays five coins,
+ *  which is one short of the vest's price, so the route has to earn the difference on the same
+ *  floor instead of assuming a richer purse. The exit stays open while this runs, so the pinned
+ *  shop window is unaffected. */
+async function earnCoins(page: Page, wire: Wire, goal: number): Promise<void> {
+  const deadline = Date.now() + PROBE_MS;
+  let facing: Vec = { dx: 1, dy: 0 };
+  let held: string | null = null;
+  const release = async () => {
+    if (held === null) return;
+    await page.keyboard.up(held);
+    held = null;
+  };
+
+  while (Date.now() < deadline) {
+    await wire.pull(page);
+    if (wire.coins() >= goal) break;
+    const me = wire.player();
+    if (!me) {
+      await sleep(30);
+      continue;
+    }
+    const foes = wire.enemies()
+      .filter((actor) => !actor.boss)
+      .sort((a, b) => Math.abs(a.x - me.x) + Math.abs(a.y - me.y)
+        - Math.abs(b.x - me.x) - Math.abs(b.y - me.y));
+    const target = foes[0];
+    if (!target) {
+      await release();
+      return;
+    }
+    if (Math.abs(target.x - me.x) + Math.abs(target.y - me.y) === 1) {
+      await release();
+      facing = await swing(page, wire, target.id, facing);
+      continue;
+    }
+    const route = firstStep(
+      wire,
+      (x, y) => Math.abs(x - target.x) + Math.abs(y - target.y) === 1,
+      true,
+    );
+    if (!route) {
+      await release();
+      await sleep(40);
+      continue;
+    }
+    const ahead = { x: me.x + route.dx, y: me.y + route.dy };
+    const blocker = wire.enemies().find((actor) => actor.x === ahead.x && actor.y === ahead.y);
+    if (blocker) {
+      await release();
+      facing = await swing(page, wire, blocker.id, facing);
+      continue;
+    }
+    const key = keyFor(route);
+    if (held !== key) {
+      await release();
+      await page.keyboard.down(key);
+      held = key;
+    }
+    facing = route;
+    await sleep(15);
+  }
+
+  await release();
+}
+
 let host: ChildProcess | null = null;
 let hostLog = "";
 
@@ -1046,5 +1120,148 @@ test.describe("expedition against the real engine", () => {
       await stopHost();
       rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
+  });
+
+  test("buys the body armor and keeps it through a reconnect and floor two until a new run", async ({ page }) => {
+    test.setTimeout(300_000);
+    await startHost();
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(String(error)));
+    await recordWire(page);
+
+    await openExpedition(page);
+    await chooseWanderer(page);
+
+    const wire = new Wire();
+    await wire.pull(page);
+    const runId = wire.view?.runId ?? null;
+    expect(runId, "character selection must open a run").not.toBeNull();
+    // A new run starts unarmored, and the HUD says so from the published view alone.
+    expect(wire.view?.armor, "the starting build must wear no body armor").toBeNull();
+    await expect(hud(page, "armor")).toHaveText("None");
+    await expect(hud(page, "armor")).not.toHaveAttribute("data-item-id", /.+/);
+
+    // The unarmored blade hit on the floor-one boss is this run's own control for the vest's point.
+    const controlHit = await firstBossHit(page, wire);
+    expect(controlHit, "the control hit must remove health").toBeGreaterThan(0);
+    expect(wire.view?.armor, "the control hit must be unarmored").toBeNull();
+
+    const boss = wire.boss();
+    if (!boss) throw new Error("the floor-one boss left before the shop could open");
+    await swing(page, wire, boss.id, { dx: 1, dy: 0 });
+
+    // The boss death opens the exit and the shop in the same publication.
+    await expect(hud(page, "exit")).toHaveText(/Open/);
+    await expect.poll(async () => { await wire.pull(page); return wire.offers(); })
+      .toContain("spiked_vest");
+    const offer = wire.view?.shopOffers?.find((entry) => entry.id === "spiked_vest");
+    if (!offer) throw new Error("the armor offer left the shop before it could be bought");
+    // The price is the wire's, not the page's; the shipped catalogue sells the vest for six.
+    expect(offer.price, "the shipped body armor costs six coins").toBe(6);
+
+    // Five boss coins are one short of six, so the route earns the difference on the same floor
+    // instead of pretending the purse is richer than it is.
+    await earnCoins(page, wire, offer.price);
+    const coinsAtShop = wire.coins();
+    expect(coinsAtShop, "the floor-one purse must cover the armor's published price")
+      .toBeGreaterThanOrEqual(offer.price);
+    expect(wire.coins(), "every defense the wire counted must be the balance").toBe(wire.earned);
+    await expect(hud(page, "coins")).toHaveText(String(coinsAtShop));
+
+    const vest = page.locator('button[data-offer="spiked_vest"]');
+    await expect(vest).toBeVisible();
+    await expect(vest).toBeEnabled();
+    await expect(vest).toContainText(`${offer.price} coins`);
+    await expect(vest).toHaveAttribute(
+      "aria-label", new RegExp(`Spiked vest for ${offer.price} coins: .*\\+1 damage`),
+    );
+    // The engine, not the page, decides when the item is worn: nothing yet.
+    expect(wire.view?.armor, "the offer alone must not equip the item").toBeNull();
+    await expect(hud(page, "armor")).toHaveText("None");
+
+    await vest.click();
+    const afterVest = coinsAtShop - offer.price;
+    await expect.poll(async () => { await wire.pull(page); return wire.view?.coins; })
+      .toBe(afterVest);
+    await expect.poll(async () => { await wire.pull(page); return wire.offers(); })
+      .not.toContain("spiked_vest");
+    await expect(vest).toHaveCount(0);
+    await expect(hud(page, "coins")).toHaveText(String(afterVest));
+
+    // The snapshot carries the engine's own item identity. The route compares the HUD against
+    // that identity and never assumes the shipped catalogue's item number.
+    await expect.poll(async () => { await wire.pull(page); return wire.view?.armor?.definition ?? null; })
+      .toBe("spiked_vest");
+    const equipped = wire.view?.armor;
+    if (!equipped) throw new Error("the accepted purchase did not equip a body item");
+    expect(equipped.itemId, "the engine allocates a positive run-local item id")
+      .toBeGreaterThan(0);
+    await expect(hud(page, "armor")).toHaveText("Spiked vest");
+    await expect(hud(page, "armor")).toHaveAttribute("data-item-id", String(equipped.itemId));
+
+    // Reconnect inside the shop window: the same run, floor, balance and item come back from the
+    // server snapshot, and the bought offer stays withdrawn.
+    const runBefore = wire.view?.runId;
+    const floorBefore = wire.view?.floorId;
+    const sessionBefore = wire.view?.session;
+    await dropGameSocket(page);
+    await expect.poll(async () => {
+      await wire.pull(page);
+      return wire.view !== null && wire.view.session !== sessionBefore;
+    }, { timeout: 20_000 }).toBe(true);
+    await expect(hud(page, "status")).toHaveText("Connected");
+    expect(wire.view?.runId, "the reconnect keeps the run").toBe(runBefore);
+    expect(wire.view?.floorId, "the reconnect keeps the floor").toBe(floorBefore);
+    expect(wire.coins(), "the reconnect keeps the spent balance").toBe(afterVest);
+    expect(wire.view?.armor, "the reconnect restores the same equipped item")
+      .toEqual({ itemId: equipped.itemId, definition: "spiked_vest" });
+    expect(wire.offers(), "the reconnect does not resurrect the bought armor").not.toContain("spiked_vest");
+    await expect(hud(page, "armor")).toHaveText("Spiked vest");
+    await expect(hud(page, "armor")).toHaveAttribute("data-item-id", String(equipped.itemId));
+    await expect(hud(page, "exit")).toHaveText(/Open/);
+
+    // Leave floor one: the item is carried by the player, not by the shop window.
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline && wire.view?.floorId === floorBefore) {
+      await page.keyboard.press("Enter");
+      await sleep(150);
+      await wire.pull(page);
+    }
+    expect(wire.view?.floorId, "the exit leads to floor two").toBe(2);
+    expect(wire.view?.armor, "the equipped item survives the floor change")
+      .toEqual({ itemId: equipped.itemId, definition: "spiked_vest" });
+    expect(wire.offers(), "the shop is empty outside its window").toEqual([]);
+    await expect(hud(page, "armor")).toHaveText("Spiked vest");
+    await expect(hud(page, "armor")).toHaveAttribute("data-item-id", String(equipped.itemId));
+
+    // The vest adds its one point to the next blade hit on the floor-two boss, with no second
+    // offer and no shop purchase in between. The walk has to kill that boss anyway.
+    const played = await play(page, wire);
+    expect(played.phase, `the armor run ended as ${played.phase}`).toBe("victory");
+    expect(played.firstBossHit, `the vest changed the hit from ${controlHit} to ${played.firstBossHit}`)
+      .toBe(controlHit + 1);
+    expect(played.bossAlive, "the floor-two boss must be dead").toBe(false);
+    expect(wire.view?.armor, "the terminal snapshot still reports the equipped item")
+      .toEqual({ itemId: equipped.itemId, definition: "spiked_vest" });
+
+    // The terminal phase is published before the player asks for another run.
+    expect(wire.view?.phase, "the run must be terminal before the new run").toBe("victory");
+    await expect(hud(page, "phase")).toHaveText("Victory");
+    await expect(hud(page, "screen-title")).toHaveText("Victory");
+    await expect(hud(page, "armor")).toHaveText("Spiked vest");
+
+    await page.getByRole("button", { name: "Play again" }).click();
+    await expect(hud(page, "phase")).toHaveText("Selection");
+    await expect.poll(async () => { await wire.pull(page); return wire.view?.phase; }).toBe("selection");
+    await chooseWanderer(page);
+    await wire.pull(page);
+    const nextRun = wire.view?.runId ?? null;
+    expect(nextRun, "the new run gets its own identity").not.toBe(runBefore);
+    expect(wire.view?.armor, "a new run starts unarmored").toBeNull();
+    expect(wire.coins(), "a new run starts with an empty purse").toBe(0);
+    await expect(hud(page, "run")).toHaveText(String(nextRun));
+    await expect(hud(page, "armor")).toHaveText("None");
+    await expect(hud(page, "armor")).not.toHaveAttribute("data-item-id", /.+/);
+    expect(errors).toEqual([]);
   });
 });

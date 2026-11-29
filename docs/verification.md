@@ -43,6 +43,36 @@ against an independent reference and all 1,000 executed through the production a
 8,047 operations, with the hand and integration entries green beside the campaign in
 the same 8/8 set above.
 
+### Armor slice (uncommitted working tree)
+
+One body piece, `spiked_vest`, is implemented and unstaged on top of HEAD `22fbb87`. No commit
+has been made, so none of it is covered by the committed evidence above. These results are as
+reported by the core, UI and browser owners in `.git/armor-native-report.txt`,
+`.git/armor-ui-ready.txt` and `.git/armor-browser-report.txt`; they were not re-run for this
+documentation pass.
+
+| Check | Command | Reported result |
+| --- | --- | --- |
+| Core suite | `build/armor-core/dcdc_engine_tests.exe --skip-generation-campaign "$(pwd)/data"` | exit 0, all checks passed; the campaign was skipped by flag |
+| Host codec and injected double | `build/armor-core/dcdc_host_tests.exe` | exit 0 |
+| Host v1 against the real engine | `build/armor-core/dcdc_host_tests.exe --engine "$(pwd)/data"` | exit 0 |
+| Host expedition against the real engine | `build/armor-core/dcdc_host_tests.exe --engine-expedition "$(pwd)/data"` | exit 0 |
+| Frontend unit and scripted browser tests | `npm --prefix frontend test` | 19/19 passed, one worker, retries 0 |
+| Frontend production build | `npm --prefix frontend run build` | exit 0, `tsc --noEmit` clean |
+| Real browser routes against the armor host | `DCDC_HOST_EXE=<repo>/build/armor-core/dcdc_host.exe DCDC_EXPEDITION_PORT=8791 npx playwright test --config playwright.expedition.config.ts` | 6/6 passed in 51.6 s, retries 0; route 6 alone 1 passed in 10.2 s |
+| Armor route typecheck | `npx tsc --noEmit` | exit 0 |
+
+The sixth real-host browser route (control hit, purchase, reconnect, floor carry, +1 damage,
+terminal view, new-run reset) passes against `build/armor-core/dcdc_host.exe` on port 8791
+with retries 0, as recorded in `.git/armor-browser-report.txt`. It reads the item identity
+from the wire and never assumes item 3. Two earlier full-suite attempts on the same tree each
+lost one preserved route (hit echo, then sharpen) to a floor-two defeat of the reference walk,
+while the same routes passed alone or on the next attempt; that is pre-existing walker
+survival behavior on an untouched path, not an armor assertion, and it means the green
+full-suite result is one successful attempt rather than a stable suite. The armored path now
+has real-host/browser proof end to end, and the Full run and Synchronization criteria include
+this route.
+
 ### Performance
 
 One comparable pair on the 100-actor synthetic fixture (seed `20261128`, 1,000 measured ticks,
@@ -71,8 +101,8 @@ summary statistic for the Performance criterion are still to be decided.
 | Passives | 1 (`keen_edge`) | native damage tests |
 | Permanent upgrades | 1 (`vigor`) | SQLite ledger, restart route |
 | Floors per expedition | 2 to 5, boss on each | five-floor browser route |
-| Shop offers | bandage 4, sharpen 5, hit echo 5 | echo is a real once-per-run purchase, carried across floors and reset by a new run |
-| Pieces of armor | 0 | no armor definitions, slots or rules yet |
+| Shop offers | bandage 4, sharpen 5, hit echo 5, spiked vest 6 | echo and the body armor are real once-per-run purchases, carried across floors and reset by a new run |
+| Pieces of armor | 1 (`spiked_vest`) | core purchase, damage, floor-carry and new-run reset checks reported in `.git/armor-native-report.txt`; real browser route passes in the 6/6 run below |
 
 The catalogue also defines the `blade_focus` modifier and the `hit_echo` / `death_backlash`
 triggers; only `hit_echo` has an acquisition path, through the shop. Modifier, equipment and
@@ -82,9 +112,9 @@ ability acquisition remain unimplemented.
 
 Against the minimums in [Design and scope](design.md), the slice is short of every content
 target: 1 of 5 playable characters, 1 of 20 distinct regular enemies, 1 of 5 floor bosses and
-0 of 1 additional final boss, 2 of 10 weapons, and 0 of 50 pieces of armor. Character abilities,
-magic weapon behaviour, equipment slots and rolled modifiers are still described only in the
-architecture.
+0 of 1 additional final boss, 2 of 10 weapons, and 1 of 50 pieces of armor. Character abilities,
+magic weapon behaviour and rolled modifiers are still described only in the architecture; the
+two weapon slots and the single body slot are implemented.
 
 ### Not certified
 
@@ -101,5 +131,10 @@ architecture.
   compared, and the expedition itself runs with one worker in tests.
 * Synchronisation coverage is a drop and reconnect on the same run in a browser route plus the
   native capture suite, not an interrupted-and-restored connection under load.
+* The armored browser route passes in one full-suite attempt, but it is not a stable-suite
+  claim: two of three attempts lost a different preserved route to a floor-two defeat while
+  the same routes passed alone. The armor assertions themselves (null to object, +1 damage,
+  floor carry, reconnect retention, terminal item, new-run reset) passed in every attempt that
+  reached them; no walker balance was changed.
 * Performance figures are a comparison snapshot, not a certified target: no CPU pinning, no
   rich-effects fixture, and the scenario is still to be decided.

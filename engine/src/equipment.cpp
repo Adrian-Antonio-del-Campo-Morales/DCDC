@@ -1,5 +1,7 @@
 #include "equipment.hpp"
 
+#include <utility>
+
 namespace dcdc {
 
 const Item* weapon_at(const Loadout& loadout, unsigned slot) {
@@ -15,6 +17,16 @@ bool switch_weapon(Loadout& loadout, unsigned slot) {
 }
 
 const Item* active_weapon(const Loadout& loadout) { return weapon_at(loadout, loadout.active_slot); }
+
+bool equip_armor(Loadout& loadout, Item item) {
+    if (loadout.armor) return false;
+    loadout.armor = std::move(item);
+    return true;
+}
+
+const Item* equipped_armor(const Loadout& loadout) {
+    return loadout.armor ? &*loadout.armor : nullptr;
+}
 
 const WeaponDefinition* weapon_definition_at(const Loadout& loadout, const Catalogue& catalogue,
                                              unsigned slot) {

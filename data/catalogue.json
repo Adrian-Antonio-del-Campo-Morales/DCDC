@@ -6,6 +6,11 @@
       "kind": "multiplier",
       "numerator": 3,
       "denominator": 2
+    },
+    {
+      "id": "spiked_plate",
+      "kind": "flat",
+      "flat": 1
     }
   ],
   "triggers": [
@@ -42,6 +47,14 @@
     {
       "id": "keen_edge",
       "damage_bonus": 2
+    }
+  ],
+  "armor": [
+    {
+      "id": "spiked_vest",
+      "modifiers": [
+        "spiked_plate"
+      ]
     }
   ],
   "upgrades": [

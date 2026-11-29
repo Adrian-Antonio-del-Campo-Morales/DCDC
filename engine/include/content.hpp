@@ -93,18 +93,27 @@ struct PassiveDefinition {
     int damage_bonus = 0;
     std::vector<std::string> modifiers;
 };
+// A body armor piece. It carries catalogue modifiers and no stat of its own: equipping it
+// installs those instances once on the player, using the same damage path as a weapon or a
+// passive. There is no defense, health or second armor slot.
+struct ArmorDefinition {
+    std::string id;
+    std::vector<std::string> modifiers;
+};
 // A permanent upgrade is earned in a profile and raises the player's attacks per level.
 struct UpgradeDefinition { std::string id; int damage_bonus_per_level = 0; };
 struct Catalogue {
     std::map<std::string, ActorDefinition> actors;
     std::map<std::string, WeaponDefinition> weapons;
     std::map<std::string, PassiveDefinition> passives;
+    std::map<std::string, ArmorDefinition> armor;
     std::map<std::string, UpgradeDefinition> upgrades;
     std::map<std::string, ModifierDefinition> modifiers;
     std::map<std::string, TriggerDefinition> triggers;
 };
-// Resolve a weapon definition; nullptr when the catalogue does not define it.
+// Resolve a weapon, armor or effect definition; nullptr when the catalogue does not define it.
 const WeaponDefinition* find_weapon(const Catalogue& catalogue, const std::string& id);
+const ArmorDefinition* find_armor(const Catalogue& catalogue, const std::string& id);
 // Resolve a modifier or trigger definition; nullptr when the catalogue does not define it.
 const ModifierDefinition* find_modifier(const Catalogue& catalogue, const std::string& id);
 const TriggerDefinition* find_trigger(const Catalogue& catalogue, const std::string& id);

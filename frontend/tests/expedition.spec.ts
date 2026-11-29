@@ -198,6 +198,72 @@ test("shows the published shop and buys a focused offer without attacking", asyn
   await expect(bandage).toBeDisabled();
 });
 
+test("buys the body armor from the shop and keeps it equipped across a reconnect", async ({ page, peer }) => {
+  await openGame(page, peer);
+  await selectWanderer(page);
+  await expect(hud(page, "armor")).toHaveText("None");
+
+  // The shop window opens with the exit: four offers, the vest costing the engine's price.
+  peer.sim.coins = 7;
+  peer.sim.shopOffers = [
+    { id: "bandage", price: 4 },
+    { id: "sharpen", price: 5 },
+    { id: "hit_echo", price: 5 },
+    { id: "spiked_vest", price: 6 },
+  ];
+  peer.sim.armor = null;
+  peer.sim.exitAvailable = true;
+  peer.sendSnapshot();
+
+  const vest = page.locator('button[data-offer="spiked_vest"]');
+  await expect(vest).toBeVisible();
+  await expect(vest).toBeEnabled();
+  // The label states the published effect and the published price, not a client-side bonus.
+  await expect(vest).toContainText("+1 damage");
+  await expect(vest).toHaveAttribute("aria-label", /Spiked vest for 6 coins: .*\+1 damage/);
+  await expect(hud(page, "coins")).toHaveText("7");
+
+  // A focused offer owns Space, so the existing generic keyboard flow buys instead of attacking.
+  peer.clearReceived();
+  await vest.focus();
+  await page.keyboard.press("Space");
+  await expect.poll(
+    () => peer.commands().filter((command) => command.intent.kind === "buyOffer").length,
+  ).toBe(1);
+  expect(peer.commands().map((command) => command.intent.kind)).toEqual(["buyOffer"]);
+  expect(peer.commands()[0]?.intent).toEqual({ kind: "buyOffer", offer: "spiked_vest" });
+
+  // The engine's answer: the balance drops by the price, the offer is withdrawn, and the same
+  // baseline publishes the item the engine auto-equipped.
+  peer.sim.coins = 1;
+  peer.sim.shopOffers = [
+    { id: "bandage", price: 4 },
+    { id: "sharpen", price: 5 },
+    { id: "hit_echo", price: 5 },
+  ];
+  peer.sim.armor = { itemId: 3, definition: "spiked_vest" };
+  peer.sendSnapshot();
+  await expect(hud(page, "armor")).toHaveText("Spiked vest");
+  await expect(vest).toHaveCount(0);
+  await expect(hud(page, "coins")).toHaveText("1");
+
+  // A delta that changes another field retains the item; the armor key is simply absent.
+  peer.sim.coins = 0;
+  peer.sim.publishDelta([], [], { coins: 0 });
+  await expect(hud(page, "coins")).toHaveText("0");
+  await expect(hud(page, "armor")).toHaveText("Spiked vest");
+
+  // Reconnect: the authoritative snapshot restores the item with the same run and balance.
+  const sessionBefore = peer.currentSession;
+  await peer.terminate();
+  await expect.poll(() => peer.currentSession, { timeout: 15_000 }).toBeGreaterThan(sessionBefore);
+  await expect(hud(page, "status")).toHaveText("Connected", { timeout: 15_000 });
+  await expect(hud(page, "armor")).toHaveText("Spiked vest");
+  await expect(hud(page, "run")).toHaveText("1");
+  await expect(hud(page, "coins")).toHaveText("0");
+  await expect(vest).toHaveCount(0);
+});
+
 test("keeps health and weapon across a reconnect and drops the held key", async ({ page, peer }) => {
   await openGame(page, peer);
   await selectWanderer(page);
@@ -409,5 +475,34 @@ test.describe("expedition contract", () => {
       expect(() => decodeGameMessage(JSON.stringify(payload)), JSON.stringify(payload)).toThrow(/Invalid server message/);
     }
     expect(() => decodeGameMessage("not json")).toThrow(/Invalid server message/);
+  });
+
+  test("retains an omitted armor field and clears only an explicit null", () => {
+    // A v1 snapshot and an older v2 baseline publish no armor key; both read as unarmored.
+    expect(snapshot().armor).toBeNull();
+
+    const equipped = snapshot({ armor: { itemId: 3, definition: "spiked_vest" } });
+    expect(equipped.armor).toEqual({ itemId: 3, definition: "spiked_vest" });
+
+    // An omitted armor key in a delta retains the equipped item.
+    const retained = applyGameDelta(equipped, delta({ view: { coins: 1 } }));
+    expect(retained?.armor).toEqual({ itemId: 3, definition: "spiked_vest" });
+
+    // An explicit null clears the slot instead of being read as absent.
+    const cleared = applyGameDelta(equipped, delta({ view: { armor: null } }));
+    expect(cleared?.armor).toBeNull();
+
+    // The purchase delta carries the item, and the decoder keeps the run-local identity.
+    const bought = applyGameDelta(
+      snapshot({ armor: null }),
+      delta({ view: { armor: { itemId: 3, definition: "spiked_vest" } } }),
+    );
+    expect(bought?.armor).toEqual({ itemId: 3, definition: "spiked_vest" });
+
+    // A malformed item is rejected before it reaches the client state.
+    expect(() => snapshot({ armor: { itemId: 0, definition: "spiked_vest" } }))
+      .toThrow(/Invalid server message/);
+    expect(() => snapshot({ armor: { itemId: 3, definition: "" } }))
+      .toThrow(/Invalid server message/);
   });
 });

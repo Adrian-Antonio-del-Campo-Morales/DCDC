@@ -1,6 +1,6 @@
 # Game content
 
-JSON files in this directory define character and enemy attributes, equipment stats, and the damage modifiers and triggers the engine installs on actors. `catalogue.json` is the only file here today; abilities arrive with a later milestone and will bring their own parameters.
+JSON files in this directory define character and enemy attributes, weapon and body armor stats, and the damage modifiers and triggers the engine installs on actors. `catalogue.json` is the only file here today; abilities arrive with a later milestone and will bring their own parameters.
 
 The engine content module reads these shared definitions when preparing a run. Equipment and combat use their values alongside the current loadout of each character. Permanent unlocks and upgrade levels are kept by the engine's metaprogression module in a SQLite profile; only an expedition run configured with `SimulationConfig::profile_path` (the host's `--profile <path>` flag) opens it, while a host without the flag and the fixture scenario never read or write it. Coins, shop offers and prices, and the `vigor` victory reward ID are engine constants in `engine/include/run.hpp` and `engine/src/simulation.cpp`; this directory supplies the damage each stored upgrade level is worth.
 
@@ -12,7 +12,8 @@ The engine content module reads these shared definitions when preparing a run. E
 {
   "version": 1,
   "modifiers": [
-    { "id": "blade_focus", "kind": "multiplier", "numerator": 3, "denominator": 2 }
+    { "id": "blade_focus", "kind": "multiplier", "numerator": 3, "denominator": 2 },
+    { "id": "spiked_plate", "kind": "flat", "flat": 1 }
   ],
   "triggers": [
     { "id": "hit_echo", "event": "hit_dealt", "target": "event_target", "damage": 1 },
@@ -24,6 +25,9 @@ The engine content module reads these shared definitions when preparing a run. E
   ],
   "passives": [
     { "id": "keen_edge", "damage_bonus": 2 }
+  ],
+  "armor": [
+    { "id": "spiked_vest", "modifiers": ["spiked_plate"] }
   ],
   "upgrades": [
     { "id": "vigor", "damage_bonus_per_level": 1 }
@@ -50,6 +54,7 @@ The engine content module reads these shared definitions when preparing a run. E
   * `damage` is 0 to 100. It is a fixed value and never re-applies weapon, passive, sharpen or profile bonuses. Zero still matches, resolves, and fires further triggers, but removes no health.
 * `weapons` is an optional array of weapon definitions. Fields are `id`, `kind` (`melee` or `ranged`), `damage` (1 to 100), `range` (1 to 24, and exactly 1 for melee), `cooldown_ticks` (1 to 600), the number of ticks until the weapon may attack again, and optional `modifiers` (up to eight IDs). A weapon's modifier instances apply only while it is the active weapon.
 * `passives` is an optional array of passive definitions. Fields are `id`, optional `damage_bonus` (0 to 20, a flat bonus added to every attack by an actor holding it), and optional `modifiers` (up to eight IDs). Omitting `damage_bonus` means 0, so a passive may carry only modifiers. A passive's modifier instances are installed on the player when the run starts and survive a floor change.
+* `armor` is an optional array of body armor definitions. Fields are `id` and optional `modifiers` (up to eight IDs). An armor entry has no stat outside the shared modifier path: the equipped body item contributes those modifier instances to every player weapon hit. The run has one body slot, starts unarmored, and equips a piece only through the shop offer whose id is its definition id (`spiked_vest`, six coins, once per run). Its modifier instances are installed once on the live player at purchase, owned by the player's actor ID; unlike weapon modifiers, they are not owned by the Item ID. IDs are unique within `armor`; unknown modifier references, unknown fields and duplicate armor IDs are rejected at load.
 * `upgrades` is an optional array of permanent upgrade definitions. Fields are `id` and `damage_bonus_per_level` (1 to 20), the attack damage added per stored level of that upgrade in a profile. IDs are unique within `upgrades`; a profile level for an upgrade ID this file does not define adds nothing.
 * `actors` is required and holds every actor definition. Common fields are `id`, `kind`, `initial_hp` (1 to 100000), and optional `triggers` and `modifiers` (up to eight IDs each). Every actor installs those instances once when it enters the world; a player keeps them across floors. A list may name the same definition more than once: every occurrence installs its own independent instance with its own instance ID, so the effect applies once per occurrence and each entry uses one of the eight slots.
 * A `player` actor adds `weapons` (one or two weapon IDs, in slot order) and optional `passives` (up to eight IDs). Enemy-only fields are rejected on players.
@@ -60,7 +65,7 @@ The engine content module reads these shared definitions when preparing a run. E
 
 ## Optional effect examples
 
-The top-level definitions are useful examples without changing the reference build:
+The top-level effect definitions are useful examples without changing the reference build:
 
 * `blade_focus` multiplies root damage by `3/2`, truncating toward zero at that step.
 * `hit_echo` adds a fixed one-damage hit against the victim of a `hit_dealt` event.
@@ -70,8 +75,16 @@ The top-level definitions are useful examples without changing the reference bui
 None is referenced by the shipped actors, weapons or passives. The original three actors,
 two weapons, one passive and one upgrade keep their original definitions and starting loadout.
 Unused optional effect definitions do not change those counts or add per-hit effect work.
-Acquiring or equipping these examples is not yet playable: no expedition reward, shop offer
-or drop installs a modifier or trigger. A definition runs only when explicitly referenced.
+
+The one shipped body armor is real content, not an unused example: `spiked_vest` references
+the flat `spiked_plate` modifier (+1 damage), the inter-floor shop sells it once per run for
+six coins, and the purchase auto-equips it. With the starting blade (3) and `keen_edge` (2),
+the same hit removes 6 instead of 5. Every other reward, drop or acquisition path remains
+unimplemented; a definition runs only when an actor, weapon, passive or the armor slot
+references it.
+
+Acquiring `blade_focus`, `hit_echo` or `death_backlash` other than the existing `hit_echo`
+shop offer is not yet playable.
 
 Real Simulation integration was checked using controlled catalogues in the core owner's
 recorded probe (multiplier, retaliation, defeat backlash, defeat precedence and work-cap

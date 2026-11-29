@@ -36,6 +36,9 @@ struct Run {
     // so an instance ID identifies one installed definition for the whole run and is never
     // reused. Hitting never allocates.
     Id next_effect_id = 1;
+    // Monotonic run-local counter for item identities. The starting weapons take the first
+    // slots, so a body item equipped later has a stable identity above every starting item.
+    Id next_item_id = 1;
     // Modifier instances installed from the character's passives when the run started. They
     // are retained across floors and apply to every player weapon hit.
     std::vector<ModifierInstance> passive_modifiers;
@@ -52,9 +55,13 @@ inline constexpr unsigned kBossCoins = 5;
 inline constexpr const char* kOfferBandage = "bandage";
 inline constexpr const char* kOfferSharpen = "sharpen";
 inline constexpr const char* kOfferHitEcho = "hit_echo";
+// The one body armor offer. Its id is the catalogue definition it equips, so the generic
+// buyOffer command needs no armor-specific command or inventory.
+inline constexpr const char* kOfferSpikedVest = "spiked_vest";
 inline constexpr unsigned kBandagePrice = 4;
 inline constexpr unsigned kSharpenPrice = 5;
 inline constexpr unsigned kHitEchoPrice = 5;
+inline constexpr unsigned kSpikedVestPrice = 6;
 inline constexpr int kBandageHeal = 3;
 inline constexpr int kSharpenDamageBonus = 1;
 // The shop is open exactly while the exit is: the window after the first boss falls.

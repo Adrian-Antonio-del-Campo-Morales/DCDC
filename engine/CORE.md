@@ -121,8 +121,12 @@ ticks until the next attack.
 * `exit_available`: true once the floor boss is dead; `AdvanceFloor` is accepted while the
   run is still running (the second boss ends it in victory);
 * `coins`: the run's balance; zero in selection and at the start of every run;
-* `shop_offers`: `{id, price}` offers available now (bandage, sharpen and the once-per-run
-  hit_echo), empty outside a running floor whose boss is defeated.
+* `shop_offers`: `{id, price}` offers available now (bandage, sharpen, the once-per-run
+  hit_echo and the once-per-run body armor `spiked_vest`), empty outside a running floor
+  whose boss is defeated;
+* `armor`: the equipped body item as `{item_id, definition}`, empty while the run is
+  unarmored. `item_id` is the run-local stable item identity: the starting weapons take 1
+  and 2, so the first body item is 3. The engine owns the installed modifier instances.
 
 Each `ActorView` carries `boss`, so the interface can distinguish the floor boss without
 knowing content IDs. `Phase` is `selection`, `running`, `victory` or `defeat`.
@@ -174,8 +178,8 @@ modules:
 * `engine/src/effects.cpp`: `resolve_effects` owns every health change. It applies the flat
   adjustments, the catalogue multipliers and the FIFO trigger queue; see
   [Effects and damage](#effects-and-damage).
-* `engine/src/equipment.cpp`: slot lookup, active slot, weapon switch, and catalogue
-  resolution of the weapon slot captured by an attack command.
+* `engine/src/equipment.cpp`: slot lookup, active slot, weapon switch, the single body armor
+  slot, and catalogue resolution of the weapon slot captured by an attack command.
 
 ## Effects and damage
 
@@ -188,8 +192,10 @@ schema. `engine/include/effects.hpp` publishes the payloads.
 Installation: `start_run` and `add_spawns` call `install_triggers` and `install_modifiers` once
 per actor and once per weapon instance, allocating run-local instance IDs from
 `Run::next_effect_id`. The identity of an installed effect is `{instance_id, owner,
-definition}`. The player's trigger and passive instances survive a floor change, a weapon keeps
-its instances on the item so only the active weapon contributes, and a hit never allocates.
+definition}`. The player's trigger, passive and equipped-body-item instances survive a floor
+change, a weapon keeps its instances on the item so only the active weapon contributes, and a
+hit never allocates. The armor purchase installs its catalogue modifiers on the live player
+once and stores the item in `Loadout::armor`; that item is the authority for "already owned".
 
 Damage: the root starts at `Hit::base_damage` plus `DamageBuild::flat_bonus` (passives, profile
 levels, sharpen) and the flat modifier instances, then each multiplier instance applies in
@@ -234,9 +240,11 @@ of the tick and ends the run in `Phase::defeat`; later steps accept only `Return
   spawns; `advance_floor` keeps health, loadout and ID allocation.
 * Defeated enemies pay coins when they leave in finalize: 2 for a regular enemy and 5 for a
   boss, once each. A running floor's boss death opens the exit and the shop; bandage (4
-  coins, 3 HP up to the starting maximum), sharpen (5 coins, +1 damage for the run) and
-  hit_echo (5 coins, +1 damage on every weapon hit, once per run) are each available in a
-  window, and the balance and bonuses carry across a floor change. A new run starts at zero.
+  coins, 3 HP up to the starting maximum), sharpen (5 coins, +1 damage for the run),
+  hit_echo (5 coins, +1 damage on every weapon hit, once per run) and spiked_vest (6 coins,
+  auto-equips the one body item and adds its flat modifier to every weapon hit, once per
+  run) are each available in a window, and the balance, bonuses and body item carry across
+  a floor change. A new run starts at zero and unarmored.
 * Enemy decisions are partitioned across `participants` and each partition writes its own
   result slots; results merge in ascending entity ID without locks. One participant evaluates
   inline.
@@ -247,7 +255,10 @@ of the tick and ends the run in `Phase::defeat`; later steps accept only `Return
 with `nlohmann::json` and rejects invalid data with the file and field. The format is
 documented in `data/README.md`. The passive `keen_edge` adds a flat damage bonus to the
 holder's attacks; the native suite runs the same attack with and without it and compares the
-target's health. The optional top-level examples are `blade_focus` (a `3/2` multiplier),
+target's health. The optional top-level `armor` array defines body pieces; the shipped
+`spiked_vest` carries the flat `spiked_plate` modifier (+1 damage). The shop sells it once per
+run for six coins and auto-equips it, so a starting blade hit with `keen_edge` removes 6
+instead of 5. The passive, upgrade, floor and profile behavior is otherwise unchanged. The optional top-level examples are `blade_focus` (a `3/2` multiplier),
 `hit_echo` (one fixed damage on `hit_dealt`) and `death_backlash` (two damage to the killer
 on `defeat_taken`). None is attached to the reference actors, weapons or passives, whose
 original definitions and starting loadout remain intact. The inter-floor shop sells the echo
@@ -290,7 +301,8 @@ publicly, so the ledger tests can inspect the schema and force failures with tri
 
 The native suite covers, in one executable:
 
-* catalogue validation and rejection cases;
+* catalogue validation and rejection cases, including armor modifier references, the
+  eight-modifier bound, duplicate armor ids and unknown armor fields;
 * the fixture regressions: selection, movement to `(2,1)`, the sentinel at `(3,1)` and the wall
   at `(2,2)`, `clear_input`, detached views and replay determinism;
 * floor generation: `is_playable` with blocking spawns, boss isolation, the seed 3 / difficulty
@@ -303,6 +315,10 @@ The native suite covers, in one executable:
 * the inter-floor economy: defeat and boss coins, the shop window and its offers,
   affordability and duplicate purchases, balance carry across the floor change, and a lost run
   paying nothing;
+* the body armor: closed, unaffordable, unknown and playerless purchases spend nothing; one
+  accepted purchase auto-equips item 3, its installed modifier adds its documented point to
+  both weapon slots (5 becomes 6 for blade plus `keen_edge`), it carries across the floor
+  change, a new run starts unarmored and can buy it again;
 * permanent progression: no profile without a path, the fixture never opening one, an earned
   victory surviving a restart and applying from the first hit, run keys unique across runs,
   and a failed commit keeping the run and retrying the same grant;
@@ -369,7 +385,9 @@ loop, `host_tests.cpp` through the WebSocket host), with no dependency on either
   Its run-local shop offers healing and a weapon damage upgrade. Unlocks, armor and the larger
   catalogue remain for another milestone.
 * Enemy AI is a greedy step with one perpendicular fallback, not a path search.
-* Armor, abilities and the larger catalogue remain for another milestone. Acquisition is not
-  implemented: no expedition reward, shop offer or drop grants a modifier or trigger, so a
-  shipped definition runs only where an actor or weapon already references it.
+* One body armor piece (`spiked_vest`) is implemented end to end. Abilities and the rest of
+  the armor catalogue (the design target is 50 pieces) remain for another milestone. Apart
+  from the `hit_echo` and `spiked_vest` shop offers, acquisition is not implemented: no
+  expedition reward or drop grants a modifier or trigger, so a shipped definition runs only
+  where an actor, weapon, passive or the equipped body item references it.
 * The fixture scenario deliberately keeps enemy AI and combat off.

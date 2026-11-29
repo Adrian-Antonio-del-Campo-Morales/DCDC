@@ -1,8 +1,8 @@
 import type { Decoded } from "./connection";
 import { applyDelta as mergeSharedDelta } from "./protocol-v2";
 import type {
-  ClientMessage, Delta, Floor, GameActor, GameEnvelope, GamePhase, GameView, Intent, ShopOffer, Snapshot,
-  Weapon,
+  Armor, ClientMessage, Delta, Floor, GameActor, GameEnvelope, GamePhase, GameView, Intent, ShopOffer,
+  Snapshot, Weapon,
 } from "./protocol-v2";
 
 
@@ -19,7 +19,7 @@ import type {
  */
 
 export { PROTOCOL_VERSION } from "./protocol-v2";
-export type { Floor, GameActor, GamePhase, GameView, ShopOffer, Weapon } from "./protocol-v2";
+export type { Armor, Floor, GameActor, GamePhase, GameView, ShopOffer, Weapon } from "./protocol-v2";
 
 export type GameSnapshot = Snapshot;
 export type GameDelta = Delta;
@@ -35,6 +35,7 @@ const LABELS: Readonly<Record<string, string>> = {
   "short-bow": "Short bow",
   bandage: "Bandage",
   sharpen: "Sharpen",
+  spiked_vest: "Spiked vest",
 };
 
 /** Human label for a character, enemy or weapon definition published by the engine. */
@@ -134,6 +135,14 @@ function decodeShopOffer(value: unknown, path: string): ShopOffer {
   };
 }
 
+function decodeArmor(value: unknown, path: string): Armor {
+  const armor = asObject(value, path);
+  return {
+    itemId: asInteger(armor.itemId, `${path}.itemId`, 1),
+    definition: asText(armor.definition, `${path}.definition`),
+  };
+}
+
 /** The economy fields are optional on input: a v1 host publishes neither, so both stay
  * undefined and the HUD keeps its shop hidden instead of showing a zero balance.
  */
@@ -189,6 +198,10 @@ function decodeView(message: JsonObject): GameView {
       ? undefined
       : asInteger(message.coins, "coins", 0),
     shopOffers: decodeOffers(message.shopOffers, "shopOffers"),
+    // A v1 host and an older v2 snapshot publish no `armor`; both mean no body armor.
+    armor: message.armor === undefined || message.armor === null
+      ? null
+      : decodeArmor(message.armor, "armor"),
   };
 }
 
@@ -231,6 +244,11 @@ function decodeViewDelta(value: unknown): Partial<GameView> {
   }
   const offers = decodeOffers(view.shopOffers, "delta.view.shopOffers");
   if (offers !== undefined) partial.shopOffers = offers;
+  if (view.armor !== undefined) {
+    // Only an absent key retains the equipped item; an explicit null clears the slot, so the
+    // null must survive decoding instead of being folded into "absent".
+    partial.armor = view.armor === null ? null : decodeArmor(view.armor, "delta.view.armor");
+  }
   return partial;
 }
 
@@ -329,4 +347,11 @@ export function bossOf(view: GameView): GameActor | null {
 
 export function activeWeaponOf(view: GameView): Weapon | null {
   return view.weapons.find((weapon) => weapon.slot === view.activeWeaponSlot) ?? null;
+}
+
+/** The equipped body item, or null. An absent field (v1 or an older v2 baseline) and an
+ * explicit null both mean the player wears no body armor.
+ */
+export function equippedArmorOf(view: GameView): Armor | null {
+  return view.armor ?? null;
 }

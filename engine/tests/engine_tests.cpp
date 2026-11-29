@@ -544,6 +544,50 @@ void test_invalid_catalogue_is_rejected() {
     CHECK(threw);
     CHECK(unknown.find("speed") != std::string::npos);
 
+    // Armor references are resolved against the shared modifier list.
+    const std::string valid_actor =
+        "[{\"id\":\"wanderer\",\"kind\":\"player\",\"initial_hp\":10,\"weapons\":[\"blade\"]}]";
+    const std::string blade =
+        "\"weapons\":[{\"id\":\"blade\",\"kind\":\"melee\",\"damage\":3,\"range\":1,\"cooldown_ticks\":12}],";
+    write_text(path, "{" + blade +
+                         "\"modifiers\":[{\"id\":\"spiked_plate\",\"kind\":\"flat\",\"flat\":1}],"
+                         "\"armor\":[{\"id\":\"spiked_vest\",\"modifiers\":[\"missing_plate\"]}],"
+                         "\"actors\":" + valid_actor + "}");
+    threw = false;
+    const std::string unknown_armor_modifier = expect_catalogue_error(directory, threw);
+    CHECK(threw);
+    CHECK(unknown_armor_modifier.find("missing_plate") != std::string::npos);
+
+    // Armor ids are unique and an entry rejects fields outside the documented schema.
+    write_text(path, "{" + blade +
+                         "\"armor\":[{\"id\":\"spiked_vest\"},{\"id\":\"spiked_vest\"}],"
+                         "\"actors\":" + valid_actor + "}");
+    threw = false;
+    const std::string duplicate_armor = expect_catalogue_error(directory, threw);
+    CHECK(threw);
+    CHECK(duplicate_armor.find("duplicate armor definition") != std::string::npos);
+
+    write_text(path, "{" + blade +
+                         "\"armor\":[{\"id\":\"spiked_vest\",\"flat\":1}],"
+                         "\"actors\":" + valid_actor + "}");
+    threw = false;
+    const std::string unknown_armor_field = expect_catalogue_error(directory, threw);
+    CHECK(threw);
+    CHECK(unknown_armor_field.find("flat") != std::string::npos);
+
+    // An armor entry holds at most eight modifier references.
+    write_text(path, "{" + blade +
+                         "\"modifiers\":[{\"id\":\"spiked_plate\",\"kind\":\"flat\",\"flat\":1}],"
+                         "\"armor\":[{\"id\":\"spiked_vest\",\"modifiers\":["
+                         "\"spiked_plate\",\"spiked_plate\",\"spiked_plate\",\"spiked_plate\","
+                         "\"spiked_plate\",\"spiked_plate\",\"spiked_plate\",\"spiked_plate\","
+                         "\"spiked_plate\"]}],"
+                         "\"actors\":" + valid_actor + "}");
+    threw = false;
+    const std::string armor_bounds = expect_catalogue_error(directory, threw);
+    CHECK(threw);
+    CHECK(armor_bounds.find("at most 8") != std::string::npos);
+
     // A catalogue without a player definition cannot start a run.
     write_text(path,
                "{\"actors\":[{\"id\":\"sentinel\",\"kind\":\"enemy\",\"initial_hp\":5,"
@@ -1102,6 +1146,7 @@ void test_exit_requires_boss_and_carries_player() {
 
 // Defined with the profile fixtures further down; the economy checks walk the same arena.
 std::vector<dcdc::Floor> boss_arena();
+std::vector<dcdc::Floor> armor_arena();
 void clear_boss_floor(dcdc::Simulation& simulation);
 
 std::optional<unsigned> offer_price(const dcdc::GameView& view, const std::string& id) {
@@ -1196,15 +1241,16 @@ void test_shop_sells_bandage_and_sharpen_once() {
     CHECK(opened.exit_available);
     CHECK_EQ(opened.coins, 5u);
     CHECK(opened.player_health < 10); // the warden hit the player while it died
-    CHECK(offers_are(opened, {{"bandage", 4}, {"sharpen", 5}, {"hit_echo", 5}}));
+    CHECK(offers_are(opened,
+                     {{"bandage", 4}, {"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6}}));
 
     // Bandage costs four and heals three, never above the starting maximum.
     simulation->step({dcdc::BuyOffer{"bandage"}});
     const dcdc::GameView healed = simulation->view();
     CHECK_EQ(healed.coins, 1u);
     CHECK_EQ(healed.player_health, std::min(10, opened.player_health + 3));
-    // The bought offer is withdrawn; sharpen and echo stay offered although one coin cannot buy them.
-    CHECK(offers_are(healed, {{"sharpen", 5}, {"hit_echo", 5}}));
+    // The bought offer is withdrawn; the rest stays offered although one coin cannot buy them.
+    CHECK(offers_are(healed, {{"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6}}));
     CHECK(offer_price(healed, "bandage") == std::nullopt);
 
     // Unaffordable, already-bought and unknown offers change nothing.
@@ -1215,7 +1261,7 @@ void test_shop_sells_bandage_and_sharpen_once() {
     const dcdc::GameView refused = simulation->view();
     CHECK_EQ(refused.coins, 1u);
     CHECK_EQ(refused.player_health, healed.player_health);
-    CHECK(offers_are(refused, {{"sharpen", 5}, {"hit_echo", 5}}));
+    CHECK(offers_are(refused, {{"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6}}));
 }
 
 void test_sharpen_adds_one_damage_for_the_rest_of_the_run() {
@@ -1237,11 +1283,12 @@ void test_sharpen_adds_one_damage_for_the_rest_of_the_run() {
     CHECK_EQ(bought.coins, 0u);
     // Sharpen is withdrawn; the missing-health bandage and the run-wide echo remain listed
     // but unaffordable.
-    CHECK(offers_are(bought, {{"bandage", 4}, {"hit_echo", 5}}));
+    CHECK(offers_are(bought, {{"bandage", 4}, {"hit_echo", 5}, {"spiked_vest", 6}}));
     // Each offer is bought once per shop: a repeat is a no-op, even if coins were there.
     simulation->step({dcdc::BuyOffer{"sharpen"}});
     CHECK_EQ(simulation->view().coins, 0u);
-    CHECK(offers_are(simulation->view(), {{"bandage", 4}, {"hit_echo", 5}}));
+    CHECK(offers_are(simulation->view(),
+                     {{"bandage", 4}, {"hit_echo", 5}, {"spiked_vest", 6}}));
 
     simulation->step({dcdc::AdvanceFloor{}});
     simulation->step({dcdc::AttackAt{1, 0}});
@@ -1262,16 +1309,18 @@ void test_hit_echo_is_bought_once_per_run_and_carries_across_floors() {
     clear_boss_floor(*simulation);
     const dcdc::GameView opened = simulation->view();
     CHECK_EQ(opened.coins, 5u);
-    CHECK(offers_are(opened, {{"bandage", 4}, {"sharpen", 5}, {"hit_echo", 5}}));
+    CHECK(offers_are(opened,
+                     {{"bandage", 4}, {"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6}}));
 
     simulation->step({dcdc::BuyOffer{"hit_echo"}});
     const dcdc::GameView bought = simulation->view();
     CHECK_EQ(bought.coins, 0u); // price five, exactly the boss purse
-    CHECK(offers_are(bought, {{"bandage", 4}, {"sharpen", 5}}));
+    CHECK(offers_are(bought, {{"bandage", 4}, {"sharpen", 5}, {"spiked_vest", 6}}));
     // A repeat purchase is invalid and spends nothing.
     simulation->step({dcdc::BuyOffer{"hit_echo"}});
     CHECK_EQ(simulation->view().coins, 0u);
-    CHECK(offers_are(simulation->view(), {{"bandage", 4}, {"sharpen", 5}}));
+    CHECK(offers_are(simulation->view(),
+                     {{"bandage", 4}, {"sharpen", 5}, {"spiked_vest", 6}}));
 
     simulation->step({dcdc::AdvanceFloor{}});
     // The bought echo is never sold twice: the next window does not list it.
@@ -1308,6 +1357,157 @@ void test_hit_echo_resets_with_a_new_run() {
     // And the new run's first window sells it again.
     clear_boss_floor(*simulation);
     CHECK(offer_price(simulation->view(), "hit_echo") == 5u);
+}
+
+// The body armor is a real shop purchase: closed, unaffordable, unknown and playerless
+// purchases are no-ops, and one accepted purchase auto-equips the single body item.
+void test_spiked_vest_requires_open_shop_balance_and_player() {
+    // boss_arena pays five coins: the offer is listed (availability never depends on the
+    // balance) but six is unaffordable, so nothing is spent and nothing is equipped.
+    const auto simulation = arena_simulation(boss_arena());
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    CHECK(!simulation->view().armor);
+    // Closed window: the offer does not exist and a purchase spends nothing.
+    simulation->step({dcdc::BuyOffer{"spiked_vest"}});
+    CHECK_EQ(simulation->view().coins, 0u);
+    CHECK(!simulation->view().armor);
+
+    clear_boss_floor(*simulation);
+    const dcdc::GameView opened = simulation->view();
+    CHECK_EQ(opened.coins, 5u);
+    CHECK(offer_price(opened, "spiked_vest") == 6u);
+    simulation->step({dcdc::BuyOffer{"spiked_vest"}}); // short by one coin
+    CHECK_EQ(simulation->view().coins, 5u);
+    CHECK(!simulation->view().armor);
+    simulation->step({dcdc::BuyOffer{"chainmail"}}); // unknown offer
+    CHECK_EQ(simulation->view().coins, 5u);
+    CHECK(!simulation->view().armor);
+
+    // Without a live player the armor is hidden and the purchase spends nothing.
+    const dcdc::Catalogue catalogue = dcdc::load_catalogue(g_content_directory);
+    dcdc::Run run = dcdc::start_run(1, 3, catalogue.actors.at("wanderer"), catalogue,
+                                   armor_arena().front(), 2);
+    run.world.entities.erase(run.player_id);
+    run.floor_cleared = true;
+    run.coins = 6;
+    std::vector<dcdc::ShopOfferView> offers;
+    dcdc::describe_shop(run, catalogue, offers);
+    for (const dcdc::ShopOfferView& offer : offers) CHECK(offer.id != std::string("spiked_vest"));
+    CHECK(!dcdc::buy_offer(run, catalogue, "spiked_vest"));
+    CHECK_EQ(run.coins, 6u);
+    CHECK(!run.loadout.armor);
+}
+
+// The equipped vest adds its catalogue flat modifier to every weapon slot and every floor:
+// blade 3 + keen_edge 2 + spiked_plate 1 removes six from the warden (five without armor).
+void test_spiked_vest_is_bought_once_and_carries_across_floors() {
+    {
+        const auto control = arena_simulation(armor_arena());
+        control->step({dcdc::SelectCharacter{"wanderer"}});
+        clear_boss_floor(*control);
+        control->step({dcdc::AdvanceFloor{}});
+        control->step({dcdc::AttackAt{1, 0}});
+        CHECK_EQ(boss_hp(control->view()), 11); // warden 16 - (blade 3 + keen_edge 2)
+    }
+
+    const auto simulation = arena_simulation(armor_arena());
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    CHECK(!simulation->view().armor); // the starting build stays unarmored
+    clear_boss_floor(*simulation);
+
+    const dcdc::GameView opened = simulation->view();
+    CHECK_EQ(opened.coins, 7u); // sentinel 2 + boss 5
+    CHECK(offers_are(opened,
+                     {{"bandage", 4}, {"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6}}));
+
+    simulation->step({dcdc::BuyOffer{"spiked_vest"}});
+    const dcdc::GameView bought = simulation->view();
+    CHECK_EQ(bought.coins, 1u);
+    CHECK(bought.armor.has_value());
+    if (bought.armor) {
+        CHECK_EQ(bought.armor->item_id, 3u); // after the two starting weapon items
+        CHECK_EQ(bought.armor->definition, std::string("spiked_vest"));
+    }
+    // The bought offer leaves the window and the body slot makes a repeat impossible.
+    CHECK(offers_are(bought, {{"bandage", 4}, {"sharpen", 5}, {"hit_echo", 5}}));
+    simulation->step({dcdc::BuyOffer{"spiked_vest"}});
+    CHECK_EQ(simulation->view().coins, 1u);
+    CHECK(simulation->view().armor.has_value());
+
+    simulation->step({dcdc::AdvanceFloor{}});
+    const dcdc::GameView second = simulation->view();
+    CHECK_EQ(second.floor_id.value_or(0), dcdc::Id{2});
+    CHECK_EQ(second.coins, 1u);
+    CHECK(second.shop_offers.empty());
+    CHECK(second.armor.has_value());
+    if (second.armor) CHECK_EQ(second.armor->item_id, 3u); // the same carried item
+
+    // Melee slot: six removes. Without the vest the same hit removes five.
+    simulation->step({dcdc::AttackAt{1, 0}});
+    CHECK_EQ(boss_hp(simulation->view()), 10);
+    // Ranged slot: wand 2 + keen_edge 2 + spiked_plate 1 removes five.
+    simulation->step({dcdc::SelectWeapon{1}});
+    advance(*simulation, 18);
+    simulation->step({dcdc::AttackAt{1, 0}});
+    CHECK_EQ(boss_hp(simulation->view()), 5);
+}
+
+// A fresh run starts unarmored, the offer returns in its first window, and a new run's item
+// and effect allocators are independent of the finished one.
+void test_spiked_vest_resets_with_a_new_run() {
+    const auto simulation = arena_simulation(armor_arena());
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    clear_boss_floor(*simulation);
+    simulation->step({dcdc::BuyOffer{"spiked_vest"}});
+    CHECK(simulation->view().armor.has_value());
+    simulation->step({dcdc::AdvanceFloor{}});
+    clear_boss_floor(*simulation);
+    CHECK(simulation->view().phase == dcdc::Phase::victory);
+
+    simulation->step({dcdc::ReturnToSelection{}});
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    const dcdc::GameView fresh = simulation->view();
+    CHECK_EQ(fresh.coins, 0u);
+    CHECK(!fresh.armor);
+    // The new run's first window sells the vest again.
+    clear_boss_floor(*simulation);
+    CHECK(offer_price(simulation->view(), "spiked_vest") == 6u);
+}
+
+// Installed identities are run-local and monotonic: each starting weapon takes an item id,
+// the body item takes the next one, and its modifier instance is allocated once and retained
+// with the item across a floor change. A duplicate purchase consumes nothing.
+void test_spiked_vest_identities_are_stable() {
+    const dcdc::Catalogue catalogue = dcdc::load_catalogue(g_content_directory);
+    const std::vector<dcdc::Floor> floors = armor_arena();
+    dcdc::Run run = dcdc::start_run(7, 11, catalogue.actors.at("wanderer"), catalogue,
+                                   floors.front(), 2);
+    CHECK(!run.loadout.armor);
+    CHECK_EQ(run.next_item_id, 3u); // blade 1, wand 2
+    run.floor_cleared = true;
+    run.coins = 6;
+
+    CHECK(dcdc::buy_offer(run, catalogue, "spiked_vest"));
+    CHECK(run.loadout.armor.has_value());
+    if (!run.loadout.armor) return;
+    const dcdc::Id armor_item = run.loadout.armor->id;
+    CHECK_EQ(armor_item, 3u);
+    CHECK_EQ(run.next_item_id, 4u);
+    CHECK_EQ(run.loadout.armor->modifier_instances.size(), static_cast<std::size_t>(1));
+    if (run.loadout.armor->modifier_instances.empty()) return;
+    const dcdc::Id effect_instance = run.loadout.armor->modifier_instances.front().instance_id;
+    CHECK_EQ(effect_instance, 1u); // the shipped starting build installs no effect earlier
+
+    CHECK(!dcdc::buy_offer(run, catalogue, "spiked_vest")); // one body item, one purchase
+    CHECK_EQ(run.loadout.armor->id, armor_item);
+    CHECK_EQ(run.loadout.armor->modifier_instances.front().instance_id, effect_instance);
+    CHECK_EQ(run.coins, 0u);
+
+    dcdc::advance_floor(run, catalogue, floors.back());
+    CHECK(run.loadout.armor.has_value());
+    CHECK_EQ(run.loadout.armor->id, armor_item);
+    CHECK_EQ(run.loadout.armor->modifier_instances.front().instance_id, effect_instance);
+    CHECK(run.next_effect_id > effect_instance); // the allocator never reuses an instance ID
 }
 
 // Without a live player the echo is hidden from the window and a purchase spends nothing.
@@ -1546,6 +1746,16 @@ std::vector<dcdc::Floor> boss_arena() {
     const std::vector<std::string> rows{"#####", "#...#", "#####"};
     return {make_arena(rows, {1, 1}, {3, 1}, {dcdc::Spawn{"warden", dcdc::Tile{2, 1}, true}}),
             make_arena(rows, {1, 1}, {3, 1}, {dcdc::Spawn{"warden", dcdc::Tile{2, 1}, true}})};
+}
+
+// Floor one pays seven coins before the first window: one sentinel (2) and the warden (5).
+// Floor two holds the warden next to the entry for the damage comparison.
+std::vector<dcdc::Floor> armor_arena() {
+    return {make_arena({"######", "#....#", "######"}, {1, 1}, {4, 1},
+                       {dcdc::Spawn{"sentinel", dcdc::Tile{2, 1}},
+                        dcdc::Spawn{"warden", dcdc::Tile{3, 1}, true}}),
+            make_arena({"#####", "#...#", "#####"}, {1, 1}, {3, 1},
+                       {dcdc::Spawn{"warden", dcdc::Tile{2, 1}, true}})};
 }
 
 // Attack the adjacent boss of the current floor until it dies or the run ends.
@@ -1849,14 +2059,15 @@ void test_five_floor_arena_lifecycle() {
         CHECK_EQ(view.floor_id.value_or(0), floor);
         CHECK(view.exit_available);
         CHECK_EQ(view.coins, coins_before + 5);
-        // Full health hides the bandage, so the window is sharpen and the run-wide echo.
-        CHECK(offers_are(view, {{"sharpen", 5}, {"hit_echo", 5}}));
+        // Full health hides the bandage, so the window is sharpen, the run-wide echo and
+        // the unaffordable body armor (availability never depends on the balance).
+        CHECK(offers_are(view, {{"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6}}));
 
         // The real shop: five coins buy the sharpen and withdraw it from this window only.
         simulation->step({dcdc::BuyOffer{"sharpen"}});
         view = simulation->view();
         CHECK_EQ(view.coins, coins_before);
-        CHECK(offers_are(view, {{"hit_echo", 5}}));
+        CHECK(offers_are(view, {{"hit_echo", 5}, {"spiked_vest", 6}}));
         ++sharpen_bought;
         simulation->step({dcdc::BuyOffer{"sharpen"}}); // a spent offer cannot be bought twice
         CHECK_EQ(simulation->view().coins, coins_before);
@@ -2091,6 +2302,10 @@ int main(int argc, char** argv) {
         test_hit_echo_is_bought_once_per_run_and_carries_across_floors();
         test_hit_echo_resets_with_a_new_run();
         test_hit_echo_hides_without_a_live_player();
+        test_spiked_vest_requires_open_shop_balance_and_player();
+        test_spiked_vest_is_bought_once_and_carries_across_floors();
+        test_spiked_vest_resets_with_a_new_run();
+        test_spiked_vest_identities_are_stable();
         test_full_health_hides_bandage_but_keeps_sharpen();
         test_a_lost_run_pays_no_coins();
         test_player_death_is_defeat();

@@ -109,7 +109,7 @@ void initialize_loadout(Run& run, const ActorDefinition& character, const Catalo
     run.loadout.active_slot = 0;
     for (std::size_t index = 0; index < character.weapons.size() && index < run.loadout.weapons.size(); ++index) {
         Item item;
-        item.id = static_cast<Id>(index + 1);
+        item.id = run.next_item_id++;
         item.definition = character.weapons[index];
         if (const WeaponDefinition* weapon = find_weapon(catalogue, item.definition)) {
             item.modifiers = weapon->modifiers;
@@ -215,6 +215,13 @@ void describe_shop(const Run& run, const Catalogue& catalogue, std::vector<ShopO
         !player_has_trigger(run, kOfferHitEcho)) {
         offers.push_back(ShopOfferView{kOfferHitEcho, kHitEchoPrice});
     }
+    // The body armor is sold once per run and auto-equipped. The occupied slot is the
+    // authority, so a later window never lists it again. Without a live player the offer is
+    // hidden, not merely refused.
+    if (find_armor(catalogue, kOfferSpikedVest) != nullptr && !bought_offer(run, kOfferSpikedVest) &&
+        run.world.entities.find(run.player_id) != run.world.entities.end() && !run.loadout.armor) {
+        offers.push_back(ShopOfferView{kOfferSpikedVest, kSpikedVestPrice});
+    }
 }
 
 bool buy_offer(Run& run, const Catalogue& catalogue, const std::string& offer) {
@@ -241,6 +248,21 @@ bool buy_offer(Run& run, const Catalogue& catalogue, const std::string& offer) {
         if (player == run.world.entities.end()) return false; // no player: reject, spend nothing
         install_triggers(catalogue, run.player_id, {kOfferHitEcho}, run.next_effect_id,
                          player->second.triggers);
+    } else if (offer == kOfferSpikedVest) {
+        // Auto-equip the one body item and install its catalogue modifiers once on the live
+        // player. The equipped item's instances are gathered by the damage build from then on;
+        // no hit allocates and the item identity survives every floor change.
+        const ArmorDefinition* armor = find_armor(catalogue, kOfferSpikedVest);
+        const auto player = run.world.entities.find(run.player_id);
+        if (armor == nullptr || player == run.world.entities.end()) return false;
+        Item item;
+        item.id = run.next_item_id;
+        item.definition = armor->id;
+        item.modifiers = armor->modifiers;
+        if (!equip_armor(run.loadout, std::move(item))) return false;
+        install_modifiers(catalogue, run.player_id, run.loadout.armor->modifiers,
+                          run.next_effect_id, run.loadout.armor->modifier_instances);
+        ++run.next_item_id;
     } else {
         // "sharpen" adds one damage to every player weapon hit for the rest of the run.
         run.weapon_damage_bonus += kSharpenDamageBonus;
@@ -288,6 +310,12 @@ GameView describe_run(const Run& run, const Catalogue& catalogue, Id tick,
     view.ticks_until_attack = run.player_attack_cooldown;
     view.exit_available = exit_unlocked(run);
     view.run_key = run.reward_key;
+    if (const Item* armor = equipped_armor(run.loadout)) {
+        ArmorView equipped;
+        equipped.item_id = armor->id;
+        equipped.definition = armor->definition;
+        view.armor = equipped;
+    }
     view.coins = run.coins;
     if (phase == Phase::running) describe_shop(run, catalogue, view.shop_offers);
     return view;

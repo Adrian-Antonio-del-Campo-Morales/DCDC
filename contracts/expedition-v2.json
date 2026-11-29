@@ -5,7 +5,8 @@
     "status": "checked by the host codec tests; floorTwo, victory and defeat are captured from the real engine",
     "checked_by": "engine/tests/host_tests.cpp compares these messages with encode_snapshot_v2 and encode_delta_v2",
     "same_shape_as": "engine/include/simulation.hpp GameView (owner: the core agent)",
-    "economy": "coins and shopOffers are part of every v2 snapshot and travel in a delta view only when they change; a v1 message never carries them. Coin totals of the captured entries were observed in a capture replay; a wall-clock walk varies by a sentinel or two"
+    "economy": "coins and shopOffers are part of every v2 snapshot and travel in a delta view only when they change; a v1 message never carries them. Coin totals of the captured entries were observed in a capture replay; a wall-clock walk varies by a sentinel or two",
+    "armor": "armor is the equipped body item or null, always present in a v2 snapshot and present in a delta view only when it changed; a v1 message never carries it. In a snapshot a missing key means unarmored; in a delta an omitted key retains the baseline item and an explicit null clears it"
   },
   "_provenance": {
     "selection": "host codec; the view is the real engine's selection phase",
@@ -16,6 +17,8 @@
     "floorTwo": "captured from dcdc_host.exe with the real engine, seed 2, tick 185; replayed by node engine/tools/capture-expedition.mjs; coins observed in that replay",
     "victory": "captured from dcdc_host.exe with the real engine, seed 2, tick 329; replayed by node engine/tools/capture-expedition.mjs; coins follow the same run (floor-one balance plus the floor-two boss)",
     "defeat": "captured from dcdc_host.exe with the real engine, seed 8, tick 277; replayed by node engine/tools/capture-expedition.mjs; coins observed in that replay",
+    "armored": "host codec; a reconnect baseline after the body armor was bought and auto-equipped",
+    "armorBought": "host codec; the generic buyOffer purchase travels as the balance, the withdrawn offer and the equipped item",
     "staleFloorDelta": "negative example: a client must reject it, the host never sends it"
   },
   "hello": {
@@ -108,7 +111,8 @@
     "ticksUntilAttack": 0,
     "exitAvailable": false,
     "coins": 0,
-    "shopOffers": []
+    "shopOffers": [],
+    "armor": null
   },
   "running": {
     "type": "snapshot",
@@ -184,7 +188,8 @@
     "ticksUntilAttack": 0,
     "exitAvailable": false,
     "coins": 0,
-    "shopOffers": []
+    "shopOffers": [],
+    "armor": null
   },
   "attacked": {
     "type": "delta",
@@ -275,6 +280,123 @@
           "price": 4
         }
       ]
+    }
+  },
+  "armored": {
+    "type": "snapshot",
+    "session": 1,
+    "runId": 1,
+    "floorId": 1,
+    "tick": 61,
+    "revision": 1,
+    "ack": 0,
+    "phase": "running",
+    "floor": {
+      "rows": [
+        "#####",
+        "#...#",
+        "#.#.#",
+        "#...#",
+        "#####"
+      ]
+    },
+    "playerId": 1,
+    "characters": [
+      "wanderer"
+    ],
+    "entities": [
+      {
+        "id": 1,
+        "kind": "player",
+        "boss": false,
+        "definition": "wanderer",
+        "x": 1,
+        "y": 1,
+        "hp": 10
+      },
+      {
+        "id": 2,
+        "kind": "enemy",
+        "boss": false,
+        "definition": "sentinel",
+        "x": 3,
+        "y": 1,
+        "hp": 5
+      }
+    ],
+    "weapons": [
+      {
+        "slot": 0,
+        "definition": "blade",
+        "kind": "melee",
+        "damage": 3,
+        "range": 1,
+        "cooldownTicks": 12
+      },
+      {
+        "slot": 1,
+        "definition": "wand",
+        "kind": "ranged",
+        "damage": 2,
+        "range": 5,
+        "cooldownTicks": 18
+      }
+    ],
+    "activeWeaponSlot": 1,
+    "playerHealth": 8,
+    "ticksUntilAttack": 0,
+    "exitAvailable": true,
+    "coins": 0,
+    "shopOffers": [
+      {
+        "id": "bandage",
+        "price": 4
+      },
+      {
+        "id": "sharpen",
+        "price": 5
+      },
+      {
+        "id": "hit_echo",
+        "price": 5
+      }
+    ],
+    "armor": {
+      "itemId": 3,
+      "definition": "spiked_vest"
+    }
+  },
+  "armorBought": {
+    "type": "delta",
+    "session": 1,
+    "runId": 1,
+    "floorId": 1,
+    "tick": 19,
+    "revision": 7,
+    "ack": 7,
+    "baseRevision": 6,
+    "upsert": [],
+    "remove": [],
+    "view": {
+      "coins": 0,
+      "shopOffers": [
+        {
+          "id": "bandage",
+          "price": 4
+        },
+        {
+          "id": "sharpen",
+          "price": 5
+        },
+        {
+          "id": "hit_echo",
+          "price": 5
+        }
+      ],
+      "armor": {
+        "itemId": 3,
+        "definition": "spiked_vest"
+      }
     }
   },
   "floorTwo": {
@@ -404,7 +526,8 @@
     "ticksUntilAttack": 0,
     "exitAvailable": false,
     "coins": 7,
-    "shopOffers": []
+    "shopOffers": [],
+    "armor": null
   },
   "staleFloorDelta": {
     "type": "delta",
@@ -547,7 +670,8 @@
     "ticksUntilAttack": 12,
     "exitAvailable": false,
     "coins": 12,
-    "shopOffers": []
+    "shopOffers": [],
+    "armor": null
   },
   "defeat": {
     "type": "snapshot",
@@ -667,6 +791,7 @@
     "ticksUntilAttack": 0,
     "exitAvailable": false,
     "coins": 11,
-    "shopOffers": []
+    "shopOffers": [],
+    "armor": null
   }
 }

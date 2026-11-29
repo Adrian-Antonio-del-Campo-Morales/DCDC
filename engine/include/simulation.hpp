@@ -53,6 +53,12 @@ struct WeaponView {
     int range = 0;
     unsigned cooldown_ticks = 0;
 };
+// The single equipped body item. `item_id` is the run-local stable item identity and
+// `definition` is its catalogue id. The engine owns its modifier instances.
+struct ArmorView {
+    Id item_id = 0;
+    std::string definition;
+};
 // One inter-floor shop offer: its stable content ID and its price in coins.
 struct ShopOfferView {
     std::string id;
@@ -76,6 +82,9 @@ struct GameView {
     unsigned ticks_until_attack = 0;
     // True once the current floor's boss is defeated; the player then chooses when to leave.
     bool exit_available = false;
+    // Equipped body item, empty while the run is unarmored. Additive: v1 never publishes it
+    // and an older v2 reader treats a missing field as no armor.
+    std::optional<ArmorView> armor;
     // Profile-wide identity of this run's rewards, empty when no profile is configured.
     // It is not part of the wire contract; the host never sends it.
     std::string run_key;

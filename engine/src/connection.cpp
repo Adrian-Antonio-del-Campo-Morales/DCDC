@@ -203,6 +203,22 @@ bool same_shop_offers(const std::vector<ShopOfferView>& left,
     return true;
 }
 
+// The equipped body item. `null` means unarmored and is the only clearing value this slice
+// can express; there is no unequip command. A message without the field keeps its baseline.
+Json armor_json(const std::optional<ArmorView>& armor) {
+    if (!armor) return Json(nullptr);
+    Json value;
+    value["itemId"] = armor->item_id;
+    value["definition"] = armor->definition;
+    return value;
+}
+
+bool same_armor(const std::optional<ArmorView>& left, const std::optional<ArmorView>& right) {
+    if (left.has_value() != right.has_value()) return false;
+    if (!left) return true;
+    return left->item_id == right->item_id && left->definition == right->definition;
+}
+
 const ActorView* find_actor(const std::vector<ActorView>& actors, Id id) {
     for (const ActorView& actor : actors) {
         if (actor.id == id) return &actor;
@@ -265,6 +281,7 @@ Json snapshot_message(const HostSession& session, const GameView& current, Id re
     message["exitAvailable"] = current.exit_available;
     message["coins"] = current.coins;
     message["shopOffers"] = shop_offers_json(current.shop_offers);
+    message["armor"] = armor_json(current.armor);
     return message;
 }
 
@@ -317,6 +334,10 @@ Json delta_message(const HostSession& session, const GameView& current, Id revis
     // in the delta view and a focus-preserving client can update it in place.
     if (!same_shop_offers(base.shop_offers, current.shop_offers)) {
         view["shopOffers"] = shop_offers_json(current.shop_offers);
+    }
+    // The equipped body item travels only when it changed, like every other view field.
+    if (!same_armor(base.armor, current.armor)) {
+        view["armor"] = armor_json(current.armor);
     }
     message["view"] = view.empty() ? Json(nullptr) : view;
     return message;

@@ -81,7 +81,7 @@ A complete baseline. `contracts/expedition-v2.json` `selection`, `running`, `flo
     { "slot": 1, "definition": "wand", "kind": "ranged", "damage": 2, "range": 5, "cooldownTicks": 18 }
   ],
   "activeWeaponSlot": 0, "playerHealth": 10, "ticksUntilAttack": 0, "exitAvailable": false,
-  "coins": 0, "shopOffers": []
+  "coins": 0, "shopOffers": [], "armor": null
 }
 ```
 
@@ -103,6 +103,7 @@ A complete baseline. `contracts/expedition-v2.json` `selection`, `running`, `flo
 | `exitAvailable` | True once the floor boss is defeated; `advanceFloor` is then accepted while the run is still `running` |
 | `coins` | Coins this run has earned: `0` at the start, carried between floors, reset by a new run |
 | `shopOffers` | `[{"id":"bandage","price":4}]` the shop sells right now; `[]` outside the shop window, and independent of what the run can afford |
+| `armor` | The equipped body item `{"itemId":3,"definition":"spiked_vest"}`, or `null` while the run is unarmored. `itemId` is the run-local stable item identity (the starting weapons take items 1 and 2) and `definition` is the catalogue id. In a snapshot, a missing key (an older v2 baseline) means unarmored; in a delta, an omitted key retains the baseline value and an explicit `null` clears it. Render the published `itemId` and never assume 3 |
 
 ### Delta
 
@@ -125,8 +126,11 @@ A delta carries the actors that changed and only the view fields that changed. `
 * `upsert` holds complete actor records (never partial), `remove` holds ids that left the view.
   A dead enemy, a boss included, leaves through `remove`.
 * `view` is `null` when only actors changed. It carries `weapons`, `activeWeaponSlot`,
-  `playerHealth`, `ticksUntilAttack`, `exitAvailable`, `coins` and `shopOffers`, and only the
-  ones that changed; an omitted field keeps its previous value. Nothing else travels in `view`:
+  `playerHealth`, `ticksUntilAttack`, `exitAvailable`, `coins`, `shopOffers` and `armor`, and
+  only the ones that changed; an omitted field keeps its previous value. `armor` changes once,
+  from `null` to the equipped item, and is omitted while unchanged, because this slice has no
+  unequip; the codec can still express an explicit `null` clear if a later path removes the
+  item. Nothing else travels in `view`:
   a change of `phase`,
   `floor`, `playerId`, `characters` or `entities` forces a snapshot, so a delta never carries
   them, and actors move only through `upsert`/`remove`.
@@ -161,8 +165,9 @@ the floor count changes nothing on this wire.
 | `bandage` | 4 | Heal 3 HP, up to the run's starting maximum | the player is missing HP |
 | `sharpen` | 5 | +1 damage to every weapon hit for the rest of the run | always, until bought |
 | `hit_echo` | 5 | Deals 1 extra damage to the target of every weapon hit for the rest of the run | always, until bought once in the run |
+| `spiked_vest` | 6 | Auto-equips the one body item, whose catalogue flat modifier adds 1 damage to every weapon hit for the rest of the run | always, until the run owns a body item; once per run |
 
-Each offer can be bought once per shop window, and a bought offer leaves `shopOffers`. `hit_echo` is the exception: it is bought once per run, so later windows do not list it.
+Each offer can be bought once per shop window, and a bought offer leaves `shopOffers`. `hit_echo` and `spiked_vest` are the run-long exceptions: each is bought once per run, so later windows do not list it. The armor offer disappears because the single body slot is occupied, and `armor` then reports the equipped item on every snapshot and, on the purchase, in the delta view. The run starts unarmored; the starting loadout carries no body item. Victory and defeat snapshots still report the equipped item, exactly like a running floor; only `shopOffers` is empty in a terminal phase. A new run restarts the run-local item allocator, so its weapons take items 1 and 2 again.
 `shopOffers` lists what is available, not what is affordable: a client may disable a button it
 cannot pay for from the published balance, but availability and price come from the engine and
 the client never prices an offer itself. A `buyOffer` for an unknown id, for an id outside the
@@ -170,10 +175,12 @@ window, or for one the run cannot afford does nothing: the command is still cons
 acknowledged, exactly like any other engine-side no-op, and the next publication carries the
 unchanged balance. Nothing is spent optimistically.
 
-Protocol v1 has no economy. Its snapshots and deltas carry neither field, and a `buyOffer` on a
-v1 session is answered with `invalidMessage` and left out of the batch, so the v1 contract is
-unchanged in both directions. A client reading an older v2 entry that lacks the two fields must
-treat them as absent rather than guess a balance.
+Protocol v1 has no economy and no equipment metadata. Its snapshots and deltas carry neither
+the economy fields nor `armor`, and a `buyOffer` on a v1 session is answered with
+`invalidMessage` and left out of the batch, so the v1 contract is unchanged in both
+directions. A client reading an older v2 entry that lacks `coins`, `shopOffers` or `armor` must
+treat them as absent rather than guess a balance or an equipped item; a missing `armor` in a
+snapshot means unarmored, while an omitted `armor` in a delta keeps the baseline item.
 
 ## Publication rules
 

@@ -1,5 +1,5 @@
 import type { GameIntent, GameSnapshot, GameView, ShopOffer, Weapon } from "./game";
-import { activeWeaponOf, bossOf, labelFor, playerOf } from "./game";
+import { activeWeaponOf, bossOf, equippedArmorOf, labelFor, playerOf } from "./game";
 
 type Layout = {
   status: HTMLElement;
@@ -14,6 +14,7 @@ type Layout = {
   healthBar: HTMLElement;
   healthTrack: HTMLElement;
   weapon: HTMLElement;
+  armor: HTMLElement;
   weapons: HTMLElement;
   shop: HTMLElement;
   coins: HTMLElement;
@@ -92,6 +93,8 @@ const SHOP_EFFECTS: Readonly<Record<string, string>> = {
   bandage: "Heal 3 HP, up to your starting maximum",
   sharpen: "+1 damage to every weapon hit for the rest of the run",
   hit_echo: "Deals 1 extra damage to the target of every weapon hit for the rest of the run",
+  // The description states the engine's effect, never a price or a bonus the page invents.
+  spiked_vest: "Equip one body item: +1 damage to every weapon hit for the rest of the run",
 };
 
 function describeOffer(offer: ShopOffer): string {
@@ -176,10 +179,16 @@ function createLayout(root: HTMLElement, emit: (intent: GameIntent) => void): La
   weapon.dataset.role = "weapon";
   weapon.textContent = "—";
   weaponLine.append("Active: ", weapon);
+  const armorLine = doc.createElement("p");
+  armorLine.className = "active-armor";
+  const armor = doc.createElement("span");
+  armor.dataset.role = "armor";
+  armor.textContent = "None";
+  armorLine.append("Body armor: ", armor);
   const weapons = doc.createElement("ol");
   weapons.className = "weapons";
   weapons.dataset.role = "weapons";
-  armory.body.append(weaponLine, weapons);
+  armory.body.append(weaponLine, armorLine, weapons);
 
   const supply = section(doc, "Shop");
   supply.element.dataset.block = "shop";
@@ -247,7 +256,7 @@ function createLayout(root: HTMLElement, emit: (intent: GameIntent) => void): La
 
   const layout: Layout = {
     status, phase, session, run, floor, tick, player, tile,
-    health, healthBar, healthTrack, weapon, weapons, shop: supply.element, coins, shopOffers, shopHint,
+    health, healthBar, healthTrack, weapon, armor, weapons, shop: supply.element, coins, shopOffers, shopHint,
     attack, exit, boss, threats,
   };
   layouts.set(root, layout);
@@ -441,6 +450,12 @@ export function renderUI(root: HTMLElement, screen: HTMLElement, view: GameSnaps
 
   const activeWeapon = view ? activeWeaponOf(view) : null;
   layout.weapon.textContent = activeWeapon ? labelFor(activeWeapon.definition) : "—";
+  // The equipped body item is authoritative engine state: the HUD shows the published
+  // definition and item identity, and never invents an equip the baseline does not carry.
+  const armor = view ? equippedArmorOf(view) : null;
+  layout.armor.textContent = armor ? labelFor(armor.definition) : "None";
+  if (armor) layout.armor.dataset.itemId = String(armor.itemId);
+  else delete layout.armor.dataset.itemId;
   if (view) renderWeapons(layout.weapons, view);
   else {
     layout.weapons.replaceChildren();

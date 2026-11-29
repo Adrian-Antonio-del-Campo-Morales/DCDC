@@ -1111,6 +1111,28 @@ dcdc::GameView expedition_sharpen_bought(dcdc::Id tick) {
     return view;
 }
 
+// The window before the body armor purchase: six coins left after earlier purchases and all
+// four offers, still unarmored.
+dcdc::GameView expedition_armor_window(dcdc::Id tick) {
+    dcdc::GameView view = expedition_boss_down(tick);
+    view.coins = 6;
+    view.shop_offers = {dcdc::ShopOfferView{"bandage", 4}, dcdc::ShopOfferView{"sharpen", 5},
+                        dcdc::ShopOfferView{"hit_echo", 5},
+                        dcdc::ShopOfferView{"spiked_vest", 6}};
+    return view;
+}
+
+// The same window after the engine accepted the armor purchase: auto-equipped body item,
+// price spent and the offer withdrawn.
+dcdc::GameView expedition_armor_bought(dcdc::Id tick) {
+    dcdc::GameView view = expedition_armor_window(tick);
+    view.coins = 0;
+    view.shop_offers = {dcdc::ShopOfferView{"bandage", 4}, dcdc::ShopOfferView{"sharpen", 5},
+                        dcdc::ShopOfferView{"hit_echo", 5}};
+    view.armor = dcdc::ArmorView{3, "spiked_vest"};
+    return view;
+}
+
 // Floor 2 of the expedition captured for contracts/expedition-v2.json (real engine, seed 2, tick
 // 185): the real geometry, ids, health and loadout.
 dcdc::GameView expedition_floor_two(dcdc::Id tick) {
@@ -1338,6 +1360,25 @@ void run_v2_codec_tests(const Json& fixture) {
               fixture["sharpenBought"],
           "a purchase travels as the new balance and the withdrawn offer");
 
+    check(parse(dcdc::encode_snapshot_v2(v2_session(0, 0), expedition_armor_bought(61), 1)) ==
+              fixture["armored"],
+          "a baseline published after the purchase carries the equipped body item");
+
+    dcdc::HostSession armor_delivery = v2_session(7, 6);
+    armor_delivery.last_sent = expedition_armor_window(16);
+    check(parse(dcdc::encode_delta_v2(armor_delivery, expedition_armor_bought(19), 7)) ==
+              fixture["armorBought"],
+          "the armor purchase travels as the balance, the withdrawn offer and the equipped item");
+
+    // Clearing is expressible even though this slice has no unequip path: a delta emits null.
+    dcdc::HostSession clearing = v2_session(8, 7);
+    clearing.last_sent = expedition_armor_bought(19);
+    const Json cleared_delta =
+        parse(dcdc::encode_delta_v2(clearing, expedition_boss_down(22), 8));
+    check(cleared_delta["type"] == "delta" && cleared_delta["view"].is_object() &&
+              cleared_delta["view"].contains("armor") && cleared_delta["view"]["armor"].is_null(),
+          "a delta clears the equipped item with an explicit null");
+
     check(parse(dcdc::encode_snapshot_v2(v2_session(39, 0), expedition_floor_two(185), 90)) ==
               fixture["floorTwo"],
           "the captured floor change re-encodes field by field");
@@ -1350,8 +1391,9 @@ void run_v2_codec_tests(const Json& fixture) {
 
     // v1 is byte-compatible with the first delivery: the economy fields never appear there.
     const Json v1_baseline = parse(dcdc::encode_snapshot(v2_session(1, 0), expedition_boss_down(13), 1));
-    check(!v1_baseline.contains("coins") && !v1_baseline.contains("shopOffers"),
-          "a v1 snapshot carries no economy fields even when the view has them");
+    check(!v1_baseline.contains("coins") && !v1_baseline.contains("shopOffers") &&
+              !v1_baseline.contains("armor"),
+          "a v1 snapshot carries no economy or armor fields even when the view has them");
     dcdc::HostSession v1_delivery = v2_session(5, 4);
     v1_delivery.last_sent = expedition_switched(10);
     const Json v1_delta = parse(dcdc::encode_delta(v1_delivery, expedition_boss_down(13), 5));
@@ -1391,6 +1433,22 @@ void run_v2_codec_tests(const Json& fixture) {
     check(switched_armed.has_value() && (*switched_armed)["coins"] == 0 &&
               (*switched_armed)["shopOffers"].empty(),
           "a delta that omits the economy keeps the baseline's balance and offers");
+    Json armor_baseline = fixture["running"];
+    armor_baseline["revision"] = 6;
+    armor_baseline["coins"] = 6;
+    armor_baseline["shopOffers"] = Json::array(
+        {Json{{"id", "bandage"}, {"price", 4}}, Json{{"id", "sharpen"}, {"price", 5}},
+         Json{{"id", "hit_echo"}, {"price", 5}}, Json{{"id", "spiked_vest"}, {"price", 6}}});
+    const auto armored = apply_reference_delta(armor_baseline, fixture["armorBought"]);
+    check(armored.has_value() && (*armored)["armor"]["itemId"] == 3 &&
+              (*armored)["armor"]["definition"] == "spiked_vest" && (*armored)["coins"] == 0 &&
+              (*armored)["shopOffers"].size() == 3,
+          "the reference client equips the armor and drops the bought offer");
+    Json legacy_baseline = fixture["running"];
+    legacy_baseline.erase("armor");
+    const auto legacy_applied = apply_reference_delta(legacy_baseline, fixture["attacked"]);
+    check(legacy_applied.has_value() && !legacy_applied->contains("armor"),
+          "an older v2 baseline without armor stays valid and reads as unarmored");
     check(!apply_reference_delta(fixture["floorTwo"], fixture["staleFloorDelta"]).has_value(),
           "a delta from the previous floor is never applied to the new floor");
     check(!apply_reference_delta(fixture["running"], fixture["staleFloorDelta"]).has_value(),

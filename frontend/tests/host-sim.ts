@@ -1,5 +1,6 @@
 import type {
-  GameActor, GameClientMessage, GameDelta, GameIntent, GamePhase, GameSnapshot, GameView, Weapon,
+  Armor, GameActor, GameClientMessage, GameDelta, GameIntent, GamePhase, GameSnapshot, GameView, ShopOffer,
+  Weapon,
 } from "../src/game";
 
 /** Wire version this stand-in speaks; mirrors PROTOCOL_VERSION in src/protocol-v2.ts.
@@ -52,6 +53,11 @@ export class HostSim {
   playerHealth = 0;
   ticksUntilAttack = 0;
   exitAvailable = false;
+  /** Economy fields stay absent until a test publishes them, so v1 views keep their shop
+   *  hidden; the armor slice turns them on explicitly. */
+  coins?: number;
+  shopOffers?: ShopOffer[];
+  armor?: Armor | null;
   /** Transport hook: the peer and the demo host decide where messages go. */
   send: (message: Outbound) => void = () => undefined;
 
@@ -84,6 +90,9 @@ export class HostSim {
     this.playerHealth = 0;
     this.ticksUntilAttack = 0;
     this.exitAvailable = false;
+    this.coins = undefined;
+    this.shopOffers = undefined;
+    this.armor = undefined;
     this.nextEntityId = 1;
   }
 
@@ -100,7 +109,7 @@ export class HostSim {
   }
 
   view(): GameView {
-    return {
+    const view: GameView = {
       phase: this.phase,
       floor: this.rows ? { rows: [...this.rows] } : null,
       playerId: this.playerId,
@@ -112,6 +121,10 @@ export class HostSim {
       ticksUntilAttack: this.ticksUntilAttack,
       exitAvailable: this.exitAvailable,
     };
+    if (this.coins !== undefined) view.coins = this.coins;
+    if (this.shopOffers !== undefined) view.shopOffers = this.shopOffers.map((offer) => ({ ...offer }));
+    if (this.armor !== undefined) view.armor = this.armor === null ? null : { ...this.armor };
+    return view;
   }
 
   snapshot(): GameSnapshot {

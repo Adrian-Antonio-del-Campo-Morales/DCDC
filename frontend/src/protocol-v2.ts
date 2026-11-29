@@ -49,6 +49,11 @@ export type Floor = { rows: string[] };
  */
 export type ShopOffer = { id: string; price: number };
 
+/** The run's single equipped body item. `itemId` is the run-local item identity, allocated by
+ * the engine at purchase and never derived by the client; `definition` is the catalogue id.
+ */
+export type Armor = { itemId: number; definition: string };
+
 /** The complete game state a snapshot carries. */
 export type GameView = {
   phase: GamePhase;
@@ -68,6 +73,11 @@ export type GameView = {
   coins?: number;
   /** Offers the shop sells right now, whether or not the player can afford them. */
   shopOffers?: ShopOffer[];
+  /** Equipped body armor. Absent on a v1 host or an older v2 baseline and null when the player
+   * owns none. A delta omits the field when it did not change, so an omitted `armor` retains
+   * the baseline item; an explicit null in a delta clears the slot.
+   */
+  armor?: Armor | null;
 };
 
 /** Fields every server message repeats, so a stale message is recognisable on its own. */
