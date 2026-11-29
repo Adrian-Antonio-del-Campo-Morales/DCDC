@@ -4,6 +4,7 @@
 #include "combat.hpp"
 #include "content.hpp"
 #include "effects.hpp"
+#include "enemies.hpp"
 #include "dungeon.hpp"
 #include "metaprogression.hpp"
 #include "movement.hpp"
@@ -176,7 +177,7 @@ std::string expect_catalogue_error(const std::string& directory, bool& threw) {
 
 void test_catalogue() {
     const dcdc::Catalogue catalogue = dcdc::load_catalogue(g_content_directory);
-    CHECK_EQ(catalogue.actors.size(), static_cast<std::size_t>(4));
+    CHECK_EQ(catalogue.actors.size(), static_cast<std::size_t>(5));
     CHECK_EQ(catalogue.weapons.size(), static_cast<std::size_t>(3));
 
     // The reference weapons keep their original definitions and no roll pool.
@@ -265,6 +266,18 @@ void test_catalogue() {
         CHECK_EQ(sentinel->second.initial_hp, 5);
         CHECK_EQ(sentinel->second.attack_damage, 1);
         CHECK_EQ(sentinel->second.attack_range, 1);
+    }
+
+    // The second regular enemy: one damage, four tiles of reach and a long cadence.
+    const auto archer = catalogue.actors.find("archer");
+    CHECK(archer != catalogue.actors.end());
+    if (archer != catalogue.actors.end()) {
+        CHECK(archer->second.kind == dcdc::ActorKind::enemy);
+        CHECK_EQ(archer->second.initial_hp, 4);
+        CHECK_EQ(archer->second.attack_damage, 1);
+        CHECK_EQ(archer->second.attack_range, 4);
+        CHECK_EQ(archer->second.attack_cooldown_ticks, 120u);
+        CHECK(archer->second.triggers.empty());
     }
 
     const auto warden = catalogue.actors.find("warden");
@@ -2975,6 +2988,305 @@ void test_victory_unlock_retries_with_the_upgrade() {
 
 } // namespace
 
+// --- Ranged enemy: the archer -------------------------------------------------------
+
+// A world with the given rows, the entry at (1, 1) and an open boss tile on the first row.
+dcdc::World archer_world(const std::vector<std::string>& rows) {
+    dcdc::World world;
+    world.floor.grid.rows = rows;
+    world.floor.entry = {1, 1};
+    world.floor.boss = {static_cast<int>(rows.front().size()) - 2, 1};
+    return world;
+}
+
+void test_enemy_can_strike_rule() {
+    const dcdc::Catalogue catalogue = dcdc::load_catalogue(g_content_directory);
+    const dcdc::ActorDefinition& wanderer = catalogue.actors.at("wanderer");
+    const dcdc::ActorDefinition& archer = catalogue.actors.at("archer");
+    const dcdc::ActorDefinition& sentinel = catalogue.actors.at("sentinel");
+    const std::vector<std::string> open{"########", "#......#", "########"};
+    const std::vector<std::string> walled{"########", "#..#...#", "########"};
+    const std::vector<std::string> room{"#######", "#.....#", "#.....#", "#.....#", "#######"};
+
+    {
+        dcdc::World world = archer_world(open);
+        world.entities.emplace(1, dcdc::spawn_entity(1, wanderer, {1, 1}));
+        world.entities.emplace(2, dcdc::spawn_entity(2, archer, {5, 1}));
+        CHECK(dcdc::enemy_can_strike(world, 2, 1)); // exactly four tiles on an open row
+        world.entities.at(2).position = {6, 1};
+        CHECK(!dcdc::enemy_can_strike(world, 2, 1)); // one tile beyond the reach
+    }
+    {
+        dcdc::World world = archer_world(walled);
+        world.entities.emplace(1, dcdc::spawn_entity(1, wanderer, {1, 1}));
+        world.entities.emplace(2, dcdc::spawn_entity(2, archer, {4, 1}));
+        CHECK(!dcdc::enemy_can_strike(world, 2, 1)); // a wall stands between them
+        dcdc::World clear = archer_world(open);
+        clear.entities.emplace(1, dcdc::spawn_entity(1, wanderer, {1, 1}));
+        clear.entities.emplace(2, dcdc::spawn_entity(2, archer, {4, 1}));
+        CHECK(dcdc::enemy_can_strike(clear, 2, 1)); // the same tiles without the wall
+    }
+    {
+        dcdc::World world = archer_world(room);
+        world.entities.emplace(1, dcdc::spawn_entity(1, wanderer, {1, 1}));
+        world.entities.emplace(2, dcdc::spawn_entity(2, archer, {3, 3}));
+        CHECK_EQ(dcdc::tile_distance({1, 1}, {3, 3}), 4);
+        CHECK(!dcdc::enemy_can_strike(world, 2, 1)); // diagonal: in distance, off the ray
+    }
+    {
+        dcdc::World world = archer_world(open);
+        world.entities.emplace(1, dcdc::spawn_entity(1, wanderer, {1, 1}));
+        world.entities.emplace(2, dcdc::spawn_entity(2, archer, {5, 1}));
+        world.entities.at(1).hp = 0;
+        CHECK(!dcdc::enemy_can_strike(world, 2, 1)); // a dead target is no target
+        world.entities.at(1).hp = 10;
+        world.entities.at(2).hp = 0;
+        CHECK(!dcdc::enemy_can_strike(world, 2, 1)); // a dead attacker cannot strike
+        CHECK(!dcdc::enemy_can_strike(world, 2, 99)); // missing target
+        CHECK(!dcdc::enemy_can_strike(world, 99, 1)); // missing attacker
+    }
+    {
+        // Range 1 keeps its old rule: adjacent cardinal strikes, adjacent diagonal not.
+        dcdc::World world = archer_world(room);
+        world.entities.emplace(1, dcdc::spawn_entity(1, wanderer, {1, 1}));
+        world.entities.emplace(2, dcdc::spawn_entity(2, sentinel, {2, 1}));
+        world.entities.emplace(3, dcdc::spawn_entity(3, sentinel, {2, 2}));
+        CHECK(dcdc::enemy_can_strike(world, 2, 1));
+        CHECK(!dcdc::enemy_can_strike(world, 3, 1));
+    }
+}
+
+void test_archer_strikes_along_an_open_ray() {
+    const std::vector<std::string> rows{"##########", "#........#", "##########"};
+    const std::vector<dcdc::Floor> floors{
+        make_arena(rows, {1, 1}, {8, 1}, {dcdc::Spawn{"archer", dcdc::Tile{5, 1}}})};
+    const auto simulation = arena_simulation(floors);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    CHECK_EQ(simulation->view().player_health, 10);
+
+    // The first decision strikes from exactly four tiles away.
+    advance(*simulation, 1); // tick 2
+    CHECK_EQ(simulation->view().player_health, 9);
+
+    // It holds the ray for the whole cadence instead of closing in.
+    advance(*simulation, 119); // tick 121
+    CHECK_EQ(simulation->view().player_health, 9);
+    const dcdc::ActorView* archer = find_actor(simulation->view(), 2);
+    CHECK(archer != nullptr);
+    if (archer != nullptr) {
+        CHECK_EQ(archer->x, 5);
+        CHECK_EQ(archer->y, 1);
+    }
+
+    // Exactly 120 ticks after the first strike the next lands, then a third.
+    advance(*simulation, 1); // tick 122
+    CHECK_EQ(simulation->view().player_health, 8);
+    advance(*simulation, 119); // tick 241
+    CHECK_EQ(simulation->view().player_health, 8);
+    advance(*simulation, 1); // tick 242
+    CHECK_EQ(simulation->view().player_health, 7);
+}
+
+void test_archer_ray_requires_a_clear_cardinal_line() {
+    // A wall on the row keeps the archer from ever striking, because the ray only stops
+    // at the player and it does not route around the wall.
+    {
+        const std::vector<dcdc::Floor> floors{make_arena(
+            {"########", "#..#...#", "#......#", "########"}, {1, 1}, {6, 1},
+            {dcdc::Spawn{"archer", dcdc::Tile{4, 1}}})};
+        const auto simulation = arena_simulation(floors);
+        simulation->step({dcdc::SelectCharacter{"wanderer"}});
+        advance(*simulation, 240);
+        CHECK_EQ(simulation->view().player_health, 10);
+    }
+    // Manhattan distance 4 was enough for the old distance-only reach; a diagonal is not.
+    {
+        const std::vector<dcdc::Floor> floors{make_arena(
+            {"#######", "#.....#", "#.....#", "#.....#", "#######"}, {1, 1}, {5, 3},
+            {dcdc::Spawn{"archer", dcdc::Tile{3, 3}}})};
+        const auto simulation = arena_simulation(floors);
+        simulation->step({dcdc::SelectCharacter{"wanderer"}});
+        advance(*simulation, 5);
+        CHECK_EQ(simulation->view().player_health, 10);
+    }
+}
+
+// Two arena floors. Floor 1 is a warden beside the entry and falls to four blade hits; the
+// run leaves it on tick 41, so tick 42 - the first tick of floor 2 - is a movement tick, the
+// only kind on which the player's step precedes an enemy strike the frozen decision formed.
+// Floor 2 holds one archer, three tiles from the entry on the same row, with a fresh cadence.
+std::unique_ptr<dcdc::Simulation> archer_floor_opening_on_a_movement_tick() {
+    const std::vector<dcdc::Floor> floors{
+        make_arena({"####", "#..#", "####"}, {1, 1}, {2, 1},
+                   {dcdc::Spawn{"warden", dcdc::Tile{2, 1}, true}}),
+        make_arena({"##########", "#........#", "#........#", "##########"}, {2, 1}, {8, 1},
+                   {dcdc::Spawn{"archer", dcdc::Tile{5, 1}}})};
+    auto simulation = arena_simulation(floors);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    for (int tick = 0; tick < 60 && !simulation->view().exit_available; ++tick) {
+        simulation->step({dcdc::AttackAt{1, 0}});
+    }
+    CHECK(simulation->view().exit_available);
+    CHECK_EQ(simulation->view().tick, dcdc::Id{38}); // four hits; the warden pays one 2-damage strike
+    CHECK_EQ(simulation->view().player_health, 8);
+    advance(*simulation, 2); // ticks 39 and 40
+    simulation->step({dcdc::AdvanceFloor{}}); // tick 41 carries the run onto floor 2
+    CHECK_EQ(simulation->view().floor_id.value_or(0), dcdc::Id{2});
+    CHECK_EQ(simulation->view().tick, dcdc::Id{41});
+    return simulation;
+}
+
+const dcdc::ActorView* find_archer(const dcdc::GameView& view) {
+    for (const dcdc::ActorView& actor : view.entities) {
+        if (actor.definition == "archer") return &actor;
+    }
+    return nullptr;
+}
+
+// The resolution re-check through the real Simulation. The tick-start decision turns a clear
+// three-tile row into an attack intent; the player then steps perpendicular, which leaves him
+// four tiles away - still inside the archer's range - and off the row, so the resolver, which
+// re-checks the shared predicate after movement, declines the strike. A distance-only re-check
+// would have dealt the damage.
+void test_archer_strike_is_rechecked_after_movement() {
+    {
+        // Control: the same tick with the player holding still. This proves the intent and the
+        // ready cadence are real, so the cancellation below is the ray and not the timing.
+        const auto control = archer_floor_opening_on_a_movement_tick();
+        control->step({}); // tick 42
+        const dcdc::GameView view = control->view();
+        CHECK_EQ(view.tick, dcdc::Id{42});
+        CHECK_PLAYER_AT(view, 2, 1);
+        CHECK_EQ(view.player_health, 7); // the archer's shot resolves
+    }
+
+    const auto simulation = archer_floor_opening_on_a_movement_tick();
+    simulation->step({dcdc::SetMovement{0, 1}}); // tick 42, the player moves before combat
+    const dcdc::GameView view = simulation->view();
+    CHECK_EQ(view.tick, dcdc::Id{42});
+    CHECK_PLAYER_AT(view, 2, 2);
+    const dcdc::ActorView* archer = find_archer(view);
+    CHECK(archer != nullptr);
+    if (archer != nullptr) {
+        CHECK_EQ(archer->x, 5);
+        CHECK_EQ(archer->y, 1);
+        // Four tiles away and inside range, but no longer on the archer's row.
+        CHECK_EQ(std::abs(archer->x - 2) + std::abs(archer->y - 2), 4);
+    }
+    CHECK_EQ(view.player_health, 8); // no damage: the strike was cancelled, not landed
+}
+
+void test_generation_roster_by_difficulty() {
+    const dcdc::Catalogue catalogue = dcdc::load_catalogue(g_content_directory);
+    const std::uint64_t seeds[] = {1, 3, 5, 7, 11, 28, 42, 99, 123};
+    for (const std::uint64_t seed : seeds) {
+        for (unsigned difficulty = 1; difficulty <= 5; ++difficulty) {
+            const dcdc::FloorGeneration result = dcdc::generate_floor_with_report(seed, difficulty);
+            const dcdc::Floor& floor = result.floor;
+            unsigned regulars = 0;
+            unsigned sentinels = 0;
+            unsigned archers = 0;
+            unsigned bosses = 0;
+            for (const dcdc::Spawn& spawn : floor.spawns) {
+                if (spawn.boss) {
+                    ++bosses;
+                    CHECK_EQ(spawn.definition, std::string("warden"));
+                    continue;
+                }
+                ++regulars;
+                if (spawn.definition == "sentinel") {
+                    ++sentinels;
+                } else if (spawn.definition == "archer") {
+                    ++archers;
+                } else {
+                    CHECK(false);
+                }
+            }
+            CHECK_EQ(regulars + bosses, floor.spawns.size());
+            CHECK_EQ(bosses, 1u);
+            CHECK_EQ(regulars, 2u + std::min(difficulty, 8u));
+            CHECK_EQ(regulars, sentinels + archers);
+            // A default two-floor expedition only reaches difficulties 1 and 2, which keep
+            // the sentinel-only roster and the unchanged spawn count.
+            if (difficulty < 3) {
+                CHECK_EQ(archers, 0u);
+            } else {
+                CHECK(archers >= 1u); // every odd spawn index from floor 3 is an archer
+            }
+            CHECK(dcdc::spawns_are_valid(floor));
+            CHECK(dcdc::is_playable(floor));
+        }
+    }
+
+    // A real run on a later generated floor instantiates one entity per spawn, player first.
+    const dcdc::Floor later = dcdc::generate_floor(5, 3);
+    dcdc::Run run = dcdc::start_run(1, 5, catalogue.actors.at("wanderer"), catalogue, later, 3);
+    CHECK_EQ(run.world.entities.size(), later.spawns.size() + 1);
+    unsigned floor_archers = 0;
+    for (const dcdc::Spawn& spawn : later.spawns) {
+        if (!spawn.boss && spawn.definition == "archer") ++floor_archers;
+    }
+    unsigned run_archers = 0;
+    for (const auto& entry : run.world.entities) {
+        if (entry.second.definition == "archer") ++run_archers;
+    }
+    CHECK(floor_archers >= 1u);
+    CHECK_EQ(run_archers, floor_archers);
+
+    // The fallback layout obeys the same postcondition: a zero attempt budget returns it, and
+    // it still carries at least one regular archer from difficulty 3. Floors 1-2 stay sentinel
+    // only, and no tile moves because the archer converts a spawn that was already placed.
+    for (const std::uint64_t seed : seeds) {
+        for (unsigned difficulty = 1; difficulty <= 5; ++difficulty) {
+            const dcdc::FloorGeneration fallback =
+                dcdc::generate_floor_with_report(seed, difficulty, 0);
+            CHECK(fallback.source == dcdc::FloorSource::fallback);
+            unsigned archers = 0;
+            for (const dcdc::Spawn& spawn : fallback.floor.spawns) {
+                if (!spawn.boss && spawn.definition == "archer") ++archers;
+            }
+            if (difficulty < 3) {
+                CHECK_EQ(archers, 0u);
+            } else {
+                CHECK(archers >= 1u);
+            }
+            CHECK(dcdc::spawns_are_valid(fallback.floor));
+            CHECK(dcdc::is_playable(fallback.floor));
+        }
+    }
+}
+
+void test_archer_trigger_resolves_through_the_shared_path() {
+    const std::string directory = "dcdc_archer_content";
+    remove_directory(directory);
+    if (!make_directory(directory)) {
+        std::cerr << "engine_tests.cpp: cannot create " << directory << " for the archer check\n";
+        ++g_failures;
+        return;
+    }
+    write_text(directory + "/catalogue.json",
+               "{\"version\":1,"
+               "\"triggers\":[{\"id\":\"hit_echo\",\"event\":\"hit_dealt\","
+               "\"target\":\"event_target\",\"damage\":1}],"
+               "\"weapons\":[{\"id\":\"blade\",\"kind\":\"melee\",\"damage\":3,\"range\":1,"
+               "\"cooldown_ticks\":12}],"
+               "\"actors\":["
+               "{\"id\":\"wanderer\",\"kind\":\"player\",\"initial_hp\":10,\"weapons\":[\"blade\"]},"
+               "{\"id\":\"archer\",\"kind\":\"enemy\",\"initial_hp\":4,\"attack_damage\":1,"
+               "\"attack_range\":4,\"attack_cooldown_ticks\":120,\"triggers\":[\"hit_echo\"]}]}");
+    const std::vector<dcdc::Floor> floors{make_arena(
+        {"##########", "#........#", "##########"}, {1, 1}, {8, 1},
+        {dcdc::Spawn{"archer", dcdc::Tile{5, 1}}})};
+    const auto simulation = arena_simulation(floors, directory);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    // The archer root (1) plus its installed hit_echo (1) reach the player through the
+    // same install and effects path the player uses: 10 - 2 = 8.
+    advance(*simulation, 1); // tick 2
+    CHECK_EQ(simulation->view().player_health, 8);
+    std::remove((directory + "/catalogue.json").c_str());
+    remove_directory(directory);
+}
+
 int main(int argc, char** argv) {
     // The only option is a bounded run: it drops the 10,000-floor campaign and nothing else.
     // Any other argument is the content directory, as before.
@@ -3006,6 +3318,12 @@ int main(int argc, char** argv) {
         test_forced_fallback();
         test_is_playable_rejects_isolated_boss();
         test_regression_seed_three_difficulty_one();
+        test_enemy_can_strike_rule();
+        test_archer_strikes_along_an_open_ray();
+        test_archer_ray_requires_a_clear_cardinal_line();
+        test_archer_strike_is_rechecked_after_movement();
+        test_generation_roster_by_difficulty();
+        test_archer_trigger_resolves_through_the_shared_path();
         test_sentinel_on_the_only_approach_blocks_the_boss();
         test_attack_rules_and_weapon_switch();
         test_ranged_attack_out_of_range_is_ignored();

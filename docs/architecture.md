@@ -57,6 +57,19 @@ not depend on identity multipliers or zero-damage triggers.
 
 Build a connected room graph first, choosing an entrance and a reachable boss room. Generate room interiors, carve connections, place obstacles, and then flood-fill the final walkability grid from the entry using the same clearance rules as player movement. Check every mandatory room and the boss approach. Reserve entry and required passages when placing spawns. Retry invalid layouts with a deterministic attempt seed, up to 16 attempts, then use a simple connected layout generated from the floor seed. Record seed and attempt count so the generation suite can distinguish successful generation from fallback.
 
+A generated floor places its regular enemies beside room centres. Floors 1 and 2 use the
+sentinel; from floor 3 every odd spawn index is the ranged archer (4 HP, 1 damage, range 4,
+120 ticks) and every even one stays a sentinel, so a default two-floor expedition keeps the
+sentinel-only roster and later floors place archers on their odd spawn indexes. From floor 3
+every accepted floor, fallback included, carries at least one archer: a missing odd-index
+spawn is filled by converting an already placed regular, so no tile or RNG draw moves. An enemy strikes
+along one cardinal ray: both actors alive, the tiles axis-aligned, the Manhattan distance
+within `attack_range`, and every tile strictly between them not solid. The decision and the
+resolution re-check share that predicate, so a player who stepped off the ray before the
+strike resolved, or a wall standing between the two, cancels it. While the ray holds, an
+enemy waits for its cooldown instead of closing in; a range-1 enemy has no between tile and
+keeps its old distance-only behavior. An enemy ray tests the wall grid only, so a shot can pass over another enemy on the line; a ranged player attack still stops at the first live enemy.
+
 An expedition spans a configured 2 to 5 floors, two by default. The run moves from character selection to an active floor. Clearing the boss of any floor before the last enables advancement; the last floor's boss wins the run. A floor transition builds the next world before replacing the old one and re-creates the player from the retained run state. Defeat or victory ends gameplay for that run. Starting another run creates a fresh run identity. A browser reconnect keeps the current run identity.
 
 ## Expedition economy

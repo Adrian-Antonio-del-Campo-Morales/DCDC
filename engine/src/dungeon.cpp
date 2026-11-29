@@ -14,7 +14,34 @@ namespace {
 
 // Stock actors the generator places; the catalogue owns their stats and behavior.
 constexpr char kRegularEnemy[] = "sentinel";
+constexpr char kArcherEnemy[] = "archer";
 constexpr char kBossEnemy[] = "warden";
+
+// Regular spawns keep the sentinel on difficulties 1 and 2, so a default two-floor
+// expedition is unchanged; from difficulty 3 every odd spawn index becomes the archer.
+const char* regular_enemy(unsigned difficulty, unsigned index) {
+    return difficulty >= 3 && index % 2 == 1 ? kArcherEnemy : kRegularEnemy;
+}
+
+bool has_regular_archer(const Floor& floor) {
+    for (const Spawn& spawn : floor.spawns) {
+        if (!spawn.boss && spawn.definition == kArcherEnemy) return true;
+    }
+    return false;
+}
+
+// Postcondition of the roster rule: from difficulty 3 an accepted floor carries at least one
+// regular archer, generated or fallback. Converting an already placed spawn keeps every tile,
+// the RNG stream and the boss untouched, so floors that already placed an archer keep the exact
+// layout they had and floors 1-2 are untouched.
+void guarantee_regular_archer(Floor& floor, unsigned difficulty) {
+    if (difficulty < 3 || has_regular_archer(floor)) return;
+    for (Spawn& spawn : floor.spawns) {
+        if (spawn.boss) continue;
+        spawn.definition = kArcherEnemy;
+        return;
+    }
+}
 
 // Tile kinds are only needed while a layout is being built; Floor keeps just solidity.
 enum class TileKind : unsigned char { wall = 0, room = 1, corridor = 2 };
@@ -219,7 +246,7 @@ void place_obstacles(Grid& grid, const std::vector<Tile>& reserved, unsigned roo
 // so a stationary enemy cannot seal a required route.
 std::vector<Spawn> place_spawns(Grid& grid, const std::vector<Room>& rooms,
                                 const std::vector<Tile>& reserved, unsigned target,
-                                std::mt19937_64& rng) {
+                                unsigned difficulty, std::mt19937_64& rng) {
     std::vector<Spawn> spawns;
     std::vector<Tile> used;
     std::uniform_int_distribution<std::size_t> room_pick(0, rooms.size() - 1);
@@ -248,7 +275,7 @@ std::vector<Spawn> place_spawns(Grid& grid, const std::vector<Room>& rooms,
             if (grid.at(candidate) != '.') continue;
             if (grid.kind(candidate) != TileKind::room) continue;
             if (contains_tile(reserved, candidate) || contains_tile(used, candidate)) continue;
-            spawns.push_back(Spawn{kRegularEnemy, candidate});
+            spawns.push_back(Spawn{regular_enemy(difficulty, index), candidate});
             used.push_back(candidate);
             break;
         }
@@ -296,7 +323,7 @@ std::optional<Floor> build_generated_floor(std::uint64_t seed, unsigned difficul
 
     place_obstacles(grid, floor.mandatory, room_permille, corridor_permille, rng);
     floor.grid.rows = grid.rows;
-    floor.spawns = place_spawns(grid, rooms, floor.mandatory, target_spawns, rng);
+    floor.spawns = place_spawns(grid, rooms, floor.mandatory, target_spawns, difficulty, rng);
     if (floor.spawns.empty()) return std::nullopt;
 
     // One boss per floor, placed beside the boss room centre so that centre stays free.
@@ -315,6 +342,7 @@ std::optional<Floor> build_generated_floor(std::uint64_t seed, unsigned difficul
     }
     if (!boss_tile) return std::nullopt;
     floor.spawns.push_back(Spawn{kBossEnemy, *boss_tile, true});
+    guarantee_regular_archer(floor, difficulty);
     return floor;
 }
 
@@ -364,13 +392,25 @@ Floor build_fallback_floor(std::uint64_t seed, unsigned difficulty) {
     std::shuffle(candidates.begin(), candidates.end(), rng);
     const unsigned count = 1 + std::min(difficulty, 4u);
     for (unsigned index = 0; index < count && index < candidates.size(); ++index) {
-        floor.spawns.push_back(Spawn{kRegularEnemy, candidates[index]});
+        floor.spawns.push_back(Spawn{regular_enemy(difficulty, index), candidates[index]});
     }
 
+    // The same roster postcondition as a generated layout. The open interior keeps a candidate
+    // archer valid, so the defensive loop below drops a sentinel before it drops the archer.
+    guarantee_regular_archer(floor, difficulty);
     // Defensive: the alternative must satisfy the same acceptance rule as generated layouts.
     // The boss spawn is kept; normal spawns are dropped until the layout validates.
     while (floor.spawns.size() > 1 && !(spawns_are_valid(floor) && is_playable(floor))) {
-        floor.spawns.pop_back();
+        std::size_t drop = floor.spawns.size() - 1;
+        if (has_regular_archer(floor)) {
+            for (std::size_t index = 1; index + 1 < floor.spawns.size(); ++index) {
+                if (floor.spawns[index].definition != kArcherEnemy) {
+                    drop = index;
+                    break;
+                }
+            }
+        }
+        floor.spawns.erase(floor.spawns.begin() + static_cast<std::ptrdiff_t>(drop));
     }
     return floor;
 }

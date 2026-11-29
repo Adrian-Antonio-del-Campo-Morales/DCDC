@@ -119,6 +119,14 @@
       "attack_cooldown_ticks": 60
     },
     {
+      "id": "archer",
+      "kind": "enemy",
+      "initial_hp": 4,
+      "attack_damage": 1,
+      "attack_range": 4,
+      "attack_cooldown_ticks": 120
+    },
+    {
       "id": "warden",
       "kind": "enemy",
       "initial_hp": 16,

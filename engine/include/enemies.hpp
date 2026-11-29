@@ -11,8 +11,13 @@ struct EnemyIntent {
     bool attack = false;
     SetMovement movement{0, 0};
 };
-// Decide one enemy's action from the tick-start world. It attacks when the player is within
-// reach and its cooldown is ready; otherwise it steps toward the player along the dominant
-// axis, and only on a movement tick.
+// True when `attacker` may strike `target` from where it stands: both are alive, the tiles
+// are on one cardinal axis, the distance is within the attacker's range, and every tile
+// strictly between them is open. A range-1 attacker has no between tile, so its rule is
+// exactly the old distance test.
+bool enemy_can_strike(const World& tick_start, Id attacker, Id target);
+// Decide one enemy's action from the tick-start world. It attacks when the player stands on
+// a clear cardinal ray within reach and the cooldown is ready; while that ray holds it stays
+// put, and otherwise it steps toward the player along the dominant axis on a movement tick.
 EnemyIntent decide_enemy(const World& tick_start, Id actor, Id player, Id tick);
 } // namespace dcdc

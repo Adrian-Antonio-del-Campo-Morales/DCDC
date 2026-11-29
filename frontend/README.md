@@ -261,7 +261,8 @@ covers eight routes once each (retries 0): both generated floors played with key
 victory, a return to selection and a second run; coins earned from defeats, the floor-one shop,
 a sharpen purchase, and the extra point of damage on the next weapon hit; the floor-one hit echo
 carried to floor two; five configured floors with `--profile` and the real shop to a victory that
-strengthens the next run; the body armor purchased, carried and reset; the character's `sunder`
+strengthens the next run, with the first publication of every floor sampled for its published
+roster (sentinel only on floors 1-2, an archer on floors 3-5); the body armor purchased, carried and reset; the character's `sunder`
 ability at its published 2 damage against a blade control, its cooldown blocking further
 requests, the countdown surviving a reconnect, and the floor change and new run clearing it,
 beside `vanguard` publishing none; and a `--profile` victory that unlocks `vanguard` and
@@ -290,3 +291,10 @@ phase before `Play again`. In the one full eight-route attempt against
 the weapon route observed a 5-damage blade control and a 9-damage `blade_focus` hit. That is one
 attempt, and the `whetted_edge` branch was not the roll of that seeded run; see
 [verification](../docs/verification.md) for the limits.
+
+The ranged-enemy pass reran the same eight routes against the fresh
+`build/ranged-host/dcdc_host.exe` (sha256 `93557bae…`): 8/8 passed in 1.1 m with retries 0, and
+the five-floor route additionally read the published roster from each floor's first publication:
+`sentinel` only on floors 1 and 2, and at least one `archer` on floors 3, 4 and 5. That is
+roster presence through the existing `definition` field; the archer's line of sight, range and
+cadence are the native suite's evidence, not a browser measurement.

@@ -206,6 +206,39 @@ run rolled `blade_focus` and measured its 9; the `whetted_edge` 7-damage branch 
 native locked vector (seed 4/item 3) and the scripted double, not by this browser attempt, since
 one seed produces one roll.
 
+### Ranged enemy slice (uncommitted working tree)
+
+The `archer` is the second regular enemy: ranged, 4 HP, 1 damage, range 4 and a 120-tick cadence,
+implemented on top of HEAD `fbb44d7` and unstaged. Generated floors 3 and later alternate
+sentinels and archers by spawn index; floors 1 and 2, the default two-floor expedition and the
+frozen fixture keep the sentinel only. No wire field was added: `ActorView` already publishes
+`definition` and `kind`. The rules are the core owner's evidence
+(`.git/ranged-enemy-contract.txt`, `.git/ranged-native-report.txt`,
+`.git/ranged-core-ready.txt`); this pass built a fresh real host and observed the roster in the
+browser, recorded in `.git/ranged-browser-report.txt`.
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Fresh full host | `cmake -S engine -B build/ranged-host -G Ninja -DCMAKE_CXX_COMPILER=C:/msys64/mingw64/bin/g++.exe -DCMAKE_PREFIX_PATH=C:/msys64/mingw64 -Dlibwebsockets_DIR=C:/msys64/mingw64/lib/cmake/libwebsockets -DCMAKE_BUILD_TYPE=Release` then `cmake --build build/ranged-host --parallel` | configure exit 0, build exit 0, no compiler diagnostics; 9 CTest entries registered |
+| Host-only CTest | `ctest --test-dir build/ranged-host -R host --output-on-failure` | 4/4 passed in 41.83 s: `dcdc_host_tests`, `dcdc_host_engine_tests`, `dcdc_host_engine_expedition`, `dcdc_host_capture` |
+| Frontend typecheck | `npm --prefix frontend run typecheck` | exit 0 |
+| Eight-route browser attempt | `DCDC_HOST_EXE=<repo>/build/ranged-host/dcdc_host.exe DCDC_EXPEDITION_PORT=8790 npm --prefix frontend run test:expedition -- --retries 0` | 8/8 passed in 1.1 m, 0 failed, retries 0; routes 6.0 to 15.8 s |
+
+The host is `build/ranged-host/dcdc_host.exe`, sha256
+`93557baed1bcecea7dfb84e6a92084a81fab16034fd8373afa1f25a69f5b14f6`, built at 12:34:23 from
+the patched sources last written at 12:28:33 (working-tree diff sha256 `9882cc32...`). This is
+a full host tree from `engine/CMakeLists.txt`, not the core-only driver, so the libwebsockets
+endpoint, the host checks and the capture replay are the ones actually run.
+
+The existing seed-28 five-floor route samples each floor's first authoritative publication and
+asserts the published regular definitions: floors 1 and 2 are sentinel only, and floors 3, 4
+and 5 each publish at least one `archer` and no other regular kind. The five-floor victory, the
+profile restart and its one-point stronger first hit, the four shop windows and every other
+route assertion are unchanged; so are all seeds, budgets, retries and helpers. The archer's
+line-of-sight predicate, range, wall and diagonal cases and 120-tick cadence are proven by the
+native suite over the real combat path, not by the browser; the browser evidence here is that
+the authoritative definition reaches the page on real later floors.
+
 ### Performance
 
 One comparable pair on the 100-actor synthetic fixture (seed `20261128`, 1,000 measured ticks,
@@ -228,7 +261,7 @@ summary statistic for the Performance criterion are still to be decided.
 | Content | Shipped | Evidence |
 | --- | ---: | --- |
 | Playable characters | 2 (`wanderer`, `vanguard`) | `wanderer` is always selectable; `vanguard` is gated by the profile unlock a victory commits. The browser route proves locked selection, victory unlock, restart selection, 14 HP, blade only, no passive and a 4-damage hit |
-| Distinct regular enemies | 1 (`sentinel`) | native and browser combat tests |
+| Distinct regular enemies | 2 (`sentinel`, `archer`) | sentinel: native and browser combat; archer: native predicate, range, wall and cadence tests over the real combat path, and the real-host five-floor route publishes it on floors 3-5 (roster presence, not browser line of sight) |
 | Floor bosses | 1 (`warden`) | serves as the boss on every configured floor |
 | Weapons | 3 (`blade`, `wand`, `ashen_edge`) | the two starting weapons have native and browser attack tests; `ashen_edge` is bought, rolled, carried and reset in the eighth real-host route (9-damage `blade_focus` hit observed) and in the scripted checks |
 | Rolled item modifiers | 1 item (`ashen_edge`: one of `whetted_edge` or `blade_focus`) | engine-side roll with locked native vectors; the real-host browser route measured the `blade_focus` branch, the scripted double covers both wire shapes, and `whetted_edge` has the native vector only |
@@ -250,7 +283,7 @@ unimplemented; the one active ability is carried by its character rather than bo
 ### Remaining targets
 
 Against the minimums in [Design and scope](design.md), the slice is short of every content
-target: 2 of 5 playable characters, 1 of 20 distinct regular enemies, 1 of 5 floor bosses and
+target: 2 of 5 playable characters, 2 of 20 distinct regular enemies, 1 of 5 floor bosses and
 0 of 1 additional final boss, 3 of 10 weapons, and 1 of 50 pieces of armor. Character abilities
 beyond the single active one and magic weapon behaviour are still described only in the
 architecture; the two weapon slots, the single body slot, one active ability and the one rolled
@@ -282,5 +315,10 @@ shop weapon are implemented.
 * The ability browser proof is one isolated pass after one full-suite attempt. The ability
   assertions passed in both, but the route's victory leg is subject to the reference walk's
   survival limit, and the suite was not repeated until green.
+* The archer's browser proof is roster presence on the initial floor 3-5 publications of one
+  successful eight-route attempt, not a stability claim. Ranged line of sight, range and cadence
+  come from the native suite over the real combat path and were not measured in the browser; the
+  seed-28 walk remains health-tight by content, and its known wall-clock latency limit is
+  unchanged.
 * Performance figures are a comparison snapshot, not a certified target: no CPU pinning, no
   rich-effects fixture, and the scenario is still to be decided.

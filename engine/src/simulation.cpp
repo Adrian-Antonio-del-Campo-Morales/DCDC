@@ -403,9 +403,9 @@ private:
             if (enemy == run.world.entities.end() || enemy->second.hp <= 0) continue;
             if (enemy->second.cooldown_remaining > 0) continue;
 
-            if (tile_distance(enemy->second.position, player->second.position) > enemy->second.attack_range) {
-                continue; // moved out of reach since deciding
-            }
+            // The player may have moved since the decision, so the whole ray is re-checked:
+            // the strike stands only while it is cardinal, in range and clear right now.
+            if (!enemy_can_strike(run.world, move.actor, run.player_id)) continue;
 
             DamageBuild build;
             build.modifiers = enemy->second.modifiers;

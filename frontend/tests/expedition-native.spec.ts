@@ -176,6 +176,11 @@ class Wire {
   }
 }
 
+/** Regular (non-boss) enemy definitions the wire publishes right now, in published order. */
+function regularDefinitions(wire: Wire): string[] {
+  return wire.enemies().filter((actor) => !actor.boss).map((actor) => actor.definition);
+}
+
 type Vec = { dx: number; dy: number };
 const keyFor = (direction: Vec) => KEY[`${direction.dx},${direction.dy}` as keyof typeof KEY];
 
@@ -345,6 +350,8 @@ type PlayOptions = {
   budgetMs?: number;
   /** Run once per shop window, before the route takes that floor's exit. */
   shop?: (floor: number) => Promise<void>;
+  /** Called once with the first publication of each floor the walk reaches. */
+  onFloor?: (floor: number) => void;
 };
 
 /** Play until the run reaches a terminal phase, holding the route to the floor boss. */
@@ -361,6 +368,7 @@ async function play(page: Page, wire: Wire, options: PlayOptions = {}): Promise<
 
   let firstStrike: number | null = null;
   let session: number | null = null;
+  const observedFloors = new Set<number>();
   let lastTick = -1;
   let stuckSince = Date.now();
 
@@ -386,6 +394,10 @@ async function play(page: Page, wire: Wire, options: PlayOptions = {}): Promise<
       seen = state;
     }
     if (view.phase === "victory" || view.phase === "defeat") break;
+    if (typeof view.floorId === "number" && !observedFloors.has(view.floorId)) {
+      observedFloors.add(view.floorId);
+      options.onFloor?.(view.floorId);
+    }
     if (view.tick !== lastTick) {
       lastTick = view.tick;
       stuckSince = Date.now();
@@ -1111,6 +1123,13 @@ test.describe("expedition against the real engine", () => {
       await wire.pull(page);
       const runId = wire.view?.runId ?? null;
       expect(runId, "character selection must open a run").not.toBeNull();
+      // The authoritative roster of each floor's first publication. Defeats remove actors from
+      // later views, so every floor is sampled once, before this walk can remove any of them.
+      const rosters = new Map<number, string[]>();
+      const recordFloor = (floor: number) => {
+        if (!rosters.has(floor)) rosters.set(floor, regularDefinitions(wire));
+      };
+      recordFloor(1);
       // The profile starts empty, so this run's first boss hit is the control for the run after
       // the restart. It is the same measurement the preserved profile route already uses.
       const before = await firstBossHit(page, wire);
@@ -1120,6 +1139,7 @@ test.describe("expedition against the real engine", () => {
       let purchases = 0;
       const played = await play(page, wire, {
         budgetMs: FIVE_FLOOR_BUDGET_MS,
+        onFloor: recordFloor,
         shop: async (floor) => {
           if (shopped.has(floor)) return;
           shopped.add(floor);
@@ -1179,6 +1199,24 @@ test.describe("expedition against the real engine", () => {
       expect(purchases, "the route must use the real shop").toBeGreaterThan(0);
       expect(wire.view?.runId, "the victory keeps the run opened at selection").toBe(runId);
       expect(wire.offers(), "a finished run has no shop").toEqual([]);
+
+      // The roster is read from the engine's own definition field, not inferred from colour or
+      // position: the configured first two floors keep the sentinel-only roster, and floors 3-5
+      // carry the ranged archer the native suite already proves for its ray, range and cadence.
+      for (const floor of [1, 2]) {
+        const regulars = rosters.get(floor);
+        expect(regulars, `floor ${floor} must publish its initial regulars`).toBeDefined();
+        expect([...new Set(regulars)], `floor ${floor} keeps the sentinel roster`).toEqual(["sentinel"]);
+      }
+      for (const floor of [3, 4, 5]) {
+        const regulars = rosters.get(floor);
+        expect(regulars, `floor ${floor} must publish its initial regulars`).toBeDefined();
+        expect(regulars, `floor ${floor} must publish the ranged archer`).toContain("archer");
+        expect(
+          (regulars ?? []).every((definition) => definition === "sentinel" || definition === "archer"),
+          `floor ${floor} regulars must be sentinels or archers`,
+        ).toBe(true);
+      }
 
       await expect(hud(page, "phase")).toHaveText("Victory");
       await expect(hud(page, "floor")).toHaveText("5");

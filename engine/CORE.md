@@ -190,8 +190,12 @@ if (view.exit_available) {
 coordination, finalize and run transitions. The individual rules live in their intended
 modules:
 
-* `engine/src/enemies.cpp`: `decide_enemy` turns one frozen tick-start `World` into an
-  `EnemyIntent` (attack, or one dominant-axis step on the sixth-tick enemy cadence).
+* `engine/src/enemies.cpp`: `enemy_can_strike` is the shared strike predicate (both actors
+  alive, one cardinal axis, within `attack_range`, no solid tile strictly between; a
+  range-1 attacker has no between tile). `decide_enemy` turns one frozen tick-start
+  `World` into an `EnemyIntent`: attack when the ray is clear and the cooldown is ready,
+  hold while the ray holds, otherwise one dominant-axis step on the sixth-tick enemy
+  cadence. `resolve_enemy_attacks` re-checks the same predicate after movement.
 * `engine/src/combat.cpp`: `resolve_direct_attack` checks the live source, cardinal direction,
   walls and the first live enemy on the ray within the weapon reach, then returns a `Hit`
   carrying the catalogue base damage. `ability_targets` returns the live enemies within a
@@ -255,10 +259,11 @@ of the tick and ends the run in `Phase::defeat`; later steps accept only `Return
   5 finalize: remove defeated entities, mark the boss defeat, evaluate the exit and the run
   outcome once. A resolver content failure after the attacks or the ability aborts the run the
   same way.
-* Enemies decide individually: attack when the player is within `attack_range` and their
-  cooldown is ready, otherwise step toward the player along the dominant axis on every sixth
-  tick. Enemy attacks are re-checked against positions and cooldowns at resolution time, so a
-  player who moved out of reach avoids the hit.
+* Enemies decide individually: attack when the player stands on a clear cardinal ray within
+  `attack_range` and their cooldown is ready, hold the ray while it holds, otherwise step
+  toward the player along the dominant axis on every sixth tick. Enemy attacks are
+  re-checked against the post-movement ray and cooldowns at resolution time, so a player who
+  stepped off the ray or behind a wall avoids the hit. The enemy ray tests walls only, unlike a ranged player attack, which stops at the first live enemy.
 * The first boss death sets `exit_available`; the player chooses when to send `AdvanceFloor`.
   The second boss death wins the run. Player death loses it, and a same-tick double death is a
   defeat.
@@ -281,7 +286,7 @@ of the tick and ends the run in `Phase::defeat`; later steps accept only `Return
 
 `engine/src/content.cpp` reads `catalogue.json` from `SimulationConfig::content_directory`
 with `nlohmann::json` and rejects invalid data with the file and field. The format is
-documented in `data/README.md`. The one active ability, `sunder` (fixed 2 damage, Manhattan radius 2, 180-tick cooldown), is
+documented in `data/README.md`. The shipped enemies are `sentinel`, the ranged `archer` (4 HP, 1 damage, range 4, 120 ticks) and the boss `warden`; generated floors 3 and later alternate sentinels and archers and always carry at least one archer, the fallback layout included, while floors 1 and 2 and the fixture keep sentinels only. The one active ability, `sunder` (fixed 2 damage, Manhattan radius 2, 180-tick cooldown), is
 declared by the `wanderer`; `vanguard` declares none. The passive `keen_edge` adds a flat damage bonus to the
 holder's attacks; the native suite runs the same attack with and without it and compares the
 target's health. The optional top-level `armor` array defines body pieces; the shipped
@@ -344,6 +349,18 @@ The native suite covers, in one executable:
 * floor generation: `is_playable` with blocking spawns, boss isolation, the seed 3 / difficulty
   1 regression, forced fallback, and the 10,000-floor campaign
   with an independent flood fill;
+* the archer: the shared strike predicate (open ray at exactly the range, one tile beyond, a
+  wall between, a diagonal, dead and missing actors, range 1 unchanged); a live arena where
+  the first strike lands at exactly four tiles, the archer holds while its 120-tick cadence
+  runs and the next two strikes land 120 ticks apart; a wall and a diagonal that never
+  strike; a real Simulation on a second arena floor where a ready archer three tiles away
+  forms the strike intent and the player's perpendicular step on that same movement tick
+  leaves him four tiles away but off the row, so the resolver cancels the shot while the
+  untouched control run takes it; generation over several seeds and difficulties 1-5 in
+  which floors 1-2 hold sentinels only with the unchanged spawn count and every floor from 3
+  holds at least one archer, the fallback layout included, plus a real `start_run` that
+  instantiates one entity per spawn with an archer; and a controlled catalogue whose archer
+  carries `hit_echo` so its shot deals 2;
 * the expedition: attack direction and invalid intents, ranged range, weapon switching,
   cadence, dead enemies that do not act, the catalogue passive with and without, the exit
   locked before the boss, health/loadout/active-slot retention and ID continuity across the

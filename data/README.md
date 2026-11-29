@@ -45,6 +45,8 @@ The engine content module reads these shared definitions when preparing a run. E
       "weapons": ["blade"], "unlock": "vanguard" },
     { "id": "sentinel", "kind": "enemy", "initial_hp": 5, "attack_damage": 1,
       "attack_range": 1, "attack_cooldown_ticks": 60 },
+    { "id": "archer", "kind": "enemy", "initial_hp": 4, "attack_damage": 1,
+      "attack_range": 4, "attack_cooldown_ticks": 120 },
     { "id": "warden", "kind": "enemy", "initial_hp": 16, "attack_damage": 2,
       "attack_range": 1, "attack_cooldown_ticks": 45 }
   ]
@@ -67,7 +69,7 @@ The engine content module reads these shared definitions when preparing a run. E
 * `upgrades` is an optional array of permanent upgrade definitions. Fields are `id` and `damage_bonus_per_level` (1 to 20), the attack damage added per stored level of that upgrade in a profile. IDs are unique within `upgrades`; a profile level for an upgrade ID this file does not define adds nothing.
 * `actors` is required and holds every actor definition. Common fields are `id`, `kind`, `initial_hp` (1 to 100000), and optional `triggers` and `modifiers` (up to eight IDs each). Every actor installs those instances once when it enters the world; a player keeps them across floors. A list may name the same definition more than once: every occurrence installs its own independent instance with its own instance ID, so the effect applies once per occurrence and each entry uses one of the eight slots.
 * A `player` actor adds `weapons` (one or two weapon IDs, in slot order), optional `passives` (up to eight IDs), optional `unlock` (a player character ID the loaded profile must contain before this character is listed or selectable) and optional `ability` (one ability ID, independent of the loadout). The reference `wanderer` declares no `unlock` and declares `sunder`; `vanguard` declares `vanguard`, so a profile victory that commits that unlock makes it available, and it declares no ability. `unlock` must resolve to a defined player actor and is rejected on enemies; `ability` must resolve to a defined ability and is rejected on enemies; enemy-only fields are rejected on players.
-* An `enemy` actor adds `attack_damage` (1 to 100), `attack_range` (1 to 24) and `attack_cooldown_ticks` (1 to 600). Player-only fields are rejected on enemies.
+* An `enemy` actor adds `attack_damage` (1 to 100), `attack_range` (1 to 24) and `attack_cooldown_ticks` (1 to 600). Player-only fields are rejected on enemies. Every generated expedition floor places its regular enemies beside room centres: the shipped `sentinel` (5 HP, 1 damage, range 1, 60 ticks) on floors 1 and 2, and from floor 3 a sentinel on every even spawn index and the ranged `archer` (4 HP, 1 damage, range 4, 120 ticks) on every odd one. From floor 3 every accepted floor, fallback layout included, therefore carries at least one archer: when no odd spawn index could be placed, the generator turns one already placed sentinel into the archer without moving it. A default two-floor run therefore meets sentinels only. An enemy strikes along one cardinal ray within its `attack_range`, and every tile strictly between the two actors must be open; a range-1 enemy has no between tile. The ray tests only the wall grid, so a shot can pass over another enemy on the line; a ranged player attack still stops at the first live enemy. The floor boss is the `warden` (16 HP, 2 damage, range 1, 45 ticks).
 * `id` is a stable string of lowercase letters, digits, `_` and `-`, starting with a letter, at most 64 characters.
 * At least one `player` definition is required; only player definitions can be selected, and an actor declaring `unlock` is selectable only while the profile holds that unlock.
 * Unknown fields, duplicate definition IDs, unresolved weapon, passive, modifier or trigger references, malformed JSON and type errors are rejected at startup; repeated references inside one list are accepted and install one instance each (see `actors`). The message names the file, the definition and the failing field, for example `data/catalogue.json: actors[1].initial_hp: expected an integer`.
@@ -82,8 +84,8 @@ The top-level effect definitions are useful examples without changing the refere
 * `death_backlash` deals two fixed damage to the killer when its owner suffers a defeat
   (`defeat_taken`, targeting `event_source`).
 
-None is referenced by the shipped actors, weapons or passives. The reference wanderer, sentinel
-and warden definitions keep their original stats and starting loadout; `vanguard` is the one
+None is referenced by the shipped actors, weapons or passives. The reference wanderer, sentinel,
+archer and warden definitions keep their own stats and starting loadout; `vanguard` is the one
 shipped unlock-gated character. The blade, the wand, the one passive and the one upgrade also keep their
 original definitions; `ashen_edge` is the one added weapon. Unused optional effect definitions do not change those counts or add
 per-hit effect work.
