@@ -17,14 +17,19 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
+
+#include <nlohmann/json.hpp>
 
 #ifdef _WIN32
 #include <direct.h>
@@ -3287,6 +3292,705 @@ void test_archer_trigger_resolves_through_the_shared_path() {
     remove_directory(directory);
 }
 
+// --- 1000-action replay over the full canonical simulation state ----------------------------
+//
+// The published GameView omits enemy cooldowns, installed effect instances, allocation counters,
+// purchases and the private input state, so this comparison reads the internal test seam from
+// src/test_arena.hpp and never the view path. Every compared simulation loads the catalogue
+// itself: no catalogue, run or simulation object is shared between them.
+
+constexpr std::uint64_t kReplaySeed = 7;
+constexpr std::size_t kReplayActions = 1000;
+
+std::string read_text(const std::string& path) {
+    std::ifstream input(path.c_str(), std::ios::in | std::ios::binary);
+    std::ostringstream text;
+    text << input.rdbuf();
+    return text.str();
+}
+
+std::string replay_modifier(const dcdc::ModifierInstance& instance) {
+    std::ostringstream out;
+    out << instance.instance_id << '@' << instance.owner << ':' << instance.definition;
+    if (instance.kind == dcdc::ModifierKind::flat) {
+        out << " flat " << instance.flat;
+    } else {
+        out << " mul " << instance.numerator << '/' << instance.denominator;
+    }
+    return out.str();
+}
+
+std::string replay_trigger(const dcdc::TriggerInstance& instance) {
+    std::ostringstream out;
+    out << instance.instance_id << '@' << instance.owner << ':' << instance.definition << " event "
+        << static_cast<int>(instance.event) << " target " << static_cast<int>(instance.target)
+        << " damage " << instance.damage;
+    return out.str();
+}
+
+std::string replay_item(const dcdc::Item& item) {
+    std::ostringstream out;
+    out << item.id << ':' << item.definition << " mods[";
+    for (const std::string& modifier : item.modifiers) out << modifier << ',';
+    out << "] inst[";
+    for (const dcdc::ModifierInstance& instance : item.modifier_instances) {
+        out << replay_modifier(instance) << ';';
+    }
+    out << ']';
+    return out.str();
+}
+
+std::string replay_item(const std::optional<dcdc::Item>& item) {
+    return item ? replay_item(*item) : std::string("-");
+}
+
+// Canonical text for one committed tick: every field the contract compares, in ID order.
+std::string replay_canonical(const dcdc::TestLiveState& live) {
+    std::ostringstream out;
+    out << "tick " << live.tick << " phase " << static_cast<int>(live.phase) << " held ";
+    if (live.input.has_held) {
+        out << live.input.held_dx << ',' << live.input.held_dy;
+    } else {
+        out << '-';
+    }
+    out << " request_exit " << live.input.request_exit << " request_ability "
+        << live.input.ability_requested << " rewards " << live.pending_rewards << " next_run "
+        << live.next_run_id << " passive_bonus " << live.passive_damage_bonus << " characters[";
+    for (const std::string& character : live.characters) out << character << ',';
+    out << "] pending[";
+    for (const dcdc::TestPendingAttack& attack : live.input.pending_attacks) {
+        out << attack.dx << ',' << attack.dy << ',' << attack.slot << ';';
+    }
+    out << ']';
+    if (live.run == nullptr) return out.str();
+
+    const dcdc::Run& run = *live.run;
+    out << "\nrun " << run.id << " floor " << run.floor_id << '/' << run.floor_count << " seed "
+        << run.seed << " player " << run.player_id << " next_entity " << run.next_entity_id
+        << " next_effect " << run.next_effect_id << " next_item " << run.next_item_id
+        << " attack_cd " << run.player_attack_cooldown << " ability_cd "
+        << run.player_ability_cooldown << " cleared " << run.floor_cleared << " coins " << run.coins
+        << " sharpen " << run.weapon_damage_bonus << " key " << run.reward_key << " bought[";
+    for (const std::string& offer : run.purchased_offers) out << offer << ',';
+    out << ']';
+
+    out << "\nfloor entry " << run.world.floor.entry.x << ',' << run.world.floor.entry.y
+        << " boss " << run.world.floor.boss.x << ',' << run.world.floor.boss.y;
+    for (const dcdc::Tile& tile : run.world.floor.mandatory) out << " m" << tile.x << ',' << tile.y;
+    for (const dcdc::Spawn& spawn : run.world.floor.spawns) {
+        out << " s " << spawn.definition << '@' << spawn.tile.x << ',' << spawn.tile.y
+            << (spawn.boss ? " boss" : "");
+    }
+    for (const std::string& row : run.world.floor.grid.rows) out << "\n " << row;
+
+    for (const auto& entry : run.world.entities) {
+        const dcdc::Entity& entity = entry.second;
+        out << "\nentity " << entity.id << ' ' << entity.definition << ' '
+            << static_cast<int>(entity.kind) << " @" << entity.position.x << ','
+            << entity.position.y << " hp " << entity.hp << " dmg " << entity.attack_damage
+            << " range " << entity.attack_range << " acd " << entity.attack_cooldown << " cd "
+            << entity.cooldown_remaining << " boss " << entity.boss << " triggers[";
+        for (const dcdc::TriggerInstance& trigger : entity.triggers) {
+            out << replay_trigger(trigger) << ';';
+        }
+        out << "] modifiers[";
+        for (const dcdc::ModifierInstance& modifier : entity.modifiers) {
+            out << replay_modifier(modifier) << ';';
+        }
+        out << ']';
+    }
+
+    out << "\nloadout active " << run.loadout.active_slot << " w0 "
+        << replay_item(run.loadout.weapons[0]) << " w1 " << replay_item(run.loadout.weapons[1])
+        << " armor " << replay_item(run.loadout.armor) << " passives[";
+    for (const dcdc::Item& passive : run.loadout.passives) {
+        out << replay_item(passive) << ';';
+    }
+    out << "] passive_instances[";
+    for (const dcdc::ModifierInstance& modifier : run.passive_modifiers) {
+        out << replay_modifier(modifier) << ';';
+    }
+    out << ']';
+    return out.str();
+}
+
+struct ReplayStep {
+    dcdc::Phase phase = dcdc::Phase::selection;
+    dcdc::Id tick = 0;
+    dcdc::Id run_id = 0;
+    dcdc::Id floor_id = 0;
+    unsigned coins = 0;
+    int player_health = 0;
+    int player_x = 0;
+    int player_y = 0;
+    bool held_target_occupied = false;
+    std::size_t player_triggers = 0;
+    bool echo_installed = false;
+    int enemy_health_total = 0;
+    // Every live enemy's current health by entity id, in the world map's id order. The echo
+    // proof needs one target's full, uncapped drop, which a total alone cannot show.
+    std::vector<std::pair<dcdc::Id, int>> enemies;
+    int expected_weapon_damage = 0;
+    bool exit_available = false;
+    unsigned attack_cooldown = 0;
+    unsigned ability_cooldown = 0;
+    unsigned enemy_cooldown = 0;
+    dcdc::Id active_item = 0;
+    std::string active_modifier;
+    std::size_t purchases = 0;
+};
+
+ReplayStep replay_fact(const dcdc::TestLiveState& live) {
+    ReplayStep fact;
+    fact.phase = live.phase;
+    fact.tick = live.tick;
+    if (live.run == nullptr) return fact;
+
+    const dcdc::Run& run = *live.run;
+    fact.run_id = run.id;
+    fact.floor_id = run.floor_id;
+    fact.coins = run.coins;
+    fact.attack_cooldown = run.player_attack_cooldown;
+    fact.ability_cooldown = run.player_ability_cooldown;
+    fact.purchases = run.purchased_offers.size();
+    fact.exit_available = dcdc::exit_unlocked(run);
+    for (const auto& entry : run.world.entities) {
+        if (entry.first == run.player_id) {
+            fact.player_health = entry.second.hp;
+            fact.player_x = entry.second.position.x;
+            fact.player_y = entry.second.position.y;
+            fact.player_triggers = entry.second.triggers.size();
+            for (const dcdc::TriggerInstance& trigger : entry.second.triggers) {
+                if (trigger.definition == "hit_echo") fact.echo_installed = true;
+            }
+            // A held direction pointing at a live occupant is the commanded move-into-occupied
+            // case; the analysis pairs it with an unchanged position on a movement cadence tick.
+            if (live.input.has_held) {
+                const int target_x = entry.second.position.x + live.input.held_dx;
+                const int target_y = entry.second.position.y + live.input.held_dy;
+                for (const auto& occupant : run.world.entities) {
+                    if (occupant.first == run.player_id) continue;
+                    if (occupant.second.position.x == target_x &&
+                        occupant.second.position.y == target_y) {
+                        fact.held_target_occupied = true;
+                    }
+                }
+            }
+        }
+        if (entry.second.kind != dcdc::ActorKind::enemy) continue;
+        fact.enemy_health_total += entry.second.hp;
+        fact.enemies.emplace_back(entry.first, entry.second.hp);
+        if (entry.second.cooldown_remaining > fact.enemy_cooldown) {
+            fact.enemy_cooldown = entry.second.cooldown_remaining;
+        }
+    }
+    if (const dcdc::Item* weapon = dcdc::active_weapon(run.loadout)) {
+        fact.active_item = weapon->id;
+        if (!weapon->modifiers.empty()) fact.active_modifier = weapon->modifiers.front();
+        // The damage one weapon hit deals before any hit trigger, in the resolver's order:
+        // base, then every flat source (the cached passive bonus the engine adds to each hit,
+        // the run's weapon bonus, passive instances and the weapon's own instances), then the
+        // multipliers in ascending instance order. This tape carries no armor and the wanderer
+        // has no actor modifiers, so those two engine flat sources are empty here. The echo's
+        // fixed extra point is checked against this value, so "fired" is measured damage.
+        int base = 0;
+        if (weapon->definition == "blade") base = 3;
+        else if (weapon->definition == "wand") base = 2;
+        else if (weapon->definition == "ashen_edge") base = 4;
+        int flats = run.weapon_damage_bonus + live.passive_damage_bonus;
+        for (const dcdc::ModifierInstance& modifier : run.passive_modifiers) {
+            if (modifier.kind == dcdc::ModifierKind::flat) flats += modifier.flat;
+        }
+        for (const dcdc::ModifierInstance& modifier : weapon->modifier_instances) {
+            if (modifier.kind == dcdc::ModifierKind::flat) flats += modifier.flat;
+        }
+        int damage = base + flats;
+        std::vector<const dcdc::ModifierInstance*> multipliers;
+        for (const dcdc::ModifierInstance& modifier : weapon->modifier_instances) {
+            if (modifier.kind == dcdc::ModifierKind::multiplier) multipliers.push_back(&modifier);
+        }
+        std::sort(multipliers.begin(), multipliers.end(),
+                  [](const dcdc::ModifierInstance* left, const dcdc::ModifierInstance* right) {
+                      return left->instance_id < right->instance_id;
+                  });
+        for (const dcdc::ModifierInstance* modifier : multipliers) {
+            damage = damage * modifier->numerator / modifier->denominator;
+        }
+        fact.expected_weapon_damage = damage;
+    }
+    return fact;
+}
+
+struct ReplayResult {
+    std::vector<std::string> states;
+    std::vector<ReplayStep> facts;
+    // What was actually handed to step(): nonempty batches, individual commands and steps that
+    // waited on an empty batch. Counted here, not assumed from the tape length.
+    std::size_t batches = 0;
+    std::size_t commands = 0;
+    std::size_t empty_batches = 0;
+};
+
+ReplayResult replay_run(dcdc::Simulation& simulation, const std::vector<dcdc::Command>& tape) {
+    ReplayResult result;
+    result.states.reserve(tape.size());
+    result.facts.reserve(tape.size());
+    for (const dcdc::Command& command : tape) {
+        const std::vector<dcdc::Command> batch{command};
+        ++result.batches;
+        result.commands += batch.size();
+        if (batch.empty()) ++result.empty_batches;
+        simulation.step(batch);
+        const dcdc::TestLiveState live = dcdc::live_state(simulation);
+        result.states.push_back(replay_canonical(live));
+        result.facts.push_back(replay_fact(live));
+    }
+    return result;
+}
+
+// Two supplied arena floors: corridor fights, one boss each, so the tape reaches the shop, the
+// floor transition, victory, the reset and a second run without touching generation.
+std::vector<dcdc::Floor> replay_floors() {
+    const std::vector<std::string> rows{"########################", "#......................#",
+                                        "########################"};
+    // Six regulars pay twelve coins and the floor-one boss five, so one window affords the rolled
+    // weapon (6), the sharpen (5) and the hit echo (5). The boss is the shipped sentinel with the
+    // boss flag, so the first window is reached without a long warden fight and the player enters
+    // floor two healthy enough to win. Armor (6 more) stays unaffordable and is out of scope.
+    const std::vector<dcdc::Spawn> first{
+        dcdc::Spawn{"sentinel", dcdc::Tile{8, 1}},  dcdc::Spawn{"sentinel", dcdc::Tile{10, 1}},
+        dcdc::Spawn{"sentinel", dcdc::Tile{12, 1}}, dcdc::Spawn{"sentinel", dcdc::Tile{14, 1}},
+        dcdc::Spawn{"sentinel", dcdc::Tile{17, 1}}, dcdc::Spawn{"sentinel", dcdc::Tile{20, 1}},
+        dcdc::Spawn{"sentinel", dcdc::Tile{22, 1}, true}};
+    const std::vector<dcdc::Spawn> second{dcdc::Spawn{"warden", dcdc::Tile{22, 1}, true}};
+    return {make_arena(rows, dcdc::Tile{1, 1}, dcdc::Tile{22, 1}, first),
+            make_arena(rows, dcdc::Tile{1, 1}, dcdc::Tile{22, 1}, second)};
+}
+
+// One 24-action cycle that carries every command class, valid and invalid. The unknown
+// character is issued first, so it always lands in the selection phase after a ReturnToSelection
+// and the next action starts the run. AdvanceFloor is issued once per 240 actions instead, so a
+// shop window always sees every offer and the 180-tick ability cooldown expires inside a single
+// floor. The shop slots alternate the rolled weapon with one other offer, so whichever action
+// opens a window the seventeen coins buy ashen_edge; the rest cover already-bought, unaffordable
+// and unknown refusals.
+const std::vector<dcdc::Command>& replay_cycle() {
+    static const std::vector<dcdc::Command> cycle{
+        dcdc::SelectCharacter{"blacksmith"}, dcdc::SelectCharacter{"wanderer"},
+        dcdc::SetMovement{1, 0},             dcdc::AttackAt{1, 0},
+        dcdc::AttackAt{0, 0},                dcdc::SelectWeapon{0},
+        dcdc::SetMovement{1, 1},             dcdc::UseAbility{},
+        dcdc::AttackAt{1, 0},                dcdc::BuyOffer{"ashen_edge"},
+        dcdc::BuyOffer{"sharpen"},           dcdc::BuyOffer{"ashen_edge"},
+        dcdc::BuyOffer{"hit_echo"},          dcdc::AttackAt{1, 1},
+        dcdc::SelectWeapon{1},               dcdc::AttackAt{1, 0},
+        dcdc::SetMovement{1, 0},             dcdc::SelectWeapon{9},
+        dcdc::SetMovement{0, 0},             dcdc::BuyOffer{"elixir"},
+        dcdc::UseAbility{},                  dcdc::SetMovement{0, -1},
+        dcdc::AttackAt{-1, 0},               dcdc::ReturnToSelection{},
+    };
+    return cycle;
+}
+
+std::vector<dcdc::Command> replay_tape() {
+    std::vector<dcdc::Command> tape;
+    tape.reserve(kReplayActions);
+    for (std::size_t index = 0; index < kReplayActions; ++index) {
+        if (index % 240 == 239) {
+            tape.push_back(dcdc::AdvanceFloor{});
+        } else {
+            tape.push_back(replay_cycle()[index % replay_cycle().size()]);
+        }
+    }
+    return tape;
+}
+
+struct ReplayDiff {
+    std::size_t step = kReplayActions; // index of the first differing action, or no divergence
+    ReplayStep left;
+    ReplayStep right;
+    std::string left_state;
+    std::string right_state;
+};
+
+ReplayDiff compare_replays(const std::vector<dcdc::Floor>& floors, const std::string& left_content,
+                           const std::vector<dcdc::Command>& left_tape, const std::string& right_content,
+                           const std::vector<dcdc::Command>& right_tape, unsigned participants = 1) {
+    ReplayDiff diff;
+    const auto left = arena_simulation(floors, left_content, kReplaySeed, participants);
+    const auto right = arena_simulation(floors, right_content, kReplaySeed, participants);
+    const std::size_t steps = std::max(left_tape.size(), right_tape.size());
+    for (std::size_t index = 0; index < steps; ++index) {
+        if (index < left_tape.size()) left->step({left_tape[index]});
+        if (index < right_tape.size()) right->step({right_tape[index]});
+        const dcdc::TestLiveState left_live = dcdc::live_state(*left);
+        const dcdc::TestLiveState right_live = dcdc::live_state(*right);
+        const std::string left_state = replay_canonical(left_live);
+        const std::string right_state = replay_canonical(right_live);
+        if (left_state == right_state) continue;
+        diff.step = index;
+        diff.left = replay_fact(left_live);
+        diff.right = replay_fact(right_live);
+        diff.left_state = left_state;
+        diff.right_state = right_state;
+        return diff;
+    }
+    diff.step = steps;
+    return diff;
+}
+
+// Scratch root for the roll control. It must resolve to a child of the working directory whose
+// name starts with this test's own prefix, and never to the shipped content directory or one of
+// its children. Cleanup is one owned file plus a non-recursive directory removal, so a wrong
+// path is refused before anything is written or deleted.
+bool replay_scratch_is_safe(const std::string& path) {
+    if (path.empty()) return false;
+    std::error_code error;
+    const std::filesystem::path scratch =
+        std::filesystem::weakly_canonical(std::filesystem::absolute(path), error);
+    if (error) return false;
+    const std::filesystem::path workspace =
+        std::filesystem::weakly_canonical(std::filesystem::absolute("."), error);
+    if (error) return false;
+    const std::filesystem::path content =
+        std::filesystem::weakly_canonical(std::filesystem::absolute(g_content_directory), error);
+    if (error) return false;
+    if (scratch.filename().string().rfind("dcdc_replay_", 0) != 0) return false;
+    if (scratch == workspace || scratch == content) return false;
+    const std::filesystem::path inside_workspace = scratch.lexically_relative(workspace);
+    if (inside_workspace.empty() || inside_workspace.string().rfind("..", 0) == 0) return false;
+    const std::filesystem::path inside_content = scratch.lexically_relative(content);
+    if (!inside_content.empty() && inside_content.string().rfind("..", 0) != 0) return false;
+    return true;
+}
+
+// The shipped catalogue with the ashen_edge roll pool reversed: the same seed and item ID then
+// select the other modifier, so the negative control exercises a different actual roll instead
+// of merely a different seed field. Returns an empty string when the scratch root cannot be
+// created safely; the caller then skips the control. It never falls back to a real path.
+std::string reversed_roll_catalogue() {
+    const std::string directory = "dcdc_replay_scratch";
+    if (!replay_scratch_is_safe(directory)) return std::string();
+    remove_file(directory + "/catalogue.json"); // this test's one file, then an empty directory
+    remove_directory(directory);
+    if (!make_directory(directory)) return std::string();
+    if (!replay_scratch_is_safe(directory)) return std::string();
+    nlohmann::json content = nlohmann::json::parse(
+        read_text(g_content_directory + "/catalogue.json"), nullptr, false);
+    if (content.is_discarded()) return std::string();
+    bool reversed = false;
+    for (auto& weapon : content["weapons"]) {
+        if (weapon["id"] != "ashen_edge") continue;
+        if (weapon["roll_pool"].size() != 2) continue;
+        std::swap(weapon["roll_pool"][0], weapon["roll_pool"][1]);
+        reversed = true;
+    }
+    if (!reversed) return std::string();
+    write_text(directory + "/catalogue.json", content.dump(2));
+    return directory;
+}
+
+// The canonical state without the monotonic tick. Non-vacuity counters use this so a per-step
+// tick cannot inflate them; the replay comparison itself stays tick-exact.
+std::string replay_body(const std::string& state) {
+    const std::size_t phase = state.find(" phase ");
+    return phase == std::string::npos ? state : state.substr(phase);
+}
+
+void test_replay_of_one_thousand_actions() {
+    const std::vector<dcdc::Floor> floors = replay_floors();
+    const std::vector<dcdc::Command> tape = replay_tape();
+    CHECK_EQ(tape.size(), kReplayActions);
+
+    const auto first = arena_simulation(floors, g_content_directory, kReplaySeed);
+    const auto second = arena_simulation(floors, g_content_directory, kReplaySeed);
+    const ReplayResult a = replay_run(*first, tape);
+    const ReplayResult b = replay_run(*second, tape);
+
+    // Two independently loaded catalogues and simulations must agree at every step.
+    std::size_t mismatch = tape.size();
+    for (std::size_t index = 0; index < a.states.size() && index < b.states.size(); ++index) {
+        if (a.states[index] == b.states[index]) continue;
+        mismatch = index;
+        break;
+    }
+    CHECK_EQ(a.states.size(), tape.size());
+    CHECK_EQ(mismatch, tape.size());
+    if (mismatch < a.states.size()) {
+        std::cerr << "engine_tests.cpp: replay diverged at action " << mismatch << "\n  first:  "
+                  << a.states[mismatch] << "\n  second: " << b.states[mismatch] << "\n";
+    }
+
+    // The same tape at four participants uses the existing worker configuration only.
+    const auto concurrent = arena_simulation(floors, g_content_directory, kReplaySeed, 4);
+    const ReplayResult c = replay_run(*concurrent, tape);
+    std::size_t concurrent_mismatch = tape.size();
+    for (std::size_t index = 0; index < a.states.size() && index < c.states.size(); ++index) {
+        if (a.states[index] == c.states[index]) continue;
+        concurrent_mismatch = index;
+        break;
+    }
+    CHECK_EQ(concurrent_mismatch, tape.size());
+    if (concurrent_mismatch < a.states.size()) {
+        std::cerr << "engine_tests.cpp: replay diverged with four participants at action "
+                  << concurrent_mismatch << "\n  one:  " << a.states[concurrent_mismatch]
+                  << "\n  four: " << c.states[concurrent_mismatch] << "\n";
+    }
+
+    std::set<std::string> distinct;
+    std::size_t running = 0;
+    std::size_t selection = 0;
+    std::size_t terminal = 0;
+    std::size_t changed = 0;
+    std::size_t floor_two = 0;
+    std::size_t victories = 0;
+    std::size_t defeats = 0;
+    std::size_t purchases = 0;
+    std::size_t ability_high = 0;
+    std::size_t ability_zero = 0;
+    std::size_t ability_reused = 0;
+    std::size_t attack_high = 0;
+    std::size_t enemy_high = 0;
+    std::size_t trigger_steps = 0;
+    std::size_t echo_fired = 0;
+    std::size_t occupied_attempts = 0;
+    std::size_t late_run = 0;
+    unsigned peak_coins = 0;
+    int lowest_health = 10;
+    int floor_two_health = 0;
+    dcdc::Id last_floor = 0;
+    std::size_t accepted_roll = tape.size();
+    std::size_t echo_step = tape.size();
+    int echo_drop = 0;
+    std::vector<std::string> echo_evidence;
+    std::set<dcdc::Id> runs;
+    for (std::size_t index = 0; index < a.facts.size(); ++index) {
+        const ReplayStep& fact = a.facts[index];
+        switch (fact.phase) {
+        case dcdc::Phase::running: ++running; break;
+        case dcdc::Phase::selection: ++selection; break;
+        case dcdc::Phase::victory: ++victories; ++terminal; break;
+        case dcdc::Phase::defeat: ++defeats; ++terminal; break;
+        }
+        distinct.insert(replay_body(a.states[index]));
+        if (index > 0 && replay_body(a.states[index]) != replay_body(a.states[index - 1])) {
+            ++changed;
+        }
+        if (fact.echo_installed) ++trigger_steps;
+        // The echo fired only when its extra point is measured on a surviving target: exactly
+        // one enemy lost health, it is still alive afterwards (so the resolver applied the whole
+        // operation instead of capping it at the remaining health), and the drop is this
+        // weapon's pre-trigger damage plus the echo's fixed one. A killing blow cannot qualify,
+        // because its drop is capped at the health it had left.
+        if (index > 0) {
+            const ReplayStep& previous = a.facts[index - 1];
+            if (previous.echo_installed &&
+                previous.expected_weapon_damage == fact.expected_weapon_damage &&
+                previous.enemies.size() == fact.enemies.size()) {
+                int damaged = 0;
+                int drop = 0;
+                dcdc::Id target = 0;
+                int before_hp = 0;
+                int after_hp = 0;
+                bool same_targets = true;
+                for (std::size_t enemy = 0; enemy < fact.enemies.size(); ++enemy) {
+                    if (previous.enemies[enemy].first != fact.enemies[enemy].first) {
+                        same_targets = false;
+                        break;
+                    }
+                    if (previous.enemies[enemy].second == fact.enemies[enemy].second) continue;
+                    ++damaged;
+                    target = fact.enemies[enemy].first;
+                    before_hp = previous.enemies[enemy].second;
+                    after_hp = fact.enemies[enemy].second;
+                    drop = before_hp - after_hp;
+                }
+                if (same_targets && damaged == 1 && after_hp > 0 &&
+                    fact.expected_weapon_damage > 0 &&
+                    drop == fact.expected_weapon_damage + 1) {
+                    ++echo_fired;
+                    if (echo_step == tape.size()) {
+                        echo_step = index;
+                        echo_drop = drop;
+                    }
+                    echo_evidence.push_back("action " + std::to_string(index) + " enemy " +
+                                            std::to_string(target) + " hp " +
+                                            std::to_string(before_hp) + "->" +
+                                            std::to_string(after_hp) + " drop " +
+                                            std::to_string(drop) + " = expected " +
+                                            std::to_string(fact.expected_weapon_damage) + " + 1");
+                }
+            }
+        }
+        // A commanded move into an occupied tile on a cadence tick that did not move the player.
+        if (fact.tick % 6 == 0 && fact.held_target_occupied && index > 0 &&
+            fact.player_x == a.facts[index - 1].player_x &&
+            fact.player_y == a.facts[index - 1].player_y) {
+            ++occupied_attempts;
+        }
+        if (fact.floor_id >= 2) ++floor_two;
+        if (fact.floor_id >= 2 && last_floor < 2 && floor_two_health == 0) {
+            floor_two_health = fact.player_health;
+        }
+        if (fact.floor_id != 0) last_floor = fact.floor_id;
+        if (fact.phase == dcdc::Phase::running) lowest_health = std::min(lowest_health, fact.player_health);
+        if (fact.run_id >= 2) ++late_run;
+        if (fact.run_id != 0) runs.insert(fact.run_id);
+        peak_coins = std::max(peak_coins, fact.coins);
+        purchases = std::max(purchases, fact.purchases);
+        if (!fact.active_modifier.empty() && accepted_roll == tape.size()) accepted_roll = index;
+        if (fact.ability_cooldown > 170) ++ability_high;
+        if (index > 0 && a.facts[index - 1].ability_cooldown > 0 && fact.ability_cooldown == 0) {
+            ++ability_zero;
+        }
+        if (index > 0 && a.facts[index - 1].ability_cooldown == 0 &&
+            fact.ability_cooldown > 170 && ability_zero > 0) {
+            ++ability_reused;
+        }
+        if (fact.attack_cooldown > 0) ++attack_high;
+        if (fact.enemy_cooldown > 0) ++enemy_high;
+    }
+
+    std::cout << "replay: " << tape.size() << " timeline entries stepped, both simulations identical\n"
+              << "  command transport: " << a.batches << " nonempty batches, " << a.commands
+              << " individual commands, " << a.empty_batches << " empty wait ticks\n"
+              << "  running/selection/terminal steps: " << running << '/' << selection << '/' << terminal
+              << "\n  tick-free state changes: " << changed << ", distinct bodies: " << distinct.size()
+              << "\n  echo-installed steps: " << trigger_steps << ", echo-fired hits: " << echo_fired
+              << " (first at action " << echo_step << ", survivor drop " << echo_drop << " = expected "
+              << (echo_step < a.facts.size() ? a.facts[echo_step].expected_weapon_damage : 0)
+              << " + 1)"
+              << ", blocked occupied-move attempts: " << occupied_attempts << "\n"
+              << "  distinct runs: " << runs.size() << ", floor-two steps: " << floor_two
+              << ", victories: " << victories << ", defeats: " << defeats << "\n"
+              << "  peak coins: " << peak_coins << ", purchases per run: " << purchases
+              << "\n  ability cooldown high/expired/reused steps: " << ability_high << '/'
+              << ability_zero << '/' << ability_reused << "\n"
+              << "  attack-cooldown steps: " << attack_high << ", enemy-cooldown steps: " << enemy_high
+              << "\n  first accepted buy with a rolled modifier: action " << accepted_roll
+              << "\n  health entering floor two: " << floor_two_health
+              << ", lowest running health: " << lowest_health << "\n";
+    for (const std::string& evidence : echo_evidence) {
+        std::cout << "  echo survivor proof: " << evidence << "\n";
+    }
+
+    // Coverage claims read from the tape itself: the unknown character really was consumed in the
+    // selection phase without starting a run, and a diagonal movement command really is present.
+    bool unknown_selection = false;
+    bool diagonal_move = false;
+    for (std::size_t index = 0; index < tape.size(); ++index) {
+        if (const auto* selection = std::get_if<dcdc::SelectCharacter>(&tape[index])) {
+            if (selection->definition == "blacksmith" &&
+                a.facts[index].phase == dcdc::Phase::selection && a.facts[index].run_id == 0) {
+                unknown_selection = true;
+            }
+        }
+        if (const auto* movement = std::get_if<dcdc::SetMovement>(&tape[index])) {
+            if (movement->dx != 0 && movement->dy != 0) diagonal_move = true;
+        }
+    }
+    CHECK(unknown_selection);
+    CHECK(diagonal_move);
+
+    // Non-vacuity: the tape must live in a playing run, change state often and reach every
+    // branch the contract names. A tape that ends (or idles) in a terminal phase proves nothing.
+    // Exactly one nonempty batch per timeline entry, one command in each, no empty wait tick.
+    CHECK_EQ(a.batches, tape.size());
+    CHECK_EQ(a.commands, tape.size());
+    CHECK_EQ(a.empty_batches, 0);
+    CHECK(running > 850);
+    CHECK(terminal < 80); // each victory waits for the next ReturnToSelection in the cycle
+    CHECK(selection < 80);
+    CHECK(changed > 300);
+    CHECK(distinct.size() > 300);
+    CHECK(trigger_steps > 0);
+    CHECK(echo_fired > 0);
+    CHECK(occupied_attempts > 0);
+    CHECK(floor_two > 0);
+    CHECK(victories > 0);
+    CHECK(runs.size() >= 2);
+    CHECK_EQ(late_run > 0, true);
+    CHECK(peak_coins >= 17);
+    CHECK(purchases >= 3);
+    CHECK(accepted_roll < tape.size());
+    CHECK(ability_high > 0);
+    CHECK(ability_zero > 0);
+    CHECK(ability_reused > 0);
+    CHECK(attack_high > 0);
+    CHECK(enemy_high > 0);
+    CHECK(a.facts.back().phase == dcdc::Phase::running);
+}
+
+void test_replay_negative_controls() {
+    const std::vector<dcdc::Floor> floors = replay_floors();
+    const std::vector<dcdc::Command> tape = replay_tape();
+
+    // Locate the first accepted rolled purchase in the baseline: coins drop by six and the
+    // active weapon gains an installed modifier.
+    const auto baseline = arena_simulation(floors, g_content_directory, kReplaySeed);
+    const ReplayResult reference = replay_run(*baseline, tape);
+    std::size_t roll_step = tape.size();
+    for (std::size_t index = 1; index < reference.facts.size(); ++index) {
+        if (reference.facts[index].active_modifier.empty()) continue;
+        if (!reference.facts[index - 1].active_modifier.empty()) continue;
+        roll_step = index;
+        break;
+    }
+    CHECK(roll_step < tape.size());
+    if (roll_step >= tape.size()) return;
+
+    // A: one adjacent movement/attack pair swapped (cycle positions 2 and 3 of a mid-tape
+    // cycle). The swapped action's private input disagrees at that same action: one records
+    // the held direction, the other a pending attack.
+    const std::size_t swap_step = 242;
+    std::vector<dcdc::Command> swapped = tape;
+    std::swap(swapped[swap_step], swapped[swap_step + 1]);
+    const ReplayDiff reorder =
+        compare_replays(floors, g_content_directory, tape, g_content_directory, swapped);
+    std::cout << "replay control A (swap actions " << swap_step << " and " << swap_step + 1
+              << "): first divergence at action " << reorder.step << "\n";
+    CHECK_EQ(reorder.step, swap_step);
+
+    // B: the accepted buy is dropped while the action timeline stays aligned, so only the
+    // purchase is missing. Coins and the loadout differ at that step.
+    std::vector<dcdc::Command> dropped = tape;
+    dropped[roll_step] = dcdc::ReturnToSelection{}; // ignored while running: no purchase
+    const ReplayDiff drop =
+        compare_replays(floors, g_content_directory, tape, g_content_directory, dropped);
+    std::cout << "replay control B (drop the buy at action " << roll_step
+              << "): first divergence at action " << drop.step << "\n";
+    CHECK_EQ(drop.step, roll_step);
+    CHECK_EQ(drop.left.coins + 6, drop.right.coins);
+    CHECK(!drop.left.active_modifier.empty());
+    CHECK(drop.right.active_modifier.empty());
+
+    // C: the same seed, tape and item identity over a catalogue whose roll pool order is
+    // reversed. Only the actual rolled modifier may differ. The guard is proved without
+    // touching a real path: the shipped directory and its relatives are refused, this test's
+    // own scratch name is the only accepted one.
+    CHECK(!replay_scratch_is_safe(g_content_directory));
+    CHECK(!replay_scratch_is_safe("data"));
+    CHECK(!replay_scratch_is_safe(".."));
+    CHECK(replay_scratch_is_safe("dcdc_replay_scratch"));
+    const std::string reversed = reversed_roll_catalogue();
+    CHECK(!reversed.empty() && reversed != g_content_directory);
+    if (reversed.empty()) return; // never clean up or read a fallback path
+    const ReplayDiff roll = compare_replays(floors, g_content_directory, tape, reversed, tape);
+    std::cout << "replay control C (reversed roll pool): first divergence at action " << roll.step
+              << " | left " << roll.left.active_modifier << " coins " << roll.left.coins << " item "
+              << roll.left.active_item << " | right " << roll.right.active_modifier << " coins "
+              << roll.right.coins << " item " << roll.right.active_item << "\n";
+    CHECK_EQ(roll.step, roll_step);
+    CHECK(!roll.left.active_modifier.empty());
+    CHECK(!roll.right.active_modifier.empty());
+    CHECK(roll.left.active_modifier != roll.right.active_modifier);
+    CHECK_EQ(roll.left.coins, roll.right.coins);
+    CHECK_EQ(roll.left.active_item, roll.right.active_item);
+
+    remove_file(reversed + "/catalogue.json"); // the scratch file this test created
+    remove_directory(reversed);
+}
+
 int main(int argc, char** argv) {
     // The only option is a bounded run: it drops the 10,000-floor campaign and nothing else.
     // Any other argument is the content directory, as before.
@@ -3375,6 +4079,8 @@ int main(int argc, char** argv) {
         test_victory_unlocks_vanguard_for_a_later_selection();
         test_unlock_survives_a_restart_and_a_profile_refresh();
         test_victory_unlock_retries_with_the_upgrade();
+        test_replay_of_one_thousand_actions();
+        test_replay_negative_controls();
         if (skip_generation_campaign) {
             std::cout << "floor generation: campaign skipped\n";
         } else {

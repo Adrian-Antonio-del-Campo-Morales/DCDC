@@ -161,6 +161,31 @@ public:
         return view;
     }
 
+    // Test-only observation of the committed tick: the live run plus the private input state
+    // the published view omits. Not on the Simulation interface, so nothing in the host or the
+    // production path can call it.
+    TestLiveState live_state() const {
+        TestLiveState state;
+        state.phase = phase_;
+        state.tick = tick_;
+        state.run = run_ ? &*run_ : nullptr;
+        state.input.has_held = held_.has_value();
+        if (held_) {
+            state.input.held_dx = held_->dx;
+            state.input.held_dy = held_->dy;
+        }
+        for (const PendingAttack& attack : pending_attacks_) {
+            state.input.pending_attacks.push_back(TestPendingAttack{attack.dx, attack.dy, attack.slot});
+        }
+        state.input.request_exit = request_exit_;
+        state.input.ability_requested = ability_requested_;
+        state.pending_rewards = pending_rewards_.size();
+        state.next_run_id = next_run_id_;
+        state.passive_damage_bonus = passive_damage_bonus_;
+        state.characters = characters_;
+        return state;
+    }
+
 private:
     void select_character(const std::string& definition_id) {
         if (phase_ != Phase::selection) return;
@@ -611,6 +636,14 @@ std::unique_ptr<Simulation> make_arena_simulation(const SimulationConfig& config
     if (floors.empty()) throw std::invalid_argument("arena: at least one floor is required");
     validate_floor_count(config.floors);
     return std::unique_ptr<Simulation>(new FixedStepSimulation(config, std::move(floors)));
+}
+
+// Internal test seam: resolve the concrete simulation here, where its type is visible, so no
+// public interface, wire field or production caller gains a way to observe the live run.
+TestLiveState live_state(const Simulation& simulation) {
+    const auto* fixed = dynamic_cast<const FixedStepSimulation*>(&simulation);
+    if (fixed == nullptr) throw std::invalid_argument("live_state: not a fixed-step simulation");
+    return fixed->live_state();
 }
 
 } // namespace dcdc

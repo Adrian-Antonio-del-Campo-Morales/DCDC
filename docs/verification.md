@@ -239,6 +239,67 @@ line-of-sight predicate, range, wall and diagonal cases and 120-tick cadence are
 native suite over the real combat path, not by the browser; the browser evidence here is that
 the authoritative definition reaches the page on real later floors.
 
+### 1000-step replay, one command batch per step (uncommitted working tree)
+
+A 1000-entry tape is replayed against the shipped catalogue by two separately constructed arena
+simulations and compared at every step on canonical simulation state, never on the published
+view; each entry steps exactly one command batch. The comparison reads one internal read-only
+seam added for this milestone, `live_state(const Simulation&)` in `engine/src/test_arena.hpp` and
+resolved in
+`engine/src/simulation.cpp`: it is non-virtual, absent from the `Simulation` interface, and no
+included header, wire field, schema or gameplay value changed. Compared per step: tick, phase,
+held direction, pending attack intents, exit and ability requests, pending reward queue; run id,
+floor id and count, seed, player id, the three allocation counters, attack and ability
+cooldowns, cleared flag, coins, sharpen bonus, reward key and purchased offers; the floor grid,
+spawns and entry/boss tiles; every entity's definition, kind, position, health, attack stats,
+cooldown remaining, boss flag, and installed trigger and modifier instances by instance ID; and
+the whole loadout with each item's identity, catalogue modifiers and installed instances.
+Pointer addresses, container capacity, thread handles, the wall clock and the profile (empty, so
+`run_key` is empty and SQLite, network and reconnect are out of scope) are excluded explicitly.
+The seam also exposes three cheap simulation counters the view omits (`next_run_id`, the cached
+flat passive bonus and the selectable character list), so they are compared rather than assumed
+derived. Input fields are the post-step residuals: the tick's own request has already been
+consumed when the state is read.
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Full existing host tree | `cmake --build build/ranged-host --parallel` | exit 0, no compiler diagnostics |
+| Focused native suite | `build/ranged-host/dcdc_engine_tests.exe --skip-generation-campaign "$(pwd)/data"` | exit 0, "all checks passed"; the 10,000-floor campaign was skipped by flag |
+
+The tape is 1000 timeline entries (engine steps), one nonempty command batch per entry with one
+real command in each: 1000 individual commands, 0 empty wait ticks and no padding noops. It runs
+on seed 7 over two supplied arena corridors: 977 running, 3 selection and 20 terminal steps, with
+974 tick-free state changes and 975 distinct state bodies. The monotonic tick is removed for
+those two counters so they cannot be inflated by it; the replay equality itself stays tick-exact.
+It covers two runs and two floors, 20 victory steps and no defeat: peak 17 coins and three
+purchases per run, the rolled `ashen_edge` at action 297, the `hit_echo` trigger installed on 399
+steps and measured firing twice, each time on a surviving target. The wand hit removed its 5
+expected damage (2 wand + 1 sharpen + 2 cached `keen_edge`) plus the echo's fixed 1, dropping the
+warden from 16 to 10 and from 10 to 4 at actions 555 and 579. Expected damage includes the cached
+passive bonus, and flat sources are added before multipliers, as the resolver does. 33 commanded
+moves into an occupied tile were blocked on a cadence tick, a diagonal movement command is
+present, and the unknown character was consumed in the selection phase without starting a run.
+The ability cooldown is raised, expired and raised again, and both attack and enemy cooldowns are
+observable. The same tape at four participants matches the
+one-participant run at every step. Three negative controls diverge at the intended action: a
+swapped adjacent movement/attack pair at 242, the accepted buy dropped at 297 (coins `+6`, no
+installed modifier), and the same seed, tape and item id over a catalogue whose `ashen_edge` roll
+pool order is reversed at 297 (coins and item id equal, `whetted_edge` against `blade_focus`).
+Raw log: `.git/replay-native.log`; report: `.git/replay-report.txt`.
+
+The armor slot is compared empty rather than claimed through an empty array: the tape's 17 coins
+buy `ashen_edge`, `sharpen` and `hit_echo`, and armor acquisition is out of scope for this tape.
+The roll control builds its scratch catalogue under this test's own working-directory name only
+after a guard accepts the resolved absolute path; the guard is checked directly against the
+shipped content directory, `data` and the parent directory, a failed guard skips the control, and
+cleanup removes one owned file plus an empty directory only, never the shipped content.
+
+Limits: arena floors prove replay, not generation, which keeps its own checks; no profile is
+configured; participants are one plus the one four-way coverage comparison, which is not a
+performance measurement; 1000 timeline entries, one command batch each, is the documented
+criterion, not the 10,000 campaign or a benchmark; and the seam is internal test support that
+production and host code must not call.
+
 ### Performance
 
 One comparable pair on the 100-actor synthetic fixture (seed `20261128`, 1,000 measured ticks,
@@ -296,9 +357,12 @@ shop weapon are implemented.
   milestone (see [engine notes](../engine/CORE.md)); the native run above skips the campaign by
   flag, and per-floor reachability is checked only for generated expedition floors in the
   ordinary suites.
-* The 1,000-action replay determinism criterion is not certified. Deterministic coverage exists
-  as focused native scenarios and the benchmark's public-state comparison, not as 1,000 seeded
-  replays compared on canonical state.
+* The 1,000-action replay determinism criterion now has one arena tape: two independently
+  constructed simulations agree at all 1000 steps on canonical Run/World/Entity/Loadout state,
+  and three negative controls diverge as intended (see the replay section above). It is not a
+  certification of generated-content replay: the floors are supplied arena fixtures, no profile
+  is configured, and the four-participant run is coverage of the same tape, not a performance
+  claim.
 * Concurrency equivalence is only shown for the public `GameView` at 1, 2 and 4 participants in
   the benchmark fixture; internal cooldowns, pending intents and random streams are not
   compared, and the expedition itself runs with one worker in tests.

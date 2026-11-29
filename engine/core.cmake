@@ -37,7 +37,9 @@ enable_testing()
 add_executable(dcdc_engine_tests "${DCDC_CORE_DIR}/tests/engine_tests.cpp")
 # The internal arena factory lives in src/ and is only reachable from this test target.
 target_include_directories(dcdc_engine_tests PRIVATE "${DCDC_CORE_DIR}/src")
-target_link_libraries(dcdc_engine_tests PRIVATE dcdc_core)
+# nlohmann/json is already the engine's content dependency: the replay control rewrites one
+# catalogue roll_pool order in a scratch directory, so it parses the shipped file with it.
+target_link_libraries(dcdc_engine_tests PRIVATE dcdc_core nlohmann_json::nlohmann_json)
 # Imported targets expose their include directory as a system directory; GCC cannot resolve
 # #include_next from -isystem for a directory it already searches by default. See
 # engine/CMakeLists.txt for the same workaround on the host targets.
