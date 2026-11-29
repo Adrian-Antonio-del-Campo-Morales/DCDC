@@ -1075,12 +1075,15 @@ test.describe("expedition against the real engine", () => {
         "vanguard carries the single blade slot and no second weapon",
       ).toEqual(["blade"]);
       expect(vanguardView?.activeWeaponSlot).toBe(0);
-      // vanguard declares no ability in the catalogue, so the published view carries none and
-      // the HUD keeps the ability block disabled for the whole run.
-      expect(vanguardView?.ability ?? null, "vanguard must publish no ability").toBeNull();
-      await expect(hud(page, "ability")).toHaveText("None");
-      await expect(hud(page, "ability-state")).toHaveText("None");
-      await expect(page.locator('[data-role="ability-button"]')).toBeDisabled();
+      // vanguard's catalogue ability is cleave: fixed 5 damage in the four neighbouring tiles,
+      // a 240-tick cooldown. The definition and its numbers are the engine's publication.
+      expect(vanguardView?.ability, "vanguard publishes its catalogue ability").toEqual({
+        definition: "cleave", damage: 5, radius: 1, cooldownTicks: 240,
+      });
+      expect(vanguardView?.ticksUntilAbility, "a new run starts with cleave ready").toBe(0);
+      await expect(hud(page, "ability")).toHaveText("Cleave — 5 dmg, radius 1");
+      await expect(hud(page, "ability-state")).toHaveText("Ready");
+      await expect(page.locator('[data-role="ability-button"]')).toBeEnabled();
       await expect(hud(page, "health")).toHaveText("14");
       await expect(hud(page, "player")).toHaveText("Vanguard · 14 HP");
       await expect(hud(page, "weapon")).toHaveText("Blade");
@@ -1095,6 +1098,24 @@ test.describe("expedition against the real engine", () => {
         after,
         `vanguard's first hit removed ${after}, wanderer's control removed ${before}`,
       ).toBe(4);
+
+      // The committed vigor level reaches the blade (4) but not cleave: the same adjacent boss
+      // loses exactly the catalogue's fixed 5, and one real `e` press starts the published
+      // cooldown. This adds no walk, no heal and no second fight; the boss is the one the
+      // control hit just measured.
+      const cleaveBoss = secondRun.boss();
+      if (!cleaveBoss) throw new Error("the floor-one boss left before cleave could be used");
+      const cleave = await abilityHit(page, secondRun, cleaveBoss.id);
+      expect(cleave, `cleave removed ${cleave} after the blade control removed ${after}`).toBe(5);
+      await expect.poll(async () => {
+        await secondRun.pull(page);
+        return secondRun.view?.ticksUntilAbility ?? 0;
+      }).toBeGreaterThan(0);
+      const remaining = secondRun.view?.ticksUntilAbility ?? 0;
+      expect(remaining, "the published cleave cooldown cannot exceed the catalogue's 240")
+        .toBeLessThanOrEqual(240);
+      await expect(hud(page, "ability-state")).toHaveText(/^Recovering \(\d+\)$/);
+      await expect(page.locator('[data-role="ability-button"]')).toBeDisabled();
       expect(errors).toEqual([]);
     } finally {
       await stopHost();

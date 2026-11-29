@@ -140,8 +140,9 @@ further `e` presses during the countdown that leave the boss's health unchanged 
 restart it; a floor change taken while the countdown is still positive, after which the ability
 is published again with `ticksUntilAbility` 0, `Ready` and an enabled button; a fresh use on
 floor two that starts a new countdown; a terminal phase; and a new run that starts with
-`ticksUntilAbility` 0 after returning through `Play again`. Route 4 also asserts that `vanguard`
-publishes no ability and keeps the block at `None`/disabled.
+`ticksUntilAbility` 0 after returning through `Play again`. Route 4 then asserted that `vanguard`
+published no ability and kept the block at `None`/disabled; that was accurate at this commit and
+is superseded by the vanguard cleave slice below, where the same route proves `cleave`.
 
 One full seven-route attempt passed five routes in 59.2 s with retries 0. Route 1, the preserved
 two-floor victory route, died at 0 HP on floor two with the boss at 1 HP, the reference walk's
@@ -158,6 +159,46 @@ Limits: the ability proof is an isolated route after one full-suite attempt, not
 claim; abort-on-content-failure mid-ability and a multi-target `hit_echo` count are covered by
 native tests only; the browser check reads HUD text and disabled states, and the canvas is
 unchanged by this slice; no 10,000-floor campaign, benchmark or manual visual review was run.
+
+### Vanguard cleave slice (base 6e09f44)
+
+A second active ability, `cleave` (fixed 5 damage, Manhattan radius 1, 240-tick cooldown), is
+declared by `vanguard` through the existing catalogue `ability` field. `sunder` on `wanderer`,
+the starting 14 HP, the single blade, the missing passive, the unlock and the `vigor` profile
+upgrade are unchanged, and no engine source, command, wire field, API or frontend source
+changed. Reports: `.git/vanguard-native-report.txt` (core), `.git/vanguard-core-ready.txt`
+(frozen host and catalogue) and `.git/vanguard-browser-report.txt` (this pass). The earlier
+sentences in this document that say "one active ability" or that `vanguard` has none were
+accurate at their commits; this section supersedes them.
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Focused native suite | `cd build/ranged-host && DCDC_DATA_DIR=../../data ./dcdc_engine_tests.exe --skip-generation-campaign` | exit 0, "all checks passed"; campaign skipped by flag (`.git/vanguard-native.log`) |
+| Frontend typecheck | `npm --prefix frontend run typecheck` | exit 0 |
+| Eight-route browser attempt | `DCDC_HOST_EXE=<repo>/build/ranged-host/dcdc_host.exe DCDC_EXPEDITION_PORT=8790 npm --prefix frontend run test:expedition -- --retries 0` | 8/8 passed in 1.1 m, retries 0, exit 0 (`.git/vanguard-browser-run.log`) |
+
+Host identity: `build/ranged-host/dcdc_host.exe`, sha256
+`fea8e6c41bc798de27bc42e018422477e9bc881d2b253b1ee7057fd87b7f4ce9`, frozen by the core marker;
+the frozen catalogue is
+`5ec7f2172441cbfce8fe168403ca30d83c3fb10e5a8f161c9db99ea958d2fc71`.
+
+The native test commits `vigor` level 1 and the `vanguard` unlock, selects vanguard at 14 HP and
+publishes `cleave 5/radius 1/240`; one `UseAbility` next to the boss warden removes exactly 5
+(16 -> 11) while the other adjacent sentinel dies, diagonal and distance-2 sentinels stay at 5,
+the cooldown is 240, a second request is a 239 no-op, and the floor transition resets it to 0.
+
+The fourth real-host browser route (`frontend/tests/expedition-native.spec.ts`) keeps the
+selection, unlock, restart, 14 HP and single-blade assertions. It now asserts the published
+`cleave 5/radius 1/240` with `ticksUntilAbility` 0, HUD `Cleave — 5 dmg, radius 1`, `Ready` and
+an enabled button; the blade control removes exactly 4 (blade 3 + the committed `vigor` 1);
+one real `e` press on that same adjacent boss removes exactly 5, so the stored `vigor` is
+ignored; and the published cooldown is positive and at most 240 with HUD `Recovering (n)` and a
+disabled button. The wanderer control hit is still 5 (blade 3 + `keen_edge` 2). The route adds
+that single Cleave probe and its cooldown check; its earlier actions, heals, fights, seed,
+helper, budget and retries are unchanged. All eight routes passed in one attempt.
+During this Cleave check, the scripted frontend suite remained at the earlier 29/29 result
+and was not rerun because this slice changes no `frontend/src`; the production build was
+likewise not repeated.
 
 ### Rolled weapon slice (committed fbb44d7)
 
@@ -372,22 +413,22 @@ summary statistic for the Performance criterion are still to be decided.
 | Floors per expedition | 2 to 5, boss on each | five-floor browser route |
 | Shop offers | bandage 4, sharpen 5, hit echo 5, spiked vest 6, ashen_edge 6 | echo, the body armor and the rolled weapon are real once-per-run purchases, carried across floors and reset by a new run |
 | Pieces of armor | 1 (`spiked_vest`) | core purchase, damage, floor-carry and new-run reset checks reported in `.git/armor-native-report.txt`; real browser route passes in the 6/6 run below |
-| Active abilities | 1 (`sunder`) | character-bound, no slot; fixed 2 damage, Manhattan radius 2, 180-tick cooldown; native report and the seventh real browser route |
+| Active abilities | 2 (`sunder`, `cleave`) | character-bound, no slot: `sunder` fixed 2 damage, Manhattan radius 2, 180 ticks on `wanderer`; `cleave` fixed 5 damage, Manhattan radius 1, 240 ticks on `vanguard`; native report and real browser routes 7 and 4 |
 
 The catalogue also defines the `whetted_edge` and `blade_focus` modifiers and the `hit_echo` /
 `death_backlash` triggers; `whetted_edge` and `blade_focus` are reachable through the one rolled
 `ashen_edge` purchase, and `hit_echo` through its own shop offer. `vanguard` is the one actor
 gated by a permanent unlock; characters without an `unlock` field remain always selectable.
 Modifier acquisition beyond that one roll and any other equipment acquisition remain
-unimplemented; the one active ability is carried by its character rather than bought.
+unimplemented; the two active abilities are carried by their characters rather than bought.
 
 ### Remaining targets
 
 Against the minimums in [Design and scope](design.md), the slice is short of every content
 target: 2 of 5 playable characters, 2 of 20 distinct regular enemies, 1 of 5 floor bosses and
 0 of 1 additional final boss, 3 of 10 weapons, and 1 of 50 pieces of armor. Character abilities
-beyond the single active one and magic weapon behaviour are still described only in the
-architecture; the two weapon slots, the single body slot, one active ability and the one rolled
+beyond the two active ones and magic weapon behaviour are still described only in the
+architecture; the two weapon slots, the single body slot, two active abilities and the one rolled
 shop weapon are implemented.
 
 ### Not certified

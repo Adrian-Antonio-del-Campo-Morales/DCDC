@@ -79,6 +79,12 @@
       "damage": 2,
       "radius": 2,
       "cooldown_ticks": 180
+    },
+    {
+      "id": "cleave",
+      "damage": 5,
+      "radius": 1,
+      "cooldown_ticks": 240
     }
   ],
   "upgrades": [
@@ -108,7 +114,8 @@
       "weapons": [
         "blade"
       ],
-      "unlock": "vanguard"
+      "unlock": "vanguard",
+      "ability": "cleave"
     },
     {
       "id": "sentinel",

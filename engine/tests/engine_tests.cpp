@@ -222,16 +222,24 @@ void test_catalogue() {
         CHECK_EQ(whetted->second.flat, 1);
     }
     CHECK_EQ(catalogue.passives.size(), static_cast<std::size_t>(1));
-    CHECK_EQ(catalogue.abilities.size(), static_cast<std::size_t>(1));
+    CHECK_EQ(catalogue.abilities.size(), static_cast<std::size_t>(2));
     CHECK_EQ(catalogue.upgrades.size(), static_cast<std::size_t>(1));
 
-    // One active ability: a fixed two damage around the caster, on its own long cadence.
+    // Two active abilities: the wanderer's fixed two damage around the caster and the
+    // vanguard's heavier close-quarters burst, each on its own long cadence.
     const auto sunder = catalogue.abilities.find("sunder");
     CHECK(sunder != catalogue.abilities.end());
     if (sunder != catalogue.abilities.end()) {
         CHECK_EQ(sunder->second.damage, 2);
         CHECK_EQ(sunder->second.radius, 2);
         CHECK_EQ(sunder->second.cooldown_ticks, 180u);
+    }
+    const auto cleave = catalogue.abilities.find("cleave");
+    CHECK(cleave != catalogue.abilities.end());
+    if (cleave != catalogue.abilities.end()) {
+        CHECK_EQ(cleave->second.damage, 5);
+        CHECK_EQ(cleave->second.radius, 1);
+        CHECK_EQ(cleave->second.cooldown_ticks, 240u);
     }
 
     const auto vigor = catalogue.upgrades.find("vigor");
@@ -262,7 +270,7 @@ void test_catalogue() {
         }
         CHECK(vanguard->second.passives.empty());
         CHECK_EQ(vanguard->second.unlock, std::string("vanguard"));
-        CHECK(vanguard->second.ability.empty()); // exactly one character has the ability
+        CHECK_EQ(vanguard->second.ability, std::string("cleave"));
     }
 
     const auto sentinel = catalogue.actors.find("sentinel");
@@ -2325,6 +2333,73 @@ void test_ability_cooldown_is_independent_and_resets() {
     CHECK_EQ(run->view().ticks_until_ability, 0u);
 }
 
+// --- Active ability: cleave (vanguard) -------------------------------------------------
+
+// Entry (2,2). The boss warden is adjacent east, a sentinel is adjacent north, and two
+// sentinels sit outside radius 1: one diagonal (Manhattan 2) and one at distance 2.
+std::vector<dcdc::Floor> cleave_arena() {
+    const std::vector<std::string> rows{"#######", "#.....#", "#.....#", "#.....#",
+                                        "#.....#", "#######"};
+    return {make_arena(rows, {2, 2}, {5, 4},
+                       {dcdc::Spawn{"warden", dcdc::Tile{3, 2}, true},
+                        dcdc::Spawn{"sentinel", dcdc::Tile{2, 1}},
+                        dcdc::Spawn{"sentinel", dcdc::Tile{3, 3}},
+                        dcdc::Spawn{"sentinel", dcdc::Tile{4, 2}}}),
+            make_arena({"#####", "#...#", "#####"}, {1, 1}, {3, 1},
+                       {dcdc::Spawn{"warden", dcdc::Tile{2, 1}, true}})};
+}
+
+void test_vanguard_cleave_is_fixed_and_close_quarters() {
+    remove_profile();
+    // A committed victory profile: the unlock plus one vigor level, so a weapon hit would gain
+    // the permanent point and cleave must not.
+    dcdc::commit_reward(kProfilePath,
+                        dcdc::RewardGrant{"older-run", 1, dcdc::RewardKind::upgrade, "vigor"});
+    dcdc::commit_reward(kProfilePath,
+                        dcdc::RewardGrant{"older-run", 2, dcdc::RewardKind::unlock, "vanguard"});
+
+    const auto simulation = dcdc::make_arena_simulation(profile_config(7), cleave_arena());
+    simulation->step({dcdc::SelectCharacter{"vanguard"}});
+    dcdc::GameView view = simulation->view();
+    CHECK(view.phase == dcdc::Phase::running);
+    CHECK_EQ(view.player_health, 14);
+    CHECK(view.ability.has_value());
+    if (view.ability) {
+        CHECK_EQ(view.ability->definition, std::string("cleave"));
+        CHECK_EQ(view.ability->damage, 5);
+        CHECK_EQ(view.ability->radius, 1);
+        CHECK_EQ(view.ability->cooldown_ticks, 240u);
+    }
+    CHECK_EQ(view.ticks_until_ability, 0u);
+
+    simulation->step({dcdc::UseAbility{}});
+    view = simulation->view();
+    // Fixed 5: the adjacent warden drops 16 -> 11, not 16 -> 12 as blade 3 + vigor 1 would.
+    CHECK_EQ(actor_hp(view, 2), 11);
+    CHECK(find_actor(view, 3) == nullptr); // the other adjacent enemy took the same fixed 5
+    CHECK_EQ(actor_hp(view, 4), 5);        // diagonal: Manhattan 2, outside radius 1
+    CHECK_EQ(actor_hp(view, 5), 5);        // distance 2, outside radius 1
+    CHECK_EQ(view.ticks_until_ability, 240u);
+    CHECK_EQ(view.ticks_until_attack, 0u);
+
+    // A second request while cooling down is a consumed no-op.
+    simulation->step({dcdc::UseAbility{}});
+    view = simulation->view();
+    CHECK_EQ(view.ticks_until_ability, 239u);
+    CHECK_EQ(actor_hp(view, 2), 11);
+
+    // The floor transition resets the cadence and keeps the character's ability.
+    clear_boss_floor(*simulation);
+    CHECK(simulation->view().exit_available);
+    simulation->step({dcdc::AdvanceFloor{}});
+    view = simulation->view();
+    CHECK_EQ(view.floor_id.value_or(0), dcdc::Id{2});
+    CHECK_EQ(view.ticks_until_ability, 0u);
+    CHECK(view.ability.has_value());
+    if (view.ability) CHECK_EQ(view.ability->definition, std::string("cleave"));
+    remove_profile();
+}
+
 void test_ability_runs_actor_triggers_and_awards_the_defeat() {
     const std::string directory = "dcdc_ability_content";
     remove_directory(directory);
@@ -2951,7 +3026,11 @@ void test_unlock_survives_a_restart_and_a_profile_refresh() {
     restarted->step({dcdc::SelectCharacter{"vanguard"}});
     CHECK(restarted->view().phase == dcdc::Phase::running);
     CHECK_EQ(restarted->view().player_health, 14);
-    CHECK(!restarted->view().ability.has_value()); // only the wanderer declares an ability
+    CHECK(restarted->view().ability.has_value()); // vanguard now declares cleave
+    if (restarted->view().ability) {
+        CHECK_EQ(restarted->view().ability->definition, std::string("cleave"));
+        CHECK_EQ(restarted->view().ability->damage, 5);
+    }
     CHECK_EQ(restarted->view().ticks_until_ability, 0u);
     restarted->step({dcdc::AttackAt{1, 0}});
     CHECK_EQ(actor_hp(restarted->view(), 2), 12); // the earned vigor level applies again
@@ -4072,6 +4151,7 @@ int main(int argc, char** argv) {
         test_ability_damages_radius_two_with_fixed_damage();
         test_ability_cooldown_is_independent_and_resets();
         test_ability_runs_actor_triggers_and_awards_the_defeat();
+        test_vanguard_cleave_is_fixed_and_close_quarters();
         test_full_health_hides_bandage_but_keeps_sharpen();
         test_a_lost_run_pays_no_coins();
         test_player_death_is_defeat();

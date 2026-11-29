@@ -286,8 +286,9 @@ of the tick and ends the run in `Phase::defeat`; later steps accept only `Return
 
 `engine/src/content.cpp` reads `catalogue.json` from `SimulationConfig::content_directory`
 with `nlohmann::json` and rejects invalid data with the file and field. The format is
-documented in `data/README.md`. The shipped enemies are `sentinel`, the ranged `archer` (4 HP, 1 damage, range 4, 120 ticks) and the boss `warden`; generated floors 3 and later alternate sentinels and archers and always carry at least one archer, the fallback layout included, while floors 1 and 2 and the fixture keep sentinels only. The one active ability, `sunder` (fixed 2 damage, Manhattan radius 2, 180-tick cooldown), is
-declared by the `wanderer`; `vanguard` declares none. The passive `keen_edge` adds a flat damage bonus to the
+documented in `data/README.md`. The shipped enemies are `sentinel`, the ranged `archer` (4 HP, 1 damage, range 4, 120 ticks) and the boss `warden`; generated floors 3 and later alternate sentinels and archers and always carry at least one archer, the fallback layout included, while floors 1 and 2 and the fixture keep sentinels only. The two active abilities, `sunder` (fixed 2 damage, Manhattan radius 2, 180-tick
+cooldown) on the `wanderer` and `cleave` (fixed 5 damage, Manhattan radius 1, 240-tick
+cooldown) on `vanguard`, are each declared by exactly one character. The passive `keen_edge` adds a flat damage bonus to the
 holder's attacks; the native suite runs the same attack with and without it and compares the
 target's health. The optional top-level `armor` array defines body pieces; the shipped
 `spiked_vest` carries the flat `spiked_plate` modifier (+1 damage). The shop sells it once per
@@ -381,13 +382,15 @@ The native suite covers, in one executable:
   accepted purchase auto-equips item 3, its installed modifier adds its documented point to
   both weapon slots (5 becomes 6 for blade plus `keen_edge`), it carries across the floor
   change, a new run starts unarmored and can buy it again;
-* the active ability: target selection is live-only and ID-ordered, distance 2 with diagonals
-  is hit while distance 3 is not, exactly 2 damage is applied despite `keen_edge`, a request
-  179 ticks after a use is rejected while the one on tick 180 is accepted, so the period is
-  exactly 180 ticks, the use still fires with no target in radius,
+* the active abilities: target selection is live-only and ID-ordered, `sunder` hits distance
+  2 with diagonals while distance 3 is outside and applies exactly 2 damage despite
+  `keen_edge`, a request 179 ticks after a use is rejected while the one on tick 180 is
+  accepted, so the period is exactly 180 ticks, the use still fires with no target in radius,
   an actor's own `hit_echo` trigger and the defeat coin/exit finalization run, the cooldown
-  resets with the floor and a new run, terminal phases ignore it, and `vanguard` publishes no
-  ability;
+  resets with the floor and a new run, and terminal phases ignore it; on an unlocked profile
+  `vanguard` publishes `cleave` (5 damage, radius 1, 240 ticks) and an adjacent use removes
+  exactly 5 from the boss despite a stored `vigor` level while diagonal and distance-2 enemies
+  stay untouched;
 * permanent progression: no profile without a path, the fixture never opening one, an earned
   victory surviving a restart and applying from the first hit, run keys unique across runs,
   and a failed commit keeping the run and retrying the same grant;
@@ -456,8 +459,8 @@ loop, `host_tests.cpp` through the WebSocket host), with no dependency on either
   weapon with a rolled modifier.
   Further unlocked characters and the larger catalogue remain for another milestone.
 * Enemy AI is a greedy step with one perpendicular fallback, not a path search.
-* One body armor piece (`spiked_vest`) and one active ability (`sunder`) are implemented end
-  to end. The rest of the armor catalogue (the design target is 50 pieces), further abilities
+* One body armor piece (`spiked_vest`) and two active abilities (`sunder` and `cleave`) are
+  implemented end to end. The rest of the armor catalogue (the design target is 50 pieces), further abilities
   and ability slots remain for another milestone. Apart from the `hit_echo`, `spiked_vest`
   and `ashen_edge` shop offers, acquisition is not implemented: no expedition reward or drop
   grants a modifier or trigger, so a shipped definition runs only where an actor, weapon,
