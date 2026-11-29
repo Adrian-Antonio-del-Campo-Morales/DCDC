@@ -93,19 +93,34 @@ private:
         }
     }
 
+    void validate_identifier(const std::string& value, const std::string& where) const {
+        if (value.empty()) fail(where, "must not be empty");
+        if (value.size() > 64) fail(where, "must be at most 64 characters");
+        if (!(value[0] >= 'a' && value[0] <= 'z')) fail(where, "must start with a lowercase letter");
+        for (const char character : value) {
+            const bool allowed = (character >= 'a' && character <= 'z') || (character >= '0' && character <= '9') ||
+                                 character == '_' || character == '-';
+            if (!allowed) fail(where, "may only contain lowercase letters, digits, '_' and '-'");
+        }
+    }
+
     std::string read_identifier(const Json& object, const std::string& where) const {
         const Json& id = require(object, "id", where);
         if (!id.is_string()) fail(where + ".id", "expected a string");
 
         const std::string value = id.get<std::string>();
-        if (value.empty()) fail(where + ".id", "must not be empty");
-        if (value.size() > 64) fail(where + ".id", "must be at most 64 characters");
-        if (!(value[0] >= 'a' && value[0] <= 'z')) fail(where + ".id", "must start with a lowercase letter");
-        for (const char character : value) {
-            const bool allowed = (character >= 'a' && character <= 'z') || (character >= '0' && character <= '9') ||
-                                 character == '_' || character == '-';
-            if (!allowed) fail(where + ".id", "may only contain lowercase letters, digits, '_' and '-'");
-        }
+        validate_identifier(value, where + ".id");
+        return value;
+    }
+
+    // An optional identifier-valued reference: absent means the empty string.
+    std::string read_optional_identifier(const Json& object, const std::string& key,
+                                         const std::string& where) const {
+        const auto found = object.find(key);
+        if (found == object.end()) return {};
+        if (!found->is_string()) fail(where + "." + key, "expected a string");
+        const std::string value = found->get<std::string>();
+        validate_identifier(value, where + "." + key);
         return value;
     }
 
@@ -384,7 +399,8 @@ private:
             actor.kind = read_actor_kind(item, where);
             if (actor.kind == ActorKind::player) {
                 reject_unknown_fields(item, where,
-                                      {"id", "kind", "initial_hp", "weapons", "passives", "triggers", "modifiers"});
+                                      {"id", "kind", "initial_hp", "weapons", "passives", "unlock",
+                                       "triggers", "modifiers"});
             } else {
                 reject_unknown_fields(item, where,
                                       {"id", "kind", "initial_hp", "attack_damage", "attack_range",
@@ -408,6 +424,9 @@ private:
                              "unknown passive '" + actor.passives[slot] + "'");
                     }
                 }
+                // Optional gate: this character is selectable only while the loaded profile
+                // holds this unlock content ID.
+                actor.unlock = read_optional_identifier(item, "unlock", where);
             } else {
                 actor.attack_damage = read_integer(item, "attack_damage", where, 1, 100);
                 actor.attack_range = read_integer(item, "attack_range", where, 1, 24);
@@ -436,6 +455,16 @@ private:
             if (entry.second.kind == ActorKind::player) has_player = true;
         }
         if (!has_player) fail("actors", "the catalogue needs at least one player definition");
+
+        // An unlock is a permanent character unlock, so it names a defined player character.
+        for (const auto& entry : catalogue.actors) {
+            if (entry.second.unlock.empty()) continue;
+            const auto target = catalogue.actors.find(entry.second.unlock);
+            if (target == catalogue.actors.end() || target->second.kind != ActorKind::player) {
+                fail("actors", "actor '" + entry.first + "' unlocks unknown player character '" +
+                                   entry.second.unlock + "'");
+            }
+        }
     }
 
     std::string origin_;

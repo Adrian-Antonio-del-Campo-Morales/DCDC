@@ -962,8 +962,10 @@ test.describe("expedition against the real engine", () => {
     expect(errors).toEqual([]);
   });
 
-  test("a victory with --profile survives a host restart as a stronger next run", async ({ page }) => {
-    // A full expedition plus the walk to the floor-one boss in two separate host processes.
+  test("a victory with --profile unlocks vanguard across a host restart", async ({ page }) => {
+    // A selection without a profile, a full expedition on a fresh profile and the walk to the
+    // floor-one boss in separate host processes. The wanderer run is the control; the restart
+    // has to bring the unlock and the vigor level back from the SQLite file.
     test.setTimeout(300_000);
     const directory = mkdtempSync(join(tmpdir(), "dcdc-profile-"));
     const profile = join(directory, "profile.sqlite");
@@ -972,33 +974,76 @@ test.describe("expedition against the real engine", () => {
     await recordWire(page);
 
     try {
-      await startHost(["--profile", profile]);
-
+      // Without --profile the published selection stays exactly as before: one character and
+      // no unlock-gated card.
+      await startHost();
       await openExpedition(page);
+      const noProfile = new Wire();
+      await noProfile.pull(page);
+      expect(noProfile.view?.characters, "a run without a profile still offers only wanderer")
+        .toEqual(["wanderer"]);
+      await expect(page.locator('#screen button[data-character="vanguard"]')).toHaveCount(0);
+      await stopHost();
+
+      // A fresh profile: vanguard is locked until a victory commits its unlock.
+      await startHost(["--profile", profile]);
+      await openExpedition(page);
+      const locked = new Wire();
+      await locked.pull(page);
+      expect(locked.view?.characters, "a fresh profile still locks vanguard").toEqual(["wanderer"]);
+      await expect(page.locator('#screen button[data-character="vanguard"]')).toHaveCount(0);
+
       await chooseWanderer(page);
       const firstRun = new Wire();
       // The profile starts empty, so this run has no permanent bonus yet: its first blade
-      // hit is the regression's control for the run after the restart.
+      // hit is the control for the unlocked character after the restart.
       const before = await firstBossHit(page, firstRun);
       const played = await play(page, firstRun);
       expect(played.phase, `the profile run ended as ${played.phase}, not victory`).toBe("victory");
       await expect(hud(page, "phase")).toHaveText("Victory");
 
-      // A true restart: the victory has to come back from the SQLite file, not from the
-      // process that earned it.
+      // A true restart: the unlock and the upgrade have to come back from the SQLite file,
+      // not from the process that earned them.
       await stopHost();
       await startHost(["--profile", profile]);
-
       await openExpedition(page);
-      await chooseWanderer(page);
+
+      const selection = new Wire();
+      await selection.pull(page);
+      expect(
+        [...(selection.view?.characters ?? [])].sort(),
+        "the committed victory unlock adds vanguard to the selection",
+      ).toEqual(["vanguard", "wanderer"]);
+      const vanguard = page.locator('#screen button[data-character="vanguard"]');
+      await expect(vanguard).toBeVisible();
+      await expect(vanguard).toBeEnabled();
+      await vanguard.click();
+      await expect(hud(page, "phase")).toHaveText("Running");
+
       const secondRun = new Wire();
+      await secondRun.pull(page);
+      const vanguardView = secondRun.view;
+      expect(secondRun.player()?.definition, "the selected character starts the run").toBe("vanguard");
+      expect(vanguardView?.playerHealth, "vanguard starts from its own 14 HP").toBe(14);
+      expect(
+        vanguardView?.weapons.map((weapon) => weapon.definition),
+        "vanguard carries the single blade slot and no second weapon",
+      ).toEqual(["blade"]);
+      expect(vanguardView?.activeWeaponSlot).toBe(0);
+      await expect(hud(page, "health")).toHaveText("14");
+      await expect(hud(page, "player")).toHaveText("Vanguard · 14 HP");
+      await expect(hud(page, "weapon")).toHaveText("Blade");
+      await expect(hud(page, "weapons").locator("li")).toHaveCount(1);
+
       const after = await firstBossHit(page, secondRun);
 
-      expect(before, "the empty profile must deal the catalogue's own damage").toBeGreaterThan(0);
+      // Wanderer's own blade hit is unchanged (blade 3 + keen_edge 2). Vanguard has no
+      // passive, so its hit is the blade's 3 plus the one committed vigor level: exactly 4.
+      expect(before, "the empty profile's wanderer must remove the catalogue's own 5").toBe(5);
       expect(
         after,
-        `the first hit after the restart removed ${after} health, before it removed ${before}`,
-      ).toBe(before + 1);
+        `vanguard's first hit removed ${after}, wanderer's control removed ${before}`,
+      ).toBe(4);
       expect(errors).toEqual([]);
     } finally {
       await stopHost();

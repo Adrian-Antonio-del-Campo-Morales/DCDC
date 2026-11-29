@@ -44,7 +44,7 @@ run id afterwards; the host compares it with the run it currently holds.
 
 | intent | Shape | Accepted when |
 | --- | --- | --- |
-| `selectCharacter` | `{"kind":"selectCharacter","definition":"wanderer"}` | the session is in `selection` and the catalogue defines that player |
+| `selectCharacter` | `{"kind":"selectCharacter","definition":"wanderer"}` | the session is in `selection` and that player is currently published in `characters`; an unlock-gated character stays locked until the profile holds its unlock |
 | `setMovement` | `{"kind":"setMovement","dx":1,"dy":0}` | one cardinal step or `0,0`; the direction is retained until replaced |
 | `attack` | `{"kind":"attack","dx":0,"dy":1}` | exactly one cardinal direction; the engine resolves the target from the active weapon |
 | `selectWeapon` | `{"kind":"selectWeapon","slot":1}` | a loadout slot of the player; out-of-range slots are ignored by the engine |
@@ -96,6 +96,7 @@ A complete baseline. `contracts/expedition-v2.json` `selection`, `running`, `flo
 | `phase` | `selection`, `running`, `victory` or `defeat` |
 | `floor.rows` | Square-ish tile rows; `#` is solid, actors are published separately |
 | `entities` | Live actors with `id`, `kind`, engine-owned `boss`, `definition`, `x`, `y`, `hp` |
+| `characters` | Player definitions selectable now, in stable order: every catalogue character without an `unlock` field plus those whose declared unlock the loaded profile holds. Without `--profile` it stays `["wanderer"]`; a profile victory adds `vanguard` after the grant commits. Selecting a definition not listed is a consumed no-op. A change of this list forces a snapshot |
 | `weapons` | Loadout slots in slot order; `damage` is the catalogue base, before passive, sharpen or profile bonuses, and `cooldownTicks` is that weapon's cadence, fixed by content |
 | `activeWeaponSlot` | Selected slot, `-1` without a weapon |
 | `playerHealth` | The player's hit points, `0` without a run |

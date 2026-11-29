@@ -28,6 +28,10 @@ constexpr Id kMovementCadence = 6;
 // An expedition victory grants this catalogue upgrade, once per run, under grant ordinal 1.
 constexpr const char* kVictoryUpgrade = "vigor";
 constexpr Id kVictoryGrantOrdinal = 1;
+// A victory also unlocks the one character gated behind a profile unlock, under ordinal 2.
+// The content ID is the same one that character declares in its catalogue `unlock` field.
+constexpr const char* kVictoryUnlock = "vanguard";
+constexpr Id kVictoryUnlockOrdinal = 2;
 // A failed reward commit stays pending in the live run and is retried about once a second.
 constexpr Id kRewardRetryTicks = 60;
 
@@ -67,13 +71,15 @@ public:
           // The fixture keeps its first-delivery behavior and never opens the profile.
           profile_path_(config.scenario == Scenario::expedition ? config.profile_path : std::string()),
           arena_floors_(std::move(arena_floors)) {
+        bool has_player = false;
         for (const auto& entry : catalogue_.actors) {
-            if (entry.second.kind == ActorKind::player) characters_.push_back(entry.first);
+            if (entry.second.kind == ActorKind::player) has_player = true;
         }
-        if (characters_.empty()) {
+        if (!has_player) {
             throw std::runtime_error("simulation: the catalogue defines no selectable player character");
         }
         // Read the profile before character selection; an unusable database warns and play goes on.
+        // The published character list is derived from that profile, so it is built here too.
         refresh_profile();
     }
 
@@ -152,9 +158,17 @@ public:
 private:
     void select_character(const std::string& definition_id) {
         if (phase_ != Phase::selection) return;
+        // Re-read the profile so a reward committed since the last read is visible now.
+        refresh_profile();
+
         const auto definition = catalogue_.actors.find(definition_id);
         if (definition == catalogue_.actors.end()) return;
         if (definition->second.kind != ActorKind::player) return;
+        // A character that declares an unlock is selectable only once the profile holds it.
+        if (!definition->second.unlock.empty() &&
+            profile_.unlocks.find(definition->second.unlock) == profile_.unlocks.end()) {
+            return;
+        }
 
         Floor floor;
         if (!arena_floors_.empty()) {
@@ -173,8 +187,6 @@ private:
             const auto found = catalogue_.passives.find(passive);
             if (found != catalogue_.passives.end()) passive_damage_bonus_ += found->second.damage_bonus;
         }
-        // Read the profile again so a reward committed by the previous run applies right away.
-        refresh_profile();
         if (!profile_path_.empty()) {
             try {
                 run_->reward_key = allocate_run_key(profile_path_);
@@ -437,12 +449,14 @@ private:
 
     bool exit_available() const { return run_ && phase_ == Phase::running && exit_unlocked(*run_); }
 
-    // A victory is worth one permanent upgrade. The grant key is the run identity plus ordinal 1,
-    // so replaying the delivery after a restart leaves the profile unchanged.
+    // A victory is worth one permanent upgrade and one character unlock. Both grants use the
+    // run identity plus their ordinal, so replaying the delivery after a restart is harmless.
     void queue_victory_reward(const Run& run) {
         if (profile_path_.empty()) return;
         pending_rewards_.push_back({run.id, {run.reward_key, kVictoryGrantOrdinal,
                                              RewardKind::upgrade, kVictoryUpgrade}});
+        pending_rewards_.push_back({run.id, {run.reward_key, kVictoryUnlockOrdinal,
+                                             RewardKind::unlock, kVictoryUnlock}});
         reward_retry_tick_ = tick_; // Try at once, then once a second until it commits.
     }
 
@@ -457,8 +471,20 @@ private:
                 if (grant.run_key.empty()) {
                     grant.run_key = allocate_run_key(profile_path_);
                     if (run_ && run_->id == reward.run_id) run_->reward_key = grant.run_key;
+                    // Every grant of one victory shares the run identity just allocated.
+                    for (PendingReward& sibling : pending_rewards_) {
+                        if (sibling.run_id == reward.run_id && sibling.grant.run_key.empty()) {
+                            sibling.grant.run_key = grant.run_key;
+                        }
+                    }
                 }
                 commit_reward(profile_path_, grant);
+                // A committed unlock becomes selectable at once, in this phase or the next.
+                // The permanent damage bonus stays fixed for a live run.
+                if (grant.kind == RewardKind::unlock) {
+                    profile_.unlocks.insert(grant.content_id);
+                    refresh_characters();
+                }
                 pending_rewards_.erase(pending_rewards_.begin() + static_cast<std::ptrdiff_t>(index));
             } catch (const std::exception& error) {
                 report_profile_error("cannot record the reward for run " + std::to_string(reward.run_id), error);
@@ -473,16 +499,33 @@ private:
     // failure keeps the last profile seen in this process and never stops the run.
     void refresh_profile() {
         profile_damage_bonus_ = 0;
-        if (profile_path_.empty()) return;
-        try {
-            profile_ = load_profile(profile_path_);
-        } catch (const std::exception& error) {
-            report_profile_error("cannot read the profile", error);
+        if (!profile_path_.empty()) {
+            try {
+                profile_ = load_profile(profile_path_);
+            } catch (const std::exception& error) {
+                report_profile_error("cannot read the profile", error);
+            }
+            for (const auto& entry : profile_.upgrades) {
+                const auto upgrade = catalogue_.upgrades.find(entry.first);
+                if (upgrade == catalogue_.upgrades.end() || entry.second <= 0) continue;
+                profile_damage_bonus_ += upgrade->second.damage_bonus_per_level * entry.second;
+            }
         }
-        for (const auto& entry : profile_.upgrades) {
-            const auto upgrade = catalogue_.upgrades.find(entry.first);
-            if (upgrade == catalogue_.upgrades.end() || entry.second <= 0) continue;
-            profile_damage_bonus_ += upgrade->second.damage_bonus_per_level * entry.second;
+        refresh_characters();
+    }
+
+    // Publish only the player characters this profile may select: an actor without an unlock
+    // is always listed, one with an unlock only when the loaded profile contains it. Catalogue
+    // map order is stable, and no profile leaves the list unchanged from earlier milestones.
+    void refresh_characters() {
+        characters_.clear();
+        for (const auto& entry : catalogue_.actors) {
+            if (entry.second.kind != ActorKind::player) continue;
+            if (!entry.second.unlock.empty() &&
+                profile_.unlocks.find(entry.second.unlock) == profile_.unlocks.end()) {
+                continue;
+            }
+            characters_.push_back(entry.first);
         }
     }
 

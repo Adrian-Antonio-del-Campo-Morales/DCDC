@@ -215,9 +215,12 @@ missing binary is obvious instead of a 30-second timeout.
 ## Expedition integration test
 
 Run `npm run test:expedition` after building the native host. It launches its own processes and
-covers three routes: both generated floors played with keyboard input to victory, a return to
-selection and a second run; coins earned from defeats, the floor-one shop, a sharpen purchase,
-and the extra point of damage on the next weapon hit; and a `--profile` victory that survives a
-host restart as a stronger next run. The default seed is 2 (`DCDC_EXPEDITION_SEED` overrides
-it). Set `DCDC_HOST_EXE` to the absolute binary path when building outside `build/host-agent/`. The fixed-floor route above
+covers six routes once each (retries 0): both generated floors played with keyboard input to
+victory, a return to selection and a second run; coins earned from defeats, the floor-one shop,
+a sharpen purchase, and the extra point of damage on the next weapon hit; the floor-one hit echo
+carried to floor two; five configured floors with `--profile` and the real shop to a victory that
+strengthens the next run; the body armor purchased, carried and reset; and a `--profile` victory
+that unlocks `vanguard` and survives a host restart, where the next run selects vanguard at
+14 HP with a single blade, no passive and a 4-damage first hit. The default seed is 2
+(`DCDC_EXPEDITION_SEED` overrides it). Set `DCDC_HOST_EXE` to the absolute binary path when building outside `build/host-agent/`. The fixed-floor route above
 uses a separately running host. Run `npm run test:browsers` once to provision Chromium.

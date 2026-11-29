@@ -93,7 +93,7 @@ inline, `2` and `4` evaluate the same partitions on worker threads.
 
 | Command | Meaning | Invalid input |
 | --- | --- | --- |
-| `SelectCharacter{definition}` | Start the next run on floor 1 | Ignored outside `selection`, for unknown IDs and for enemy definitions |
+| `SelectCharacter{definition}` | Start the next run on floor 1 | Ignored outside `selection`, for unknown IDs, for enemy definitions and for a character whose catalogue `unlock` the loaded profile does not hold |
 | `SetMovement{dx,dy}` | Retain a direction: stationary or one cardinal step | Ignored outside `running`, and at resolution by walls, bounds and occupancy |
 | `AttackAt{dx,dy}` | Attack along one cardinal direction | Ignored when stationary, diagonal, when the active slot is empty, when the cadence is still running, and when nothing is in reach. A rejected intent deals no damage and does not consume the cadence |
 | `SelectWeapon{slot}` | Choose a weapon slot, zero-based | Ignored for an empty or out-of-range slot |
@@ -112,6 +112,10 @@ ticks until the next attack.
 
 `GameView` keeps the first-delivery fields (`phase`, `tick`, `run_id`, `floor_id`, `floor`,
 `player_id`, `characters`, `entities`) and adds:
+
+* `characters`: the selectable player definitions: every character without an `unlock` field
+  plus those whose declared unlock the loaded profile holds. Without a profile it stays
+  `["wanderer"]`; a committed unlock adds `vanguard`. A change forces a host snapshot;
 
 * `weapons`: available slots in slot order, each with `slot`, `definition`, `kind`, `damage`
   (the catalogue base), `range` and `cooldown_ticks`;
@@ -289,10 +293,15 @@ opened or a statement fails. `commit_reward` throws `std::invalid_argument` for 
 or content ID, an ordinal below 1, or an ordinal too large for SQLite's integer. Each call opens
 and closes its own connection, so nothing but the file survives in the process. Active runs are
 not saved; the expedition reads the profile at construction and at every character selection,
-allocates one profile-wide `run-<n>` key per run and commits a victory's `vigor` grant through
-this ledger, retrying a failed delivery every 60 ticks without stopping play. The profile is
-opened only when `SimulationConfig::profile_path` is set, which the host does only for the
-expedition; the fixture ignores a configured path and never opens a database.
+allocates one profile-wide `run-<n>` key per run and commits a victory's two grants through
+this ledger, retrying a failed delivery every 60 ticks without stopping play: the `vigor`
+upgrade at ordinal 1 and the `vanguard` unlock at ordinal 2, sharing the run key. When no key
+could be allocated at victory, the first successful allocation is given to every pending grant
+of that run. A committed unlock is added to the in-memory profile, and the published character
+list is recomputed after every profile read, so the unlocked character is selectable after
+`returnToSelection` or a host restart on the same profile. The profile is opened only when
+`SimulationConfig::profile_path` is set, which the host does only for the expedition; the
+fixture ignores a configured path and never opens a database.
 
 `core.cmake` resolves `SQLite::SQLite3` with `find_package(SQLite3 REQUIRED)` and links it
 publicly, so the ledger tests can inspect the schema and force failures with triggers.
@@ -381,9 +390,9 @@ loop, `host_tests.cpp` through the WebSocket host), with no dependency on either
 
 ## Not implemented here
 
-* The expedition awards the permanent `vigor` upgrade on victory when a profile is configured.
-  Its run-local shop offers healing and a weapon damage upgrade. Unlocks, armor and the larger
-  catalogue remain for another milestone.
+* A profile victory awards the permanent `vigor` upgrade and the `vanguard` character unlock.
+  Its run-local shop offers healing, a weapon damage bonus and the one body armor piece.
+  Further unlocked characters and the larger catalogue remain for another milestone.
 * Enemy AI is a greedy step with one perpendicular fallback, not a path search.
 * One body armor piece (`spiked_vest`) is implemented end to end. Abilities and the rest of
   the armor catalogue (the design target is 50 pieces) remain for another milestone. Apart

@@ -11,6 +11,7 @@
 #include "test_arena.hpp"
 #include "test_navigation.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -174,7 +175,7 @@ std::string expect_catalogue_error(const std::string& directory, bool& threw) {
 
 void test_catalogue() {
     const dcdc::Catalogue catalogue = dcdc::load_catalogue(g_content_directory);
-    CHECK_EQ(catalogue.actors.size(), static_cast<std::size_t>(3));
+    CHECK_EQ(catalogue.actors.size(), static_cast<std::size_t>(4));
     CHECK_EQ(catalogue.weapons.size(), static_cast<std::size_t>(2));
     CHECK_EQ(catalogue.passives.size(), static_cast<std::size_t>(1));
     CHECK_EQ(catalogue.upgrades.size(), static_cast<std::size_t>(1));
@@ -190,6 +191,22 @@ void test_catalogue() {
         CHECK_EQ(wanderer->second.initial_hp, 10);
         CHECK_EQ(wanderer->second.weapons.size(), static_cast<std::size_t>(2));
         CHECK_EQ(wanderer->second.passives.size(), static_cast<std::size_t>(1));
+        CHECK(wanderer->second.unlock.empty()); // the reference character is always available
+    }
+
+    // The unlocked character adds no stats beyond the actor itself: 14 HP, blade only, no
+    // passive, and the profile content ID that gates it.
+    const auto vanguard = catalogue.actors.find("vanguard");
+    CHECK(vanguard != catalogue.actors.end());
+    if (vanguard != catalogue.actors.end()) {
+        CHECK(vanguard->second.kind == dcdc::ActorKind::player);
+        CHECK_EQ(vanguard->second.initial_hp, 14);
+        CHECK_EQ(vanguard->second.weapons.size(), static_cast<std::size_t>(1));
+        if (!vanguard->second.weapons.empty()) {
+            CHECK_EQ(vanguard->second.weapons.front(), std::string("blade"));
+        }
+        CHECK(vanguard->second.passives.empty());
+        CHECK_EQ(vanguard->second.unlock, std::string("vanguard"));
     }
 
     const auto sentinel = catalogue.actors.find("sentinel");
@@ -587,6 +604,27 @@ void test_invalid_catalogue_is_rejected() {
     const std::string armor_bounds = expect_catalogue_error(directory, threw);
     CHECK(threw);
     CHECK(armor_bounds.find("at most 8") != std::string::npos);
+
+    // A character unlock must resolve to a defined player character.
+    write_text(path, "{" + blade +
+                         "\"actors\":[{\"id\":\"wanderer\",\"kind\":\"player\",\"initial_hp\":10,"
+                         "\"weapons\":[\"blade\"],\"unlock\":\"missing_hero\"}]}");
+    threw = false;
+    const std::string unknown_unlock = expect_catalogue_error(directory, threw);
+    CHECK(threw);
+    CHECK(unknown_unlock.find("missing_hero") != std::string::npos);
+
+    // `unlock` is a player field; enemy actors reject it.
+    write_text(path, "{" + blade +
+                         "\"actors\":["
+                         "{\"id\":\"wanderer\",\"kind\":\"player\",\"initial_hp\":10,\"weapons\":[\"blade\"]},"
+                         "{\"id\":\"sentinel\",\"kind\":\"enemy\",\"initial_hp\":5,"
+                         "\"attack_damage\":1,\"attack_range\":1,\"attack_cooldown_ticks\":60,"
+                         "\"unlock\":\"wanderer\"}]}");
+    threw = false;
+    const std::string enemy_unlock = expect_catalogue_error(directory, threw);
+    CHECK(threw);
+    CHECK(enemy_unlock.find("unlock") != std::string::npos);
 
     // A catalogue without a player definition cannot start a run.
     write_text(path,
@@ -1822,7 +1860,7 @@ void test_victory_grants_one_upgrade_that_the_next_run_applies() {
     }
 
     const dcdc::Profile earned = dcdc::load_profile(kProfilePath);
-    CHECK(earned.unlocks.empty());
+    CHECK_EQ(earned.unlocks.count("vanguard"), static_cast<std::size_t>(1));
     CHECK(earned.upgrades.count("vigor") == 1);
     if (earned.upgrades.count("vigor") == 1) CHECK_EQ(earned.upgrades.at("vigor"), 1);
 
@@ -2192,8 +2230,8 @@ void test_run_carries_identity_and_effects_across_floors() {
     CHECK_EQ(shipped.floor_count, dcdc::Id{2});
 }
 
-// A five-floor victory grants the single vigor upgrade at ordinal 1, and only on the last
-// floor; the four earlier windows commit nothing.
+// A five-floor victory grants the vigor upgrade at ordinal 1 and the vanguard unlock at
+// ordinal 2, and only on the last floor; the four earlier windows commit nothing.
 void test_five_floor_victory_grants_one_reward() {
     remove_profile();
     dcdc::SimulationConfig config = profile_config(21);
@@ -2214,7 +2252,7 @@ void test_five_floor_victory_grants_one_reward() {
     }
 
     const dcdc::Profile earned = dcdc::load_profile(kProfilePath);
-    CHECK(earned.unlocks.empty());
+    CHECK_EQ(earned.unlocks.count("vanguard"), static_cast<std::size_t>(1));
     CHECK(earned.upgrades.count("vigor") == 1);
     if (earned.upgrades.count("vigor") == 1) CHECK_EQ(earned.upgrades.at("vigor"), 1);
 
@@ -2252,6 +2290,144 @@ void test_five_floor_defeat_grants_nothing() {
         CHECK_EQ(simulation->view().floor_id.value_or(0), dcdc::Id{1});
     }
     CHECK(dcdc::load_profile(kProfilePath).upgrades.empty());
+    CHECK(dcdc::load_profile(kProfilePath).unlocks.empty());
+    remove_profile();
+}
+
+// --- Victory character unlock ---------------------------------------------------
+
+bool lists_character(const dcdc::GameView& view, const std::string& definition) {
+    return std::find(view.characters.begin(), view.characters.end(), definition) !=
+           view.characters.end();
+}
+
+// The catalogue's unlock-gated character is neither listed nor selectable without a profile
+// unlock; a run without a profile and a freshly opened empty profile behave identically.
+void test_locked_vanguard_stays_hidden_without_an_unlock() {
+    {
+        const auto unprofiled = arena_simulation(boss_arena());
+        CHECK(unprofiled->view().characters == std::vector<std::string>{"wanderer"});
+        unprofiled->step({dcdc::SelectCharacter{"vanguard"}});
+        CHECK(unprofiled->view().phase == dcdc::Phase::selection);
+        CHECK(!unprofiled->view().run_id);
+        unprofiled->step({dcdc::SelectCharacter{"wanderer"}});
+        CHECK(unprofiled->view().phase == dcdc::Phase::running);
+        CHECK(!lists_character(unprofiled->view(), "vanguard"));
+    }
+
+    remove_profile();
+    const auto empty_profile = dcdc::make_arena_simulation(profile_config(21), boss_arena());
+    CHECK(empty_profile->view().characters == std::vector<std::string>{"wanderer"});
+    empty_profile->step({dcdc::SelectCharacter{"vanguard"}});
+    CHECK(empty_profile->view().phase == dcdc::Phase::selection);
+    CHECK(!empty_profile->view().run_id);
+    empty_profile->step({dcdc::SelectCharacter{"wanderer"}});
+    CHECK(empty_profile->view().phase == dcdc::Phase::running);
+    remove_profile();
+}
+
+// A profile victory commits both grants once: the unchanged vigor upgrade and the character
+// unlock. The selection republished after returnToSelection lists both, and the unlocked
+// character starts from its own catalogue definition while the permanent bonus still applies.
+void test_victory_unlocks_vanguard_for_a_later_selection() {
+    remove_profile();
+    const auto simulation = dcdc::make_arena_simulation(profile_config(21), boss_arena());
+    CHECK(simulation->view().characters == std::vector<std::string>{"wanderer"});
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    clear_boss_floor(*simulation);
+    CHECK(simulation->view().exit_available);
+    CHECK(dcdc::load_profile(kProfilePath).unlocks.empty()); // a non-final boss grants nothing
+    simulation->step({dcdc::AdvanceFloor{}});
+    clear_boss_floor(*simulation);
+    CHECK(simulation->view().phase == dcdc::Phase::victory);
+    CHECK(lists_character(simulation->view(), "vanguard"));
+
+    const dcdc::Profile earned = dcdc::load_profile(kProfilePath);
+    CHECK_EQ(earned.unlocks.count("vanguard"), static_cast<std::size_t>(1));
+    CHECK(earned.upgrades.count("vigor") == 1);
+
+    // Replaying both deliveries is idempotent: one key, one unlock, one level.
+    dcdc::commit_reward(kProfilePath, dcdc::RewardGrant{"run-1", 1, dcdc::RewardKind::upgrade, "vigor"});
+    dcdc::commit_reward(kProfilePath, dcdc::RewardGrant{"run-1", 2, dcdc::RewardKind::unlock, "vanguard"});
+    const dcdc::Profile replay = dcdc::load_profile(kProfilePath);
+    CHECK_EQ(replay.unlocks.count("vanguard"), static_cast<std::size_t>(1));
+    CHECK_EQ(replay.upgrades.at("vigor"), 1);
+
+    simulation->step({dcdc::ReturnToSelection{}});
+    const dcdc::GameView selection = simulation->view();
+    CHECK(selection.phase == dcdc::Phase::selection);
+    CHECK(lists_character(selection, "wanderer"));
+    CHECK(lists_character(selection, "vanguard"));
+
+    // Vanguard starts at 14 HP with its single blade and no passive. One permanent vigor level
+    // still adds its damage: blade 3 + vigor 1 removes four from the warden.
+    simulation->step({dcdc::SelectCharacter{"vanguard"}});
+    const dcdc::GameView start = simulation->view();
+    CHECK(start.phase == dcdc::Phase::running);
+    CHECK_EQ(start.player_health, 14);
+    CHECK_EQ(start.weapons.size(), static_cast<std::size_t>(1));
+    if (!start.weapons.empty()) CHECK_EQ(start.weapons.front().definition, std::string("blade"));
+    CHECK_EQ(start.active_weapon_slot, 0);
+    simulation->step({dcdc::AttackAt{1, 0}});
+    CHECK_EQ(actor_hp(simulation->view(), 2), 12); // warden 16 - (blade 3 + vigor 1)
+    remove_profile();
+}
+
+// The unlock survives a host restart on the same profile, and a selection attempt re-reads the
+// profile so an unlock committed while this process was selecting is published and usable.
+void test_unlock_survives_a_restart_and_a_profile_refresh() {
+    remove_profile();
+    {
+        const auto first = dcdc::make_arena_simulation(profile_config(21), boss_arena());
+        first->step({dcdc::SelectCharacter{"wanderer"}});
+        clear_boss_floor(*first);
+        first->step({dcdc::AdvanceFloor{}});
+        clear_boss_floor(*first);
+        CHECK(first->view().phase == dcdc::Phase::victory);
+    }
+
+    // A fresh process reads the same file before selection and offers the unlocked character.
+    const auto restarted = dcdc::make_arena_simulation(profile_config(21), boss_arena());
+    CHECK(lists_character(restarted->view(), "vanguard"));
+    restarted->step({dcdc::SelectCharacter{"vanguard"}});
+    CHECK(restarted->view().phase == dcdc::Phase::running);
+    CHECK_EQ(restarted->view().player_health, 14);
+    restarted->step({dcdc::AttackAt{1, 0}});
+    CHECK_EQ(actor_hp(restarted->view(), 2), 12); // the earned vigor level applies again
+
+    remove_profile();
+    const auto live = dcdc::make_arena_simulation(profile_config(21), boss_arena());
+    CHECK(!lists_character(live->view(), "vanguard"));
+    dcdc::commit_reward(kProfilePath, dcdc::RewardGrant{"other-run", 1, dcdc::RewardKind::unlock, "vanguard"});
+    live->step({dcdc::SelectCharacter{"vanguard"}});
+    CHECK(live->view().phase == dcdc::Phase::running);
+    CHECK(lists_character(live->view(), "vanguard"));
+    remove_profile();
+}
+
+// A failed victory delivery keeps both grants pending; the retry commits the unlock at ordinal
+// 2 with the upgrade at ordinal 1 and the pair shares the single allocated run key.
+void test_victory_unlock_retries_with_the_upgrade() {
+    remove_profile();
+    (void)dcdc::load_profile(kProfilePath);
+    CHECK(set_writable(kProfilePath, false)); // no run key can be allocated at victory
+    const auto simulation = dcdc::make_arena_simulation(profile_config(9), boss_arena());
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    CHECK(simulation->view().run_key.empty());
+    clear_boss_floor(*simulation);
+    simulation->step({dcdc::AdvanceFloor{}});
+    clear_boss_floor(*simulation);
+    CHECK(simulation->view().phase == dcdc::Phase::victory);
+    CHECK(dcdc::load_profile(kProfilePath).unlocks.empty());
+    CHECK(dcdc::load_profile(kProfilePath).upgrades.empty());
+    CHECK(set_writable(kProfilePath, true));
+
+    advance(*simulation, 61);
+    const dcdc::Profile recorded = dcdc::load_profile(kProfilePath);
+    CHECK_EQ(recorded.unlocks.count("vanguard"), static_cast<std::size_t>(1));
+    CHECK(recorded.upgrades.count("vigor") == 1);
+    if (recorded.upgrades.count("vigor") == 1) CHECK_EQ(recorded.upgrades.at("vigor"), 1);
+    CHECK_EQ(simulation->view().run_key, std::string("run-1"));
     remove_profile();
 }
 
@@ -2326,6 +2502,10 @@ int main(int argc, char** argv) {
         test_profile_write_failure_keeps_the_run_and_retries();
         test_victory_retries_an_unallocated_run_key();
         test_pending_reward_survives_a_restart_and_keeps_the_new_identity();
+        test_locked_vanguard_stays_hidden_without_an_unlock();
+        test_victory_unlocks_vanguard_for_a_later_selection();
+        test_unlock_survives_a_restart_and_a_profile_refresh();
+        test_victory_unlock_retries_with_the_upgrade();
         if (skip_generation_campaign) {
             std::cout << "floor generation: campaign skipped\n";
         } else {

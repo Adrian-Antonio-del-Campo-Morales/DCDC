@@ -73,6 +73,30 @@ full-suite result is one successful attempt rather than a stable suite. The armo
 has real-host/browser proof end to end, and the Full run and Synchronization criteria include
 this route.
 
+### Victory character unlock (uncommitted working tree)
+
+One profile-gated character, `vanguard` (14 HP, blade only, no passive), is implemented on top of
+HEAD `fd9c00f`. A profile victory commits its unlock at grant ordinal 2 beside the existing
+`vigor` upgrade at ordinal 1; selection publishes it only while the profile holds the unlock.
+No schema, wire or browser source changed for the unlock, and the existing selection
+`characters` list carries it. Reports: `.git/unlock-native-report.txt` (core) and
+`.git/unlock-browser-report.txt` (browser).
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Frontend typecheck | `npm --prefix frontend run typecheck` | exit 0 |
+| Real browser routes, one attempt | `DCDC_HOST_EXE=<repo>/build/unlock-core/dcdc_host.exe DCDC_EXPEDITION_PORT=8791 npx playwright test --config playwright.expedition.config.ts --retries 0` | 3/6 passed in 51.2 s, retries 0: routes 2, 5 and 6 passed; routes 1, 3 and the extended route's first wanderer run died at 0 HP on floor 2 (pre-existing walker survival, before any unlock assertion) |
+| Isolated unlock route | same command with `-g "unlocks vanguard"` | 1/1 passed in 10.4 s, retries 0 |
+
+The extended real-host route asserts: without `--profile`, selection still publishes only
+`wanderer` with no vanguard card; a fresh profile also locks vanguard; a wanderer victory
+commits the unlock; after a true host restart on the same SQLite file the selection publishes
+both characters; selecting vanguard starts at 14 HP with the single blade slot, no second weapon
+and no passive (its first boss hit removes exactly 4: blade 3 plus the committed vigor level),
+against the wanderer control's unchanged 5 (blade 3 plus `keen_edge` 2). The full suite was not
+rerun after the recorded 3/6 attempt, per the milestone instruction; the isolated green run is
+one attempt and not a stability claim.
+
 ### Performance
 
 One comparable pair on the 100-actor synthetic fixture (seed `20261128`, 1,000 measured ticks,
@@ -94,24 +118,26 @@ summary statistic for the Performance criterion are still to be decided.
 
 | Content | Shipped | Evidence |
 | --- | ---: | --- |
-| Playable characters | 1 (`wanderer`) | selection, two weapon slots, `--profile` upgrades |
+| Playable characters | 2 (`wanderer`, `vanguard`) | `wanderer` is always selectable; `vanguard` is gated by the profile unlock a victory commits. The browser route proves locked selection, victory unlock, restart selection, 14 HP, blade only, no passive and a 4-damage hit |
 | Distinct regular enemies | 1 (`sentinel`) | native and browser combat tests |
 | Floor bosses | 1 (`warden`) | serves as the boss on every configured floor |
 | Weapons | 2 (`blade`, `wand`) | native and browser attack tests |
 | Passives | 1 (`keen_edge`) | native damage tests |
 | Permanent upgrades | 1 (`vigor`) | SQLite ledger, restart route |
+| Character unlocks | 1 (`vanguard`) | profile victory commits it at ordinal 2 on the same run key as `vigor`; reused ledger, no schema change; native report and browser restart route |
 | Floors per expedition | 2 to 5, boss on each | five-floor browser route |
 | Shop offers | bandage 4, sharpen 5, hit echo 5, spiked vest 6 | echo and the body armor are real once-per-run purchases, carried across floors and reset by a new run |
 | Pieces of armor | 1 (`spiked_vest`) | core purchase, damage, floor-carry and new-run reset checks reported in `.git/armor-native-report.txt`; real browser route passes in the 6/6 run below |
 
 The catalogue also defines the `blade_focus` modifier and the `hit_echo` / `death_backlash`
-triggers; only `hit_echo` has an acquisition path, through the shop. Modifier, equipment and
-ability acquisition remain unimplemented.
+triggers; only `hit_echo` has an acquisition path, through the shop. `vanguard` is the one actor
+gated by a permanent unlock; characters without an `unlock` field remain always selectable.
+Modifier, equipment and ability acquisition remain unimplemented.
 
 ### Remaining targets
 
 Against the minimums in [Design and scope](design.md), the slice is short of every content
-target: 1 of 5 playable characters, 1 of 20 distinct regular enemies, 1 of 5 floor bosses and
+target: 2 of 5 playable characters, 1 of 20 distinct regular enemies, 1 of 5 floor bosses and
 0 of 1 additional final boss, 2 of 10 weapons, and 1 of 50 pieces of armor. Character abilities,
 magic weapon behaviour and rolled modifiers are still described only in the architecture; the
 two weapon slots and the single body slot are implemented.

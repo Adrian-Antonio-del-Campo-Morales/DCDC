@@ -73,6 +73,9 @@ struct ActorDefinition {
     // Player starting loadout (at most two slots) and permanent passive effects.
     std::vector<std::string> weapons;
     std::vector<std::string> passives;
+    // Optional player-only content ID the loaded profile must contain before this character
+    // may be selected. Empty means always selectable. It resolves to a player definition.
+    std::string unlock;
     // Effect definitions every actor of this kind installs when it enters the world.
     std::vector<std::string> triggers;
     std::vector<std::string> modifiers;

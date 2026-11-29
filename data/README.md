@@ -2,7 +2,7 @@
 
 JSON files in this directory define character and enemy attributes, weapon and body armor stats, and the damage modifiers and triggers the engine installs on actors. `catalogue.json` is the only file here today; abilities arrive with a later milestone and will bring their own parameters.
 
-The engine content module reads these shared definitions when preparing a run. Equipment and combat use their values alongside the current loadout of each character. Permanent unlocks and upgrade levels are kept by the engine's metaprogression module in a SQLite profile; only an expedition run configured with `SimulationConfig::profile_path` (the host's `--profile <path>` flag) opens it, while a host without the flag and the fixture scenario never read or write it. Coins, shop offers and prices, and the `vigor` victory reward ID are engine constants in `engine/include/run.hpp` and `engine/src/simulation.cpp`; this directory supplies the damage each stored upgrade level is worth.
+The engine content module reads these shared definitions when preparing a run. Equipment and combat use their values alongside the current loadout of each character. Permanent unlocks and upgrade levels are kept by the engine's metaprogression module in a SQLite profile; only an expedition run configured with `SimulationConfig::profile_path` (the host's `--profile <path>` flag) opens it, while a host without the flag and the fixture scenario never read or write it. A victory with a profile commits the `vigor` upgrade and unlocks the `vanguard` character, which is then selectable after `returnToSelection` or a restart. Coins, shop offers and prices, and the `vigor`/`vanguard` victory reward IDs are engine constants in `engine/include/run.hpp` and `engine/src/simulation.cpp`; this directory supplies the damage each stored upgrade level is worth and the character definitions selection publishes.
 
 ## Catalogue format
 
@@ -35,6 +35,8 @@ The engine content module reads these shared definitions when preparing a run. E
   "actors": [
     { "id": "wanderer", "kind": "player", "initial_hp": 10,
       "weapons": ["blade", "wand"], "passives": ["keen_edge"] },
+    { "id": "vanguard", "kind": "player", "initial_hp": 14,
+      "weapons": ["blade"], "unlock": "vanguard" },
     { "id": "sentinel", "kind": "enemy", "initial_hp": 5, "attack_damage": 1,
       "attack_range": 1, "attack_cooldown_ticks": 60 },
     { "id": "warden", "kind": "enemy", "initial_hp": 16, "attack_damage": 2,
@@ -57,10 +59,10 @@ The engine content module reads these shared definitions when preparing a run. E
 * `armor` is an optional array of body armor definitions. Fields are `id` and optional `modifiers` (up to eight IDs). An armor entry has no stat outside the shared modifier path: the equipped body item contributes those modifier instances to every player weapon hit. The run has one body slot, starts unarmored, and equips a piece only through the shop offer whose id is its definition id (`spiked_vest`, six coins, once per run). Its modifier instances are installed once on the live player at purchase, owned by the player's actor ID; unlike weapon modifiers, they are not owned by the Item ID. IDs are unique within `armor`; unknown modifier references, unknown fields and duplicate armor IDs are rejected at load.
 * `upgrades` is an optional array of permanent upgrade definitions. Fields are `id` and `damage_bonus_per_level` (1 to 20), the attack damage added per stored level of that upgrade in a profile. IDs are unique within `upgrades`; a profile level for an upgrade ID this file does not define adds nothing.
 * `actors` is required and holds every actor definition. Common fields are `id`, `kind`, `initial_hp` (1 to 100000), and optional `triggers` and `modifiers` (up to eight IDs each). Every actor installs those instances once when it enters the world; a player keeps them across floors. A list may name the same definition more than once: every occurrence installs its own independent instance with its own instance ID, so the effect applies once per occurrence and each entry uses one of the eight slots.
-* A `player` actor adds `weapons` (one or two weapon IDs, in slot order) and optional `passives` (up to eight IDs). Enemy-only fields are rejected on players.
+* A `player` actor adds `weapons` (one or two weapon IDs, in slot order), optional `passives` (up to eight IDs) and optional `unlock` (a player character ID the loaded profile must contain before this character is listed or selectable). The reference `wanderer` declares no `unlock`; `vanguard` declares `vanguard`, so a profile victory that commits that unlock makes it available. `unlock` must resolve to a defined player actor and is rejected on enemies; enemy-only fields are rejected on players.
 * An `enemy` actor adds `attack_damage` (1 to 100), `attack_range` (1 to 24) and `attack_cooldown_ticks` (1 to 600). Player-only fields are rejected on enemies.
 * `id` is a stable string of lowercase letters, digits, `_` and `-`, starting with a letter, at most 64 characters.
-* At least one `player` definition is required; only player definitions can be selected.
+* At least one `player` definition is required; only player definitions can be selected, and an actor declaring `unlock` is selectable only while the profile holds that unlock.
 * Unknown fields, duplicate definition IDs, unresolved weapon, passive, modifier or trigger references, malformed JSON and type errors are rejected at startup; repeated references inside one list are accepted and install one instance each (see `actors`). The message names the file, the definition and the failing field, for example `data/catalogue.json: actors[1].initial_hp: expected an integer`.
 
 ## Optional effect examples
@@ -72,9 +74,11 @@ The top-level effect definitions are useful examples without changing the refere
 * `death_backlash` deals two fixed damage to the killer when its owner suffers a defeat
   (`defeat_taken`, targeting `event_source`).
 
-None is referenced by the shipped actors, weapons or passives. The original three actors,
-two weapons, one passive and one upgrade keep their original definitions and starting loadout.
-Unused optional effect definitions do not change those counts or add per-hit effect work.
+None is referenced by the shipped actors, weapons or passives. The reference wanderer, sentinel
+and warden definitions keep their original stats and starting loadout; `vanguard` is the one
+shipped unlock-gated character. The two weapons, one passive and one upgrade also keep their
+original definitions. Unused optional effect definitions do not change those counts or add
+per-hit effect work.
 
 The one shipped body armor is real content, not an unused example: `spiked_vest` references
 the flat `spiked_plate` modifier (+1 damage), the inter-floor shop sells it once per run for

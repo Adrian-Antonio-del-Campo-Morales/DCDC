@@ -77,6 +77,15 @@
       ]
     },
     {
+      "id": "vanguard",
+      "kind": "player",
+      "initial_hp": 14,
+      "weapons": [
+        "blade"
+      ],
+      "unlock": "vanguard"
+    },
+    {
       "id": "sentinel",
       "kind": "enemy",
       "initial_hp": 5,
