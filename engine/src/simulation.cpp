@@ -165,6 +165,7 @@ private:
         }
 
         run_ = start_run(next_run_id_++, seed_, definition->second, catalogue_, std::move(floor));
+        effect_error_.clear();
         passive_damage_bonus_ = 0;
         for (const std::string& passive : definition->second.passives) {
             const auto found = catalogue_.passives.find(passive);
@@ -196,7 +197,15 @@ private:
         apply_enemy_movement(run, intents);
         // 4. Combat: player intentions in order, then enemy attacks by actor ID.
         resolve_player_attacks(run);
+        if (!effect_error_.empty()) {
+            abort_effects();
+            return;
+        }
         resolve_enemy_attacks(run, intents);
+        if (!effect_error_.empty()) {
+            abort_effects();
+            return;
+        }
         // 5. Finalize: removals, run transitions and the exit decision.
         finalize(run);
     }
@@ -299,12 +308,27 @@ private:
                 run.loadout, catalogue_, static_cast<unsigned>(attack.slot));
             if (weapon == nullptr) continue;
 
-            const std::optional<Hit> hit = resolve_direct_attack(
+            std::optional<Hit> hit = resolve_direct_attack(
                 run.world, Attack{run.player_id, attack.dx, attack.dy}, *weapon);
             if (!hit) continue; // invalid action: no damage and no cooldown
+            hit->definition = weapon->id;
 
-            resolve_effects(run.world, *hit, passive_damage_bonus_ + profile_damage_bonus_ +
-                                                 run.weapon_damage_bonus);
+            // Gather this hit's damage context once: the flat sources, then the modifier
+            // instances of the active weapon, the actor and its passives. The effects resolver
+            // sorts them by instance ID; the gather order never changes a result.
+            DamageBuild build;
+            build.flat_bonus =
+                passive_damage_bonus_ + profile_damage_bonus_ + run.weapon_damage_bonus;
+            if (const Item* item = weapon_at(run.loadout, static_cast<unsigned>(attack.slot))) {
+                build.modifiers.insert(build.modifiers.end(), item->modifier_instances.begin(),
+                                       item->modifier_instances.end());
+            }
+            build.modifiers.insert(build.modifiers.end(), player->second.modifiers.begin(),
+                                   player->second.modifiers.end());
+            build.modifiers.insert(build.modifiers.end(), run.passive_modifiers.begin(),
+                                   run.passive_modifiers.end());
+
+            if (!apply_hit(run, *hit, build)) return;
             run.player_attack_cooldown = weapon->cooldown_ticks;
         }
     }
@@ -323,9 +347,31 @@ private:
                 continue; // moved out of reach since deciding
             }
 
-            resolve_effects(run.world, Hit{move.actor, run.player_id, enemy->second.attack_damage}, 0);
+            DamageBuild build;
+            build.modifiers = enemy->second.modifiers;
+            const Hit hit{move.actor, run.player_id, enemy->second.attack_damage,
+                          enemy->second.definition};
+            if (!apply_hit(run, hit, build)) return;
             enemy->second.cooldown_remaining = enemy->second.attack_cooldown;
         }
+    }
+
+    // Every hit reaches health through the effects resolver; there is no second damage path.
+    // A content failure (arithmetic overflow or the 256-operation root limit) is recorded and
+    // ends the run instead of continuing with truncated work.
+    bool apply_hit(Run& run, const Hit& hit, const DamageBuild& build) {
+        const EffectResolution resolution = resolve_effects(run.world, hit, build);
+        if (resolution.ok) return true;
+        effect_error_ = resolution.error;
+        return false;
+    }
+
+    // Abort the run with the resolver's provenance. Later steps behave like any defeated run:
+    // only ReturnToSelection is accepted, and the next selection starts a clean run.
+    void abort_effects() {
+        std::cerr << "dcdc effects: " << effect_error_ << "\n";
+        phase_ = Phase::defeat;
+        held_.reset();
     }
 
     void finalize(Run& run) {
@@ -452,6 +498,8 @@ private:
     // Rewards that could not be committed yet; retried without blocking the simulation.
     std::vector<PendingReward> pending_rewards_;
     Id reward_retry_tick_ = 0;
+    // Set when the effects resolver reports a content failure; the run is then aborted.
+    std::string effect_error_;
 };
 
 } // namespace

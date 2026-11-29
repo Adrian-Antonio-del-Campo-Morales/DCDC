@@ -36,11 +36,20 @@ Use independent deterministic random streams for floor generation, loot, and com
 
 ## Combat and effect resolution
 
-The expedition currently implements cardinal melee and ranged attacks, a flat passive damage bonus, the run-local sharpen bonus, and the permanent upgrade bonus read from the profile. The following trigger ordering and queue limits are design requirements for the wider effects system.
+The expedition implements cardinal melee and ranged attacks, a flat passive damage bonus, the run-local sharpen bonus, the permanent upgrade bonus read from the profile, catalogue damage modifiers and catalogue on-hit/on-defeat triggers. `engine/src/combat.cpp` resolves the root hit; every health change after it belongs to `engine/src/effects.cpp`.
 
 Model attack resolution as a sequence of typed operations within the tick. Melee checks reach against world coordinates. Ranged and magic behaviors can create projectiles or apply a direct hit according to the weapon's C++ behavior. Enemy controllers submit intentions through the same movement and combat rules as the player.
 
-For each hit, gather the applicable modifiers from the active weapon, character ability, equipped armor, passives, and target. Apply flat adjustments first, then multipliers in stable source-instance order, then clamp final damage to a nonnegative value and update health. Record the actual result for on-hit and on-defeat triggers. Resolve follow-up effects through a FIFO queue. Each child inherits the set of trigger instances already used on its causal path; a trigger can fire only once per path. Use stable source order for siblings and a per-root work limit of 256 operations. Exceeding it is a content validation failure: abort the run with the triggering definition IDs and fail the test. This provides a concrete failure case for the 1,000-combination verification target.
+Every actor and every weapon instance installs its catalogue effect instances once, when it enters the run. The identity is `{instance_id, owner_actor, definition_id}`: `instance_id` is run-local, monotonic and never reused, a player's instances are retained across floors, and a hit allocates no new installed instances. For each hit, gather the flat sources (passives, profile levels, sharpen) and the modifier instances of the active weapon, the actor and its passives, then add every flat adjustment before applying each multiplier in ascending instance ID order. Each multiplier step multiplies before dividing and truncates toward zero, so the order is observable and independent of the order the caller gathered the instances in. The value is clamped to zero once, after the last multiplier. Content requires positive denominators and nonnegative numerators, and a checked intermediate overflow aborts the run.
+
+A resolved hit records its operation and matches the attacker's `hit_dealt` and the victim's `hit_taken` triggers. A positive-to-zero transition records exactly one defeat and additionally matches `defeat_dealt` and `defeat_taken`. All matching hit and defeat triggers from that completed outcome are merged into one ascending instance ID order before appending their children; event kind has no priority. Zero damage still matches on-hit and never defeats. A trigger's operation deals its own fixed damage to `event_source` or `event_target` and never re-applies the weapon, passive, sharpen or profile bonuses. Operations resolve through one FIFO queue, and the root counts as one operation. Each child carries the trigger instances already used on its causal path, so an instance fires at most once per path, and a queued operation still resolves when the actor that produced it has died. The root may process at most 256 operations; the 257th is a content failure that logs the root and trigger definitions with the path and aborts the run to the defeat phase instead of truncating damage. This provides a concrete failure case for the 1,000-combination verification target.
+
+The shipped catalogue includes optional examples: `blade_focus` (`3/2`), `hit_echo`
+(one fixed damage on `hit_dealt`) and `death_backlash` (two damage to the killer on
+`defeat_taken`). The reference actors, weapons, passives and starting loadout do not attach
+these effects. Acquisition and equipping through gameplay remain unimplemented. Controlled
+catalogues exercise the real Simulation integration; normal expedition compatibility does
+not depend on identity multipliers or zero-damage triggers.
 
 ## Generating a floor and advancing a run
 

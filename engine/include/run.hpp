@@ -24,6 +24,13 @@ struct Run {
     // Offers already bought in this run's shop, in purchase order. Each offer is bought at
     // most once per shop, and the shop record is cleared when its window closes.
     std::vector<std::string> purchased_offers;
+    // Monotonic run-local counter for installed effect instances. It survives floor changes,
+    // so an instance ID identifies one installed definition for the whole run and is never
+    // reused. Hitting never allocates.
+    Id next_effect_id = 1;
+    // Modifier instances installed from the character's passives when the run started. They
+    // are retained across floors and apply to every player weapon hit.
+    std::vector<ModifierInstance> passive_modifiers;
 };
 // True once this floor's boss is defeated and a further floor exists.
 inline bool exit_unlocked(const Run& run) {

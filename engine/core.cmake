@@ -59,3 +59,15 @@ set_target_properties(dcdc_metaprogression_tests PROPERTIES NO_SYSTEM_FROM_IMPOR
 add_test(NAME dcdc_metaprogression_tests COMMAND dcdc_metaprogression_tests)
 set_tests_properties(dcdc_metaprogression_tests PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+
+# Independent effects verification and the 1,000-combination synergy campaign. The file is
+# authored by the test owner and included here after dcdc_core exists, so the root build keeps
+# one integration point for the core library and every native suite.
+if (EXISTS "${DCDC_CORE_DIR}/effects-tests.cmake")
+    include("${DCDC_CORE_DIR}/effects-tests.cmake")
+    # The effects suite drives the production Simulation through the internal arena factory in
+    # src/test_arena.hpp, so it needs the same private include path as the other core suites.
+    if (TARGET dcdc_effects_tests)
+        target_include_directories(dcdc_effects_tests PRIVATE "${DCDC_CORE_DIR}/src")
+    endif()
+endif()

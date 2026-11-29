@@ -4,7 +4,14 @@
 
 namespace dcdc {
 // A rolled item keeps a stable identity and refers back to its catalogue definition.
-struct Item { Id id; std::string definition; std::vector<std::string> modifiers; };
+struct Item {
+    Id id;
+    std::string definition;
+    // Catalogue modifier IDs and the instances installed from them once, when the item entered
+    // the run. A weapon's instances apply only while that weapon is the active one.
+    std::vector<std::string> modifiers;
+    std::vector<ModifierInstance> modifier_instances;
+};
 // Build retained across floors; weapon slots use zero-based indices.
 struct Loadout {
     std::array<std::optional<Item>, 2> weapons;

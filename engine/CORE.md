@@ -169,10 +169,50 @@ modules:
 * `engine/src/combat.cpp`: `resolve_direct_attack` checks the live source, cardinal direction,
   walls and the first live enemy on the ray within the weapon reach, then returns a `Hit`
   carrying the catalogue base damage.
-* `engine/src/effects.cpp`: `resolve_effects` applies `base_damage + flat_bonus` to the target.
-  Damage multipliers and on-hit/on-defeat triggers are the follow-up effects feature.
+* `engine/src/effects.cpp`: `resolve_effects` owns every health change. It applies the flat
+  adjustments, the catalogue multipliers and the FIFO trigger queue; see
+  [Effects and damage](#effects-and-damage).
 * `engine/src/equipment.cpp`: slot lookup, active slot, weapon switch, and catalogue
   resolution of the weapon slot captured by an attack command.
+
+## Effects and damage
+
+`catalogue.json` defines `modifiers` (a `flat` adjustment or a `multiplier` with a positive
+denominator and a nonnegative numerator) and `triggers` (a fixed 0 to 100 `damage` applied to
+`event_source` or `event_target` on `hit_dealt`, `hit_taken`, `defeat_dealt` or
+`defeat_taken`). Weapons, passives and actors reference them; `data/README.md` documents the
+schema. `engine/include/effects.hpp` publishes the payloads.
+
+Installation: `start_run` and `add_spawns` call `install_triggers` and `install_modifiers` once
+per actor and once per weapon instance, allocating run-local instance IDs from
+`Run::next_effect_id`. The identity of an installed effect is `{instance_id, owner,
+definition}`. The player's trigger and passive instances survive a floor change, a weapon keeps
+its instances on the item so only the active weapon contributes, and a hit never allocates.
+
+Damage: the root starts at `Hit::base_damage` plus `DamageBuild::flat_bonus` (passives, profile
+levels, sharpen) and the flat modifier instances, then each multiplier instance applies in
+ascending instance ID order with `value = value * numerator / denominator`, truncating toward
+zero. The value is clamped to zero once, after the last multiplier. Instance IDs decide the
+order, never the vector order: base 5 with flat 2, a `1/2` instance and a `3` instance gives 9,
+the reversed vector gives 9 too, and swapped instance IDs give 10.
+
+Queue: the root resolves first on one FIFO. Each completed outcome matches the attacker's
+`hit_dealt` and victim's `hit_taken` triggers, plus `defeat_dealt` and `defeat_taken` on a
+defeat. All matching hit and defeat triggers are merged by ascending instance ID before their
+children are appended; event kind has no priority. A child carries the trigger instances used on its
+causal path, so an instance fires at most once per path. A trigger's operation deals its own
+fixed damage and never re-applies the root build. Queued operations resolve even when the actor
+that produced them has died, which is how a boss and the player can die in one chain; the
+player's defeat wins because finalize performs the transition once.
+
+Accounting: a defeat is a positive-to-zero transition, never a hit on a corpse, and `applied` is
+the health actually removed after the clamp. A zero-damage operation still matches and fires
+triggers; a target that is already dead is skipped and fires nothing.
+
+Content failure: the root may process 256 operations including itself. The 257th, a multiplier
+with a non-positive denominator, or an overflowing intermediate sets `EffectResolution::ok` to
+false with root and trigger provenance. The expedition logs `dcdc effects: ...`, skips the rest
+of the tick and ends the run in `Phase::defeat`; later steps accept only `ReturnToSelection`.
 
 ## Expedition rules
 
@@ -205,7 +245,13 @@ modules:
 with `nlohmann::json` and rejects invalid data with the file and field. The format is
 documented in `data/README.md`. The passive `keen_edge` adds a flat damage bonus to the
 holder's attacks; the native suite runs the same attack with and without it and compares the
-target's health.
+target's health. The optional top-level examples are `blade_focus` (a `3/2` multiplier),
+`hit_echo` (one fixed damage on `hit_dealt`) and `death_backlash` (two damage to the killer
+on `defeat_taken`). None is attached to the reference actors, weapons or passives, whose
+original definitions and starting loadout remain intact. Acquisition and equipping are not
+playable: the generated expedition awards no modifiers or triggers. The core owner's recorded
+controlled-catalogue probe exercises real Simulation integration without adding neutral
+operations to ordinary gameplay.
 
 ## Permanent rewards (SQLite)
 
@@ -258,7 +304,13 @@ The native suite covers, in one executable:
   victory surviving a restart and applying from the first hit, run keys unique across runs,
   and a failed commit keeping the run and retrying the same grant;
 * a full expedition on generated floors, driving the player with BFS, attacking adjacent
-  enemies and leaving through the exit.
+  enemies and leaving through the exit;
+* effects: the independent `dcdc_effects_tests` suite registered by `engine/effects-tests.cmake`
+  (included from `core.cmake` after the core library) reports 1,000 production resolver
+  comparisons, with separate hand cases for lethal chains and queue limits. Its permanent
+  controlled-JSON integration checks cover final-floor defeat precedence, retained instance IDs
+  and cap-abort recovery; the core owner's probe supplies additional Simulation checks. The normal reference build
+  has no attached example effects.
 
 `engine/tests/metaprogression_tests.cpp` is a separate executable and CTest entry,
 `dcdc_metaprogression_tests`. It uses a scratch database in the build directory and covers
@@ -314,6 +366,7 @@ loop, `host_tests.cpp` through the WebSocket host), with no dependency on either
   Its run-local shop offers healing and a weapon damage upgrade. Unlocks, armor and the larger
   catalogue remain for another milestone.
 * Enemy AI is a greedy step with one perpendicular fallback, not a path search.
-* The single passive kind is a flat damage bonus; there are no armor, multipliers or
-  on-hit/on-defeat triggers yet. `effects.cpp` applies only the resolved flat hit.
+* Armor, abilities and the larger catalogue remain for another milestone. Acquisition is not
+  implemented: no expedition reward, shop offer or drop grants a modifier or trigger, so a
+  shipped definition runs only where an actor or weapon already references it.
 * The fixture scenario deliberately keeps enemy AI and combat off.

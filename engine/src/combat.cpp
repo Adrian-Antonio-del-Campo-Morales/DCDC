@@ -29,7 +29,7 @@ std::optional<Hit> resolve_direct_attack(const World& world, const Attack& attac
                         source->second.position.y + attack.dy * step};
         if (is_solid(world.floor.grid, tile)) return std::nullopt;
         if (const Entity* target = enemy_at(world, tile)) {
-            return Hit{attack.source, target->id, weapon.damage};
+            return Hit{attack.source, target->id, weapon.damage, weapon.id};
         }
     }
     return std::nullopt;

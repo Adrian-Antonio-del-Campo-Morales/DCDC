@@ -1,5 +1,27 @@
 {
   "version": 1,
+  "modifiers": [
+    {
+      "id": "blade_focus",
+      "kind": "multiplier",
+      "numerator": 3,
+      "denominator": 2
+    }
+  ],
+  "triggers": [
+    {
+      "id": "hit_echo",
+      "event": "hit_dealt",
+      "target": "event_target",
+      "damage": 1
+    },
+    {
+      "id": "death_backlash",
+      "event": "defeat_taken",
+      "target": "event_source",
+      "damage": 2
+    }
+  ],
   "weapons": [
     {
       "id": "blade",

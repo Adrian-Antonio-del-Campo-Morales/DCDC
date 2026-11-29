@@ -13,11 +13,14 @@ struct Attack {
     int dx = 0;
     int dy = 0;
 };
-// One eligible direct hit: the target and the weapon's catalogue base damage.
+// One eligible direct hit: the target and the weapon's catalogue base damage. `definition` is
+// the content ID that produced the hit (a weapon for players, an actor for enemies) and is the
+// root provenance the effects resolver reports on a content failure.
 struct Hit {
     Id source = 0;
     Id target = 0;
     int base_damage = 0;
+    std::string definition;
 };
 // Check reach and eligibility against the current world: the source is alive, the direction
 // is cardinal, and the first live enemy on the ray is within the weapon's reach with no wall

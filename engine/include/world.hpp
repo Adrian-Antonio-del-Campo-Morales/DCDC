@@ -17,6 +17,11 @@ struct Entity {
     unsigned attack_cooldown = 0;
     unsigned cooldown_remaining = 0;
     bool boss = false;
+    // Effect instances installed from the catalogue when the actor was created. They are
+    // allocated once and keep their run-local instance IDs for as long as the actor lives,
+    // across floors for the player. A hit never allocates here.
+    std::vector<TriggerInstance> triggers;
+    std::vector<ModifierInstance> modifiers;
 };
 // Active floor and entities in stable ID order. The run allocates IDs across floors.
 struct World { Floor floor; std::map<Id, Entity> entities; };

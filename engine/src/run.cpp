@@ -1,3 +1,4 @@
+#include "effects.hpp"
 #include "run.hpp"
 
 #include <algorithm>
@@ -47,7 +48,8 @@ const ActorDefinition& require_definition(const Catalogue& catalogue, const std:
 }
 
 // Instantiate the floor's spawn list in declared order, allocating IDs monotonically.
-void add_spawns(World& world, const Catalogue& catalogue, Id& next_entity_id) {
+void add_spawns(World& world, const Catalogue& catalogue, Id& next_entity_id,
+                Id& next_effect_id) {
     for (const Spawn& spawn : world.floor.spawns) {
         const ActorDefinition& definition = require_definition(catalogue, spawn.definition);
         if (definition.kind != ActorKind::enemy) {
@@ -62,6 +64,12 @@ void add_spawns(World& world, const Catalogue& catalogue, Id& next_entity_id) {
         }
         Entity entity = spawn_entity(next_entity_id++, definition, spawn.tile);
         entity.boss = spawn.boss;
+        // Effect instances are installed once per spawn from the actor definition, so a hit
+        // never allocates and every replay installs the same instance IDs.
+        install_triggers(catalogue, entity.id, definition.triggers, next_effect_id,
+                         entity.triggers);
+        install_modifiers(catalogue, entity.id, definition.modifiers, next_effect_id,
+                          entity.modifiers);
         world.entities.emplace(entity.id, entity);
     }
 }
@@ -84,12 +92,19 @@ bool bought_offer(const Run& run, const std::string& offer) {
            run.purchased_offers.end();
 }
 
-void initialize_loadout(Run& run, const ActorDefinition& character) {
+// Install the character's starting weapons once. A weapon's modifier instances keep their
+// run-local instance IDs, so switching slots only changes which instances apply to a hit.
+void initialize_loadout(Run& run, const ActorDefinition& character, const Catalogue& catalogue) {
     run.loadout.active_slot = 0;
     for (std::size_t index = 0; index < character.weapons.size() && index < run.loadout.weapons.size(); ++index) {
         Item item;
         item.id = static_cast<Id>(index + 1);
         item.definition = character.weapons[index];
+        if (const WeaponDefinition* weapon = find_weapon(catalogue, item.definition)) {
+            item.modifiers = weapon->modifiers;
+            install_modifiers(catalogue, item.id, item.modifiers, run.next_effect_id,
+                              item.modifier_instances);
+        }
         run.loadout.weapons[index] = item;
     }
 }
@@ -111,10 +126,24 @@ Run start_run(Id id, std::uint64_t seed, const ActorDefinition& character,
     run.next_entity_id = 1;
     run.player_id = run.next_entity_id++;
 
-    const Entity player = spawn_entity(run.player_id, character, run.world.floor.entry);
+    Entity player = spawn_entity(run.player_id, character, run.world.floor.entry);
+    // The player's own effect instances are installed once and are carried across floors.
+    install_triggers(catalogue, player.id, character.triggers, run.next_effect_id,
+                     player.triggers);
+    install_modifiers(catalogue, player.id, character.modifiers, run.next_effect_id,
+                      player.modifiers);
     run.world.entities.emplace(player.id, player);
-    initialize_loadout(run, character);
-    add_spawns(run.world, catalogue, run.next_entity_id);
+
+    initialize_loadout(run, character, catalogue);
+    // Passive modifier instances belong to the run: they survive a floor change and are not
+    // tied to a weapon slot.
+    for (const std::string& passive_id : character.passives) {
+        const auto passive = catalogue.passives.find(passive_id);
+        if (passive == catalogue.passives.end()) continue;
+        install_modifiers(catalogue, run.player_id, passive->second.modifiers, run.next_effect_id,
+                          run.passive_modifiers);
+    }
+    add_spawns(run.world, catalogue, run.next_entity_id, run.next_effect_id);
     return run;
 }
 
@@ -139,7 +168,8 @@ void advance_floor(Run& run, const Catalogue& catalogue, Floor next) {
     // Coins, damage bonuses and health are carried; the previous floor's shop record is not,
     // because each shop sells its offers once and the next window is a new shop.
     run.purchased_offers.clear();
-    add_spawns(run.world, catalogue, run.next_entity_id);
+    // Effect instance IDs and the passive modifier instances carry over with the player.
+    add_spawns(run.world, catalogue, run.next_entity_id, run.next_effect_id);
 }
 
 void award_defeat_coins(Run& run, bool boss) { run.coins += boss ? kBossCoins : kEnemyCoins; }

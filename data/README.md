@@ -1,6 +1,6 @@
 # Game content
 
-JSON files in this directory define character and enemy attributes and equipment stats. `catalogue.json` is the only file here today; abilities and effects arrive with a later milestone and will bring their own parameters.
+JSON files in this directory define character and enemy attributes, equipment stats, and the damage modifiers and triggers the engine installs on actors. `catalogue.json` is the only file here today; abilities arrive with a later milestone and will bring their own parameters.
 
 The engine content module reads these shared definitions when preparing a run. Equipment and combat use their values alongside the current loadout of each character. Permanent unlocks and upgrade levels are kept by the engine's metaprogression module in a SQLite profile; only an expedition run configured with `SimulationConfig::profile_path` (the host's `--profile <path>` flag) opens it, while a host without the flag and the fixture scenario never read or write it. Coins, shop offers and prices, and the `vigor` victory reward ID are engine constants in `engine/include/run.hpp` and `engine/src/simulation.cpp`; this directory supplies the damage each stored upgrade level is worth.
 
@@ -11,6 +11,13 @@ The engine content module reads these shared definitions when preparing a run. E
 ```json
 {
   "version": 1,
+  "modifiers": [
+    { "id": "blade_focus", "kind": "multiplier", "numerator": 3, "denominator": 2 }
+  ],
+  "triggers": [
+    { "id": "hit_echo", "event": "hit_dealt", "target": "event_target", "damage": 1 },
+    { "id": "death_backlash", "event": "defeat_taken", "target": "event_source", "damage": 2 }
+  ],
   "weapons": [
     { "id": "blade", "kind": "melee", "damage": 3, "range": 1, "cooldown_ticks": 12 },
     { "id": "wand", "kind": "ranged", "damage": 2, "range": 5, "cooldown_ticks": 18 }
@@ -33,12 +40,44 @@ The engine content module reads these shared definitions when preparing a run. E
 ```
 
 * `version` is optional and must be `1`.
-* `weapons` is an optional array of weapon definitions. Fields are `id`, `kind` (`melee` or `ranged`), `damage` (1 to 100), `range` (1 to 24, and exactly 1 for melee) and `cooldown_ticks` (1 to 600), the number of ticks until the weapon may attack again.
-* `passives` is an optional array of passive definitions. Fields are `id` and `damage_bonus` (1 to 20), a flat bonus added to every attack by an actor holding it.
+* `modifiers` is an optional array of damage modifier definitions.
+  * `kind` is `flat` or `multiplier`.
+  * A `flat` modifier has `flat` (−100 to 100). Flat adjustments are summed before any multiplier.
+  * A `multiplier` modifier has `numerator` (0 to 100) and `denominator` (1 to 100). The order of the multipliers is the order of the runtime instances, which is ascending instance ID; each step multiplies before dividing and truncates toward zero.
+* `triggers` is an optional array of fixed-damage trigger definitions.
+  * `event` is `hit_dealt`, `hit_taken`, `defeat_dealt` or `defeat_taken`, read from the actor that owns the trigger: damage it dealt or took, or the positive-to-zero transition it caused or suffered.
+  * `target` is `event_source` or `event_target`: the attacker or the victim of the event that fired the trigger.
+  * `damage` is 0 to 100. It is a fixed value and never re-applies weapon, passive, sharpen or profile bonuses. Zero still matches, resolves, and fires further triggers, but removes no health.
+* `weapons` is an optional array of weapon definitions. Fields are `id`, `kind` (`melee` or `ranged`), `damage` (1 to 100), `range` (1 to 24, and exactly 1 for melee), `cooldown_ticks` (1 to 600), the number of ticks until the weapon may attack again, and optional `modifiers` (up to eight IDs). A weapon's modifier instances apply only while it is the active weapon.
+* `passives` is an optional array of passive definitions. Fields are `id`, optional `damage_bonus` (0 to 20, a flat bonus added to every attack by an actor holding it), and optional `modifiers` (up to eight IDs). Omitting `damage_bonus` means 0, so a passive may carry only modifiers. A passive's modifier instances are installed on the player when the run starts and survive a floor change.
 * `upgrades` is an optional array of permanent upgrade definitions. Fields are `id` and `damage_bonus_per_level` (1 to 20), the attack damage added per stored level of that upgrade in a profile. IDs are unique within `upgrades`; a profile level for an upgrade ID this file does not define adds nothing.
-* `actors` is required and holds every actor definition. Common fields are `id`, `kind` and `initial_hp` (1 to 100000).
+* `actors` is required and holds every actor definition. Common fields are `id`, `kind`, `initial_hp` (1 to 100000), and optional `triggers` and `modifiers` (up to eight IDs each). Every actor installs those instances once when it enters the world; a player keeps them across floors. A list may name the same definition more than once: every occurrence installs its own independent instance with its own instance ID, so the effect applies once per occurrence and each entry uses one of the eight slots.
 * A `player` actor adds `weapons` (one or two weapon IDs, in slot order) and optional `passives` (up to eight IDs). Enemy-only fields are rejected on players.
 * An `enemy` actor adds `attack_damage` (1 to 100), `attack_range` (1 to 24) and `attack_cooldown_ticks` (1 to 600). Player-only fields are rejected on enemies.
 * `id` is a stable string of lowercase letters, digits, `_` and `-`, starting with a letter, at most 64 characters.
 * At least one `player` definition is required; only player definitions can be selected.
-* Unknown fields, duplicate IDs, unresolved weapon or passive references, malformed JSON and type errors are rejected at startup. The message names the file, the definition and the failing field, for example `data/catalogue.json: actors[1].initial_hp: expected an integer`.
+* Unknown fields, duplicate definition IDs, unresolved weapon, passive, modifier or trigger references, malformed JSON and type errors are rejected at startup; repeated references inside one list are accepted and install one instance each (see `actors`). The message names the file, the definition and the failing field, for example `data/catalogue.json: actors[1].initial_hp: expected an integer`.
+
+## Optional effect examples
+
+The top-level definitions are useful examples without changing the reference build:
+
+* `blade_focus` multiplies root damage by `3/2`, truncating toward zero at that step.
+* `hit_echo` adds a fixed one-damage hit against the victim of a `hit_dealt` event.
+* `death_backlash` deals two fixed damage to the killer when its owner suffers a defeat
+  (`defeat_taken`, targeting `event_source`).
+
+None is referenced by the shipped actors, weapons or passives. The original three actors,
+two weapons, one passive and one upgrade keep their original definitions and starting loadout.
+Unused optional effect definitions do not change those counts or add per-hit effect work.
+Acquiring or equipping these examples is not yet playable: no expedition reward, shop offer
+or drop installs a modifier or trigger. A definition runs only when explicitly referenced.
+
+Real Simulation integration was checked using controlled catalogues in the core owner's
+recorded probe (multiplier, retaliation, defeat backlash, defeat precedence and work-cap
+failure). The independent effects suite separately reports 1,000 combinations compared with
+the production resolver; its hand cases cover lethal and queue-boundary behavior, and its
+permanent controlled-JSON integration target covers final-floor defeat precedence, retained
+instance IDs and cap-abort recovery. These checks require no neutral effects in the normal
+expedition. This content
+correction has not itself been followed by new native validation.

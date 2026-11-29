@@ -43,7 +43,7 @@ public:
         for (auto member = root_.begin(); member != root_.end(); ++member) {
             const std::string key = member.key();
             if (key != "version" && key != "actors" && key != "weapons" && key != "passives" &&
-                key != "upgrades") {
+                key != "upgrades" && key != "modifiers" && key != "triggers") {
                 fail(key, "unknown field");
             }
         }
@@ -56,10 +56,13 @@ public:
         }
 
         Catalogue catalogue;
+        read_modifiers(catalogue);
+        read_triggers(catalogue);
         read_weapons(catalogue);
         read_passives(catalogue);
         read_upgrades(catalogue);
         read_actors(catalogue);
+
         return catalogue;
     }
 
@@ -117,6 +120,13 @@ private:
         return static_cast<int>(number);
     }
 
+    // An optional integer field: the fallback applies when the key is absent.
+    int read_optional_integer(const Json& object, const std::string& key, const std::string& where,
+                             int fallback, int minimum, int maximum) const {
+        if (object.find(key) == object.end()) return fallback;
+        return read_integer(object, key, where, minimum, maximum);
+    }
+
     std::vector<std::string> read_string_array(const Json& object, const std::string& key,
                                                const std::string& where, std::size_t maximum,
                                                bool required) const {
@@ -160,6 +170,105 @@ private:
         fail(where + ".kind", "expected 'melee' or 'ranged'");
     }
 
+    ModifierKind read_modifier_kind(const Json& object, const std::string& where) const {
+        const Json& kind = require(object, "kind", where);
+        if (!kind.is_string()) fail(where + ".kind", "expected a string");
+        const std::string value = kind.get<std::string>();
+        if (value == "flat") return ModifierKind::flat;
+        if (value == "multiplier") return ModifierKind::multiplier;
+        fail(where + ".kind", "expected 'flat' or 'multiplier'");
+    }
+
+    TriggerEvent read_trigger_event(const Json& object, const std::string& where) const {
+        const Json& event = require(object, "event", where);
+        if (!event.is_string()) fail(where + ".event", "expected a string");
+        const std::string value = event.get<std::string>();
+        if (value == "hit_dealt") return TriggerEvent::hit_dealt;
+        if (value == "hit_taken") return TriggerEvent::hit_taken;
+        if (value == "defeat_dealt") return TriggerEvent::defeat_dealt;
+        if (value == "defeat_taken") return TriggerEvent::defeat_taken;
+        fail(where + ".event",
+             "expected 'hit_dealt', 'hit_taken', 'defeat_dealt' or 'defeat_taken'");
+    }
+
+    EffectTarget read_effect_target(const Json& object, const std::string& where) const {
+        const Json& target = require(object, "target", where);
+        if (!target.is_string()) fail(where + ".target", "expected a string");
+        const std::string value = target.get<std::string>();
+        if (value == "event_source") return EffectTarget::event_source;
+        if (value == "event_target") return EffectTarget::event_target;
+        fail(where + ".target", "expected 'event_source' or 'event_target'");
+    }
+
+    void read_modifiers(Catalogue& catalogue) const {
+        const auto modifiers = root_.find("modifiers");
+        if (modifiers == root_.end()) return;
+        if (!modifiers->is_array()) fail("modifiers", "expected an array of modifier definitions");
+
+        for (std::size_t index = 0; index < modifiers->size(); ++index) {
+            const std::string where = "modifiers[" + std::to_string(index) + "]";
+            const Json& item = modifiers->at(index);
+            if (!item.is_object()) fail(where, "expected a modifier object");
+
+            ModifierDefinition modifier;
+            modifier.id = read_identifier(item, where);
+            modifier.kind = read_modifier_kind(item, where);
+            if (modifier.kind == ModifierKind::flat) {
+                reject_unknown_fields(item, where, {"id", "kind", "flat"});
+                modifier.flat = read_integer(item, "flat", where, -100, 100);
+            } else {
+                reject_unknown_fields(item, where, {"id", "kind", "numerator", "denominator"});
+                // A multiplier is never negative: the denominator is positive and the numerator
+                // nonnegative, so damage can be reduced but never inverted.
+                modifier.numerator = read_integer(item, "numerator", where, 0, 100);
+                modifier.denominator = read_integer(item, "denominator", where, 1, 100);
+            }
+
+            if (catalogue.modifiers.find(modifier.id) != catalogue.modifiers.end()) {
+                fail(where + ".id", "duplicate modifier definition '" + modifier.id + "'");
+            }
+            catalogue.modifiers.emplace(modifier.id, modifier);
+        }
+    }
+
+    void read_triggers(Catalogue& catalogue) const {
+        const auto triggers = root_.find("triggers");
+        if (triggers == root_.end()) return;
+        if (!triggers->is_array()) fail("triggers", "expected an array of trigger definitions");
+
+        for (std::size_t index = 0; index < triggers->size(); ++index) {
+            const std::string where = "triggers[" + std::to_string(index) + "]";
+            const Json& item = triggers->at(index);
+            if (!item.is_object()) fail(where, "expected a trigger object");
+            reject_unknown_fields(item, where, {"id", "event", "target", "damage"});
+
+            TriggerDefinition trigger;
+            trigger.id = read_identifier(item, where);
+            trigger.event = read_trigger_event(item, where);
+            trigger.target = read_effect_target(item, where);
+            // Fixed damage only: a trigger never re-applies weapon, passive or profile bonuses.
+            trigger.damage = read_integer(item, "damage", where, 0, 100);
+
+            if (catalogue.triggers.find(trigger.id) != catalogue.triggers.end()) {
+                fail(where + ".id", "duplicate trigger definition '" + trigger.id + "'");
+            }
+            catalogue.triggers.emplace(trigger.id, trigger);
+        }
+    }
+
+    // Resolve a list of modifier IDs against the catalogue, reporting the failing entry.
+    std::vector<std::string> read_modifier_references(const Json& object, const std::string& where,
+                                                     const Catalogue& catalogue) const {
+        std::vector<std::string> definitions = read_string_array(object, "modifiers", where, 8, false);
+        for (std::size_t index = 0; index < definitions.size(); ++index) {
+            if (catalogue.modifiers.find(definitions[index]) == catalogue.modifiers.end()) {
+                fail(where + ".modifiers[" + std::to_string(index) + "]",
+                     "unknown modifier '" + definitions[index] + "'");
+            }
+        }
+        return definitions;
+    }
+
     void read_weapons(Catalogue& catalogue) const {
         const auto weapons = root_.find("weapons");
         if (weapons == root_.end()) return;
@@ -169,7 +278,8 @@ private:
             const std::string where = "weapons[" + std::to_string(index) + "]";
             const Json& item = weapons->at(index);
             if (!item.is_object()) fail(where, "expected a weapon object");
-            reject_unknown_fields(item, where, {"id", "kind", "damage", "range", "cooldown_ticks"});
+            reject_unknown_fields(item, where,
+                                  {"id", "kind", "damage", "range", "cooldown_ticks", "modifiers"});
 
             WeaponDefinition weapon;
             weapon.id = read_identifier(item, where);
@@ -177,6 +287,7 @@ private:
             weapon.damage = read_integer(item, "damage", where, 1, 100);
             weapon.range = read_integer(item, "range", where, 1, 24);
             weapon.cooldown_ticks = static_cast<unsigned>(read_integer(item, "cooldown_ticks", where, 1, 600));
+            weapon.modifiers = read_modifier_references(item, where, catalogue);
 
             if (weapon.kind == WeaponKind::melee && weapon.range != 1) {
                 fail(where + ".range", "a melee weapon must have range 1");
@@ -197,11 +308,12 @@ private:
             const std::string where = "passives[" + std::to_string(index) + "]";
             const Json& item = passives->at(index);
             if (!item.is_object()) fail(where, "expected a passive object");
-            reject_unknown_fields(item, where, {"id", "damage_bonus"});
+            reject_unknown_fields(item, where, {"id", "damage_bonus", "modifiers"});
 
             PassiveDefinition passive;
             passive.id = read_identifier(item, where);
-            passive.damage_bonus = read_integer(item, "damage_bonus", where, 1, 20);
+            passive.damage_bonus = read_optional_integer(item, "damage_bonus", where, 0, 0, 20);
+            passive.modifiers = read_modifier_references(item, where, catalogue);
 
             if (catalogue.passives.find(passive.id) != catalogue.passives.end()) {
                 fail(where + ".id", "duplicate passive definition '" + passive.id + "'");
@@ -246,10 +358,12 @@ private:
             actor.id = read_identifier(item, where);
             actor.kind = read_actor_kind(item, where);
             if (actor.kind == ActorKind::player) {
-                reject_unknown_fields(item, where, {"id", "kind", "initial_hp", "weapons", "passives"});
+                reject_unknown_fields(item, where,
+                                      {"id", "kind", "initial_hp", "weapons", "passives", "triggers", "modifiers"});
             } else {
                 reject_unknown_fields(item, where,
-                                      {"id", "kind", "initial_hp", "attack_damage", "attack_range", "attack_cooldown_ticks"});
+                                      {"id", "kind", "initial_hp", "attack_damage", "attack_range",
+                                       "attack_cooldown_ticks", "triggers", "modifiers"});
             }
 
             actor.initial_hp = read_integer(item, "initial_hp", where, 1, 100000);
@@ -275,6 +389,17 @@ private:
                 actor.attack_cooldown_ticks = static_cast<unsigned>(read_integer(item, "attack_cooldown_ticks", where, 1, 600));
             }
 
+            // Effect instances this actor installs when it enters the world. A player keeps its
+            // trigger instances across floors; every spawn installs fresh instances.
+            actor.triggers = read_string_array(item, "triggers", where, 8, false);
+            for (std::size_t index = 0; index < actor.triggers.size(); ++index) {
+                if (catalogue.triggers.find(actor.triggers[index]) == catalogue.triggers.end()) {
+                    fail(where + ".triggers[" + std::to_string(index) + "]",
+                         "unknown trigger '" + actor.triggers[index] + "'");
+                }
+            }
+            actor.modifiers = read_modifier_references(item, where, catalogue);
+
             if (catalogue.actors.find(actor.id) != catalogue.actors.end()) {
                 fail(where + ".id", "duplicate definition '" + actor.id + "'");
             }
@@ -297,6 +422,16 @@ private:
 const WeaponDefinition* find_weapon(const Catalogue& catalogue, const std::string& id) {
     const auto found = catalogue.weapons.find(id);
     return found == catalogue.weapons.end() ? nullptr : &found->second;
+}
+
+const ModifierDefinition* find_modifier(const Catalogue& catalogue, const std::string& id) {
+    const auto found = catalogue.modifiers.find(id);
+    return found == catalogue.modifiers.end() ? nullptr : &found->second;
+}
+
+const TriggerDefinition* find_trigger(const Catalogue& catalogue, const std::string& id) {
+    const auto found = catalogue.triggers.find(id);
+    return found == catalogue.triggers.end() ? nullptr : &found->second;
 }
 
 Catalogue load_catalogue(const std::string& directory) {
