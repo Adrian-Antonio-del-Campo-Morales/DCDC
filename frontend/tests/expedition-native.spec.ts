@@ -41,6 +41,15 @@
 // its fixed damage against the same boss the blade control measures, the cooldown that blocks a
 // second request, the published countdown that survives a reconnect instead of re-arming, the
 // floor change that clears a still-running cooldown, and the new run that starts it ready again.
+//
+// The eighth route covers the one rolled weapon, `ashen_edge`: an unrolled blade control on the
+// floor-one boss (blade 3 + keen_edge 2 = 5), the weapon offer bought at its published price of 6
+// with only the boss coins plus one earned enemy, the item identity and the single pool modifier
+// the engine publishes, the active slot replaced while the inactive wand is untouched, the roll
+// and balance surviving a reconnect and the floor change, and one floor-two boss hit of exactly
+// 7 (whetted_edge: 4 + 2 + 1) or 9 (blade_focus: (4 + 2) * 3/2) with no other bonus bought. The
+// route's own control hit and coin farming spend health the reference walk does not, so either
+// terminal phase is accepted before `Play again`, and the next run must start both items unrolled.
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -1486,6 +1495,190 @@ test.describe("expedition against the real engine", () => {
     await wire.pull(page);
     expect(wire.view?.ticksUntilAbility, "a new run starts with the ability ready").toBe(0);
     await expect(hud(page, "ability-state")).toHaveText("Ready");
+    expect(errors).toEqual([]);
+  });
+
+  test("buys ashen_edge, rolls one modifier and keeps it through a reconnect, floor two and a new run", async ({ page }) => {
+    test.setTimeout(300_000);
+    await startHost();
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(String(error)));
+    await recordWire(page);
+
+    await openExpedition(page);
+    await chooseWanderer(page);
+
+    const wire = new Wire();
+    await wire.pull(page);
+    const runId = wire.view?.runId ?? null;
+    expect(runId, "character selection must open a run").not.toBeNull();
+
+    // A new run publishes the two catalogue weapons, in slots 0 and 1, unrolled.
+    expect(wire.view?.weapons.map((weapon) => weapon.definition)).toEqual(["blade", "wand"]);
+    expect(wire.view?.weapons.map((weapon) => weapon.itemId)).toEqual([1, 2]);
+    expect(wire.view?.weapons.every((weapon) => (weapon.modifiers ?? []).length === 0)).toBe(true);
+    expect(wire.view?.activeWeaponSlot).toBe(0);
+    await expect(hud(page, "weapon")).toHaveText("Blade");
+    await expect(hud(page, "weapon-item")).toHaveText("Item 1");
+    await expect(hud(page, "weapon-roll")).toHaveText("No modifier");
+
+    // The blade hit on the floor-one boss is the control: blade 3 plus keen_edge 2.
+    const control = await firstBossHit(page, wire);
+    expect(control, "the control blade hit removes blade 3 plus keen_edge 2").toBe(5);
+
+    const boss = wire.boss();
+    if (!boss) throw new Error("the floor-one boss left before the shop could open");
+    await swing(page, wire, boss.id, { dx: 1, dy: 0 });
+
+    // The boss death opens the exit and the shop in the same publication; the weapon is last.
+    await expect(hud(page, "exit")).toHaveText(/Open/);
+    await expect.poll(async () => { await wire.pull(page); return wire.offers(); })
+      .toContain("ashen_edge");
+    const offer = wire.view?.shopOffers?.find((entry) => entry.id === "ashen_edge");
+    if (!offer) throw new Error("the weapon offer left the shop before it could be bought");
+    expect(offer.price, "the shipped weapon costs six coins").toBe(6);
+    const offerIds = wire.offers();
+    expect(offerIds[offerIds.length - 1], "the weapon is listed last").toBe("ashen_edge");
+
+    // The shop states the engine's effect and previews no roll: neither modifier is named.
+    const button = page.locator('button[data-offer="ashen_edge"]');
+    await expect(button).toBeVisible();
+    await expect(button).toBeEnabled();
+    await expect(button).toContainText("Ashen edge");
+    await expect(button).toContainText(`${offer.price} coins`);
+    await expect(button).toContainText("randomly one of two");
+    await expect(button).not.toContainText(/Whetted edge|Blade focus/);
+    // Nothing has been rolled yet: the HUD still reads the starting blade.
+    await expect(hud(page, "weapon")).toHaveText("Blade");
+    await expect(hud(page, "weapon-item")).toHaveText("Item 1");
+    await expect(hud(page, "weapon-roll")).toHaveText("No modifier");
+
+    // Five boss coins are one short of six, so the route earns the difference on this floor
+    // instead of pretending the purse is richer than it is.
+    await earnCoins(page, wire, offer.price);
+    const coinsAtShop = wire.coins();
+    expect(coinsAtShop, "the floor-one purse must cover the weapon's published price")
+      .toBeGreaterThanOrEqual(offer.price);
+    expect(wire.coins(), "every defeat the wire counted must be the balance").toBe(wire.earned);
+    await expect(hud(page, "coins")).toHaveText(String(coinsAtShop));
+
+    await button.click();
+    const afterPurchase = coinsAtShop - offer.price;
+    await expect.poll(async () => { await wire.pull(page); return wire.view?.coins; })
+      .toBe(afterPurchase);
+    await expect.poll(async () => { await wire.pull(page); return wire.offers(); })
+      .not.toContain("ashen_edge");
+    await expect(button).toHaveCount(0);
+    await expect(hud(page, "coins")).toHaveText(String(afterPurchase));
+
+    // The authoritative view after the purchase: the active slot holds the new definition with
+    // one pool modifier, the inactive slot keeps its weapon, and the engine's item id travels.
+    await expect.poll(async () => {
+      await wire.pull(page);
+      return wire.view?.weapons.find((weapon) => weapon.slot === 0)?.definition ?? null;
+    }).toBe("ashen_edge");
+    const weapons = wire.view?.weapons ?? [];
+    const active = weapons.find((weapon) => weapon.slot === 0);
+    const inactive = weapons.find((weapon) => weapon.slot === 1);
+    if (!active) throw new Error("the accepted purchase did not publish the active weapon");
+    expect(wire.view?.activeWeaponSlot, "the purchase keeps the chosen active slot").toBe(0);
+    expect(active.damage, "the wire keeps the catalogue base damage").toBe(4);
+    expect(active.modifiers?.length, "exactly one pool modifier is installed").toBe(1);
+    const roll = active.modifiers?.[0] ?? "";
+    expect(["whetted_edge", "blade_focus"], `the roll "${roll}" must be a pool member`)
+      .toContain(roll);
+    expect(active.itemId, "the engine allocates a run-local item id").toBeGreaterThan(2);
+    expect(inactive, "the inactive slot keeps its weapon").toMatchObject({
+      definition: "wand", itemId: 2, modifiers: [],
+    });
+    expect(weapons, "the replacement leaves two weapon slots").toHaveLength(2);
+
+    // The HUD shows the engine's identity and the exact roll, only after the purchase.
+    const rollLabel = roll === "blade_focus"
+      ? "Blade focus (×3/2 damage)" : "Whetted edge (+1 damage)";
+    await expect(hud(page, "weapon")).toHaveText("Ashen edge");
+    await expect(hud(page, "weapon-item")).toHaveText(`Item ${active.itemId}`);
+    await expect(hud(page, "weapon-roll")).toHaveText(rollLabel);
+    await expect(hud(page, "weapons")).toContainText("Ashen edge");
+    await expect(hud(page, "weapons")).toContainText(rollLabel);
+
+    // The existing weapon controls still reach the untouched slot and back.
+    await page.keyboard.press("2");
+    await expect(hud(page, "weapon")).toHaveText("Wand");
+    await expect(hud(page, "weapon-item")).toHaveText("Item 2");
+    await expect(hud(page, "weapon-roll")).toHaveText("No modifier");
+    await page.keyboard.press("1");
+    await expect(hud(page, "weapon")).toHaveText("Ashen edge");
+    await expect(hud(page, "weapon-item")).toHaveText(`Item ${active.itemId}`);
+    await expect(hud(page, "weapon-roll")).toHaveText(rollLabel);
+
+    // Reconnect inside the shop window: the same run, floor, balance, item and roll come back
+    // from the server snapshot, and the bought offer stays withdrawn.
+    const runBefore = wire.view?.runId;
+    const floorBefore = wire.view?.floorId;
+    const sessionBefore = wire.view?.session;
+    await dropGameSocket(page);
+    await expect.poll(async () => {
+      await wire.pull(page);
+      return wire.view !== null && wire.view.session !== sessionBefore;
+    }, { timeout: 20_000 }).toBe(true);
+    await expect(hud(page, "status")).toHaveText("Connected");
+    expect(wire.view?.runId, "the reconnect keeps the run").toBe(runBefore);
+    expect(wire.view?.floorId, "the reconnect keeps the floor").toBe(floorBefore);
+    expect(wire.coins(), "the reconnect keeps the spent balance").toBe(afterPurchase);
+    expect(wire.view?.weapons.find((weapon) => weapon.slot === 0),
+      "the reconnect restores the same item and roll").toEqual(active);
+    expect(wire.offers(), "the reconnect does not resurrect the bought weapon")
+      .not.toContain("ashen_edge");
+    await expect(hud(page, "weapon-item")).toHaveText(`Item ${active.itemId}`);
+    await expect(hud(page, "weapon-roll")).toHaveText(rollLabel);
+    await expect(hud(page, "coins")).toHaveText(String(afterPurchase));
+
+    // Leave floor one: the item, its identity and its roll are carried by the player.
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline && wire.view?.floorId === floorBefore) {
+      await page.keyboard.press("Enter");
+      await sleep(150);
+      await wire.pull(page);
+    }
+    expect(wire.view?.floorId, "the exit leads to floor two").toBe(2);
+    expect(wire.view?.weapons.find((weapon) => weapon.slot === 0),
+      "the floor change keeps the item and the roll").toEqual(active);
+    expect(wire.view?.weapons.find((weapon) => weapon.slot === 1)).toMatchObject({
+      definition: "wand", itemId: 2, modifiers: [],
+    });
+    expect(wire.offers(), "the shop is empty outside its window").toEqual([]);
+
+    // ashen_edge's base 4 plus keen_edge 2 plus its one roll: whetted_edge adds 1 (7), while
+    // blade_focus multiplies before dividing ((4 + 2) * 3/2 = 9). The walk has to kill this boss
+    // anyway, so the measurement adds no detour and no second purchase.
+    const expected = roll === "blade_focus" ? 9 : 7;
+    const played = await play(page, wire);
+    expect(played.floorId, "the weapon run reaches floor two").toBe(2);
+    expect(played.phase, `the weapon run ended as ${played.phase}`).toMatch(/^(victory|defeat)$/);
+    expect(played.firstBossHit,
+      `the ${roll} hit removed ${played.firstBossHit}, expected ${expected}`).toBe(expected);
+    expect(played.firstBossHit, "the rolled weapon must beat the control blade").not.toBe(control);
+
+    // Both terminal phases offer Play again; the control hit and the coin farming spend health
+    // the reference walk does not, so the reset is what this route needs from here.
+    await expect(page.locator("#screen")).toBeVisible();
+    await page.getByRole("button", { name: "Play again" }).click();
+    await expect(hud(page, "phase")).toHaveText("Selection");
+    await chooseWanderer(page);
+    await wire.pull(page);
+    const nextRun = wire.view?.runId ?? null;
+    expect(nextRun, "the new run gets its own identity").not.toBe(runBefore);
+    expect(wire.view?.weapons.map((weapon) => weapon.definition),
+      "a new run restores the starting loadout").toEqual(["blade", "wand"]);
+    expect(wire.view?.weapons.map((weapon) => weapon.itemId),
+      "a new run restarts the item allocator").toEqual([1, 2]);
+    expect(wire.view?.weapons.every((weapon) => (weapon.modifiers ?? []).length === 0),
+      "a new run starts both weapons unrolled").toBe(true);
+    expect(wire.view?.activeWeaponSlot).toBe(0);
+    await expect(hud(page, "weapon")).toHaveText("Blade");
+    await expect(hud(page, "weapon-item")).toHaveText("Item 1");
+    await expect(hud(page, "weapon-roll")).toHaveText("No modifier");
     expect(errors).toEqual([]);
   });
 });

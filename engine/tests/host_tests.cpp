@@ -1033,6 +1033,7 @@ dcdc::ActorView expedition_actor(dcdc::Id id, dcdc::ActorKind kind, const char* 
 std::vector<dcdc::WeaponView> expedition_weapons() {
     dcdc::WeaponView blade;
     blade.slot = 0;
+    blade.item_id = 1;
     blade.definition = "blade";
     blade.kind = dcdc::WeaponKind::melee;
     blade.damage = 3;
@@ -1040,6 +1041,7 @@ std::vector<dcdc::WeaponView> expedition_weapons() {
     blade.cooldown_ticks = 12;
     dcdc::WeaponView wand;
     wand.slot = 1;
+    wand.item_id = 2;
     wand.definition = "wand";
     wand.kind = dcdc::WeaponKind::ranged;
     wand.damage = 2;
@@ -1131,6 +1133,36 @@ dcdc::GameView expedition_armor_bought(dcdc::Id tick) {
     view.shop_offers = {dcdc::ShopOfferView{"bandage", 4}, dcdc::ShopOfferView{"sharpen", 5},
                         dcdc::ShopOfferView{"hit_echo", 5}};
     view.armor = dcdc::ArmorView{3, "spiked_vest"};
+    return view;
+}
+
+// The weapon window: seven coins and every offer, the rolled weapon last. The carried view is
+// still on the ranged slot, so the purchase replaces slot 1 and keeps the blade in slot 0.
+dcdc::GameView expedition_weapon_window(dcdc::Id tick) {
+    dcdc::GameView view = expedition_boss_down(tick);
+    view.coins = 7;
+    view.shop_offers = {dcdc::ShopOfferView{"bandage", 4}, dcdc::ShopOfferView{"sharpen", 5},
+                        dcdc::ShopOfferView{"hit_echo", 5},
+                        dcdc::ShopOfferView{"spiked_vest", 6},
+                        dcdc::ShopOfferView{"ashen_edge", 6}};
+    return view;
+}
+
+// The same window after the engine accepted the weapon purchase: item 3 rolled blade_focus and
+// the active ranged slot now holds it, while the inactive blade is untouched.
+dcdc::GameView expedition_weapon_bought(dcdc::Id tick) {
+    dcdc::GameView view = expedition_weapon_window(tick);
+    view.coins = 1;
+    view.shop_offers = {dcdc::ShopOfferView{"bandage", 4}, dcdc::ShopOfferView{"sharpen", 5},
+                        dcdc::ShopOfferView{"hit_echo", 5},
+                        dcdc::ShopOfferView{"spiked_vest", 6}};
+    view.weapons[1].item_id = 3;
+    view.weapons[1].definition = "ashen_edge";
+    view.weapons[1].kind = dcdc::WeaponKind::melee;
+    view.weapons[1].damage = 4;
+    view.weapons[1].range = 1;
+    view.weapons[1].cooldown_ticks = 12;
+    view.weapons[1].modifiers = {"blade_focus"};
     return view;
 }
 
@@ -1382,6 +1414,25 @@ void run_v2_codec_tests(const Json& fixture) {
               fixture["armorBought"],
           "the armor purchase travels as the balance, the withdrawn offer and the equipped item");
 
+    dcdc::HostSession weapon_delivery = v2_session(5, 5);
+    weapon_delivery.last_sent = expedition_boss_down(13);
+    check(parse(dcdc::encode_delta_v2(weapon_delivery, expedition_weapon_bought(19), 6)) ==
+              fixture["weaponBought"],
+          "a weapon purchase replaces the whole array with item identity and the rolled modifier");
+
+    // An older v2 baseline without itemId/modifiers stays readable: an omitted weapons field
+    // keeps it, and the authoritative array later supplies both fields.
+    Json legacy_running = fixture["running"];
+    for (Json& weapon : legacy_running["weapons"]) {
+        weapon.erase("itemId");
+        weapon.erase("modifiers");
+    }
+    const auto legacy_weapon_applied = apply_reference_delta(legacy_running, fixture["attacked"]);
+    check(legacy_weapon_applied.has_value() &&
+              !(*legacy_weapon_applied)["weapons"][0].contains("itemId") &&
+              (*legacy_weapon_applied)["weapons"][0].contains("definition"),
+          "a legacy v2 baseline keeps its weapons when a delta omits the array");
+
     // Clearing is expressible even though this slice has no unequip path: a delta emits null.
     dcdc::HostSession clearing = v2_session(8, 7);
     clearing.last_sent = expedition_armor_bought(19);
@@ -1429,8 +1480,13 @@ void run_v2_codec_tests(const Json& fixture) {
     const Json v1_baseline = parse(dcdc::encode_snapshot(v2_session(1, 0), expedition_boss_down(13), 1));
     check(!v1_baseline.contains("coins") && !v1_baseline.contains("shopOffers") &&
               !v1_baseline.contains("armor") && !v1_baseline.contains("ability") &&
-              !v1_baseline.contains("ticksUntilAbility"),
-          "a v1 snapshot carries no economy, armor or ability fields even when the view has them");
+              !v1_baseline.contains("ticksUntilAbility") && !v1_baseline.contains("weapons") &&
+              !v1_baseline.contains("weapon"),
+          "a v1 snapshot carries no economy, armor, ability or weapon fields even when the view has them");
+    // v1 never gains the weapon item identity either: its snapshot has no weapons array at all.
+    const Json v1_weapon = parse(dcdc::encode_snapshot(v2_session(1, 0), expedition_weapon_bought(19), 2));
+    check(v1_weapon.is_object() && !v1_weapon.contains("weapons"),
+          "a v1 snapshot of a rolled weapon is byte-identical in shape to the first delivery");
     dcdc::HostSession v1_delivery = v2_session(5, 4);
     v1_delivery.last_sent = expedition_switched(10);
     const Json v1_delta = parse(dcdc::encode_delta(v1_delivery, expedition_boss_down(13), 5));

@@ -61,10 +61,14 @@ inline constexpr const char* kOfferHitEcho = "hit_echo";
 // The one body armor offer. Its id is the catalogue definition it equips, so the generic
 // buyOffer command needs no armor-specific command or inventory.
 inline constexpr const char* kOfferSpikedVest = "spiked_vest";
+// The one weapon offer. Its id is the catalogue weapon it buys into the active slot; the same
+// generic buyOffer command consumes one entry of the weapon's roll_pool.
+inline constexpr const char* kOfferAshenEdge = "ashen_edge";
 inline constexpr unsigned kBandagePrice = 4;
 inline constexpr unsigned kSharpenPrice = 5;
 inline constexpr unsigned kHitEchoPrice = 5;
 inline constexpr unsigned kSpikedVestPrice = 6;
+inline constexpr unsigned kAshenEdgePrice = 6;
 inline constexpr int kBandageHeal = 3;
 inline constexpr int kSharpenDamageBonus = 1;
 // The shop is open exactly while the exit is: the window after the first boss falls.

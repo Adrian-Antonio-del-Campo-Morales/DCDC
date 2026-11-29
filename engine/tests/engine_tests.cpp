@@ -177,7 +177,43 @@ std::string expect_catalogue_error(const std::string& directory, bool& threw) {
 void test_catalogue() {
     const dcdc::Catalogue catalogue = dcdc::load_catalogue(g_content_directory);
     CHECK_EQ(catalogue.actors.size(), static_cast<std::size_t>(4));
-    CHECK_EQ(catalogue.weapons.size(), static_cast<std::size_t>(2));
+    CHECK_EQ(catalogue.weapons.size(), static_cast<std::size_t>(3));
+
+    // The reference weapons keep their original definitions and no roll pool.
+    const auto blade = catalogue.weapons.find("blade");
+    CHECK(blade != catalogue.weapons.end());
+    if (blade != catalogue.weapons.end()) {
+        CHECK_EQ(blade->second.damage, 3);
+        CHECK(blade->second.roll_pool.empty());
+    }
+    const auto wand = catalogue.weapons.find("wand");
+    CHECK(wand != catalogue.weapons.end());
+    if (wand != catalogue.weapons.end()) {
+        CHECK_EQ(wand->second.damage, 2);
+        CHECK(wand->second.roll_pool.empty());
+    }
+
+    // The shipped purchasable weapon: base 4 and one of two rolled modifiers.
+    const auto ashen_edge = catalogue.weapons.find("ashen_edge");
+    CHECK(ashen_edge != catalogue.weapons.end());
+    if (ashen_edge != catalogue.weapons.end()) {
+        CHECK(ashen_edge->second.kind == dcdc::WeaponKind::melee);
+        CHECK_EQ(ashen_edge->second.damage, 4);
+        CHECK_EQ(ashen_edge->second.range, 1);
+        CHECK_EQ(ashen_edge->second.cooldown_ticks, 12u);
+        CHECK(ashen_edge->second.modifiers.empty());
+        CHECK_EQ(ashen_edge->second.roll_pool.size(), static_cast<std::size_t>(2));
+        if (ashen_edge->second.roll_pool.size() == 2) {
+            CHECK_EQ(ashen_edge->second.roll_pool[0], std::string("whetted_edge"));
+            CHECK_EQ(ashen_edge->second.roll_pool[1], std::string("blade_focus"));
+        }
+    }
+    const auto whetted = catalogue.modifiers.find("whetted_edge");
+    CHECK(whetted != catalogue.modifiers.end());
+    if (whetted != catalogue.modifiers.end()) {
+        CHECK(whetted->second.kind == dcdc::ModifierKind::flat);
+        CHECK_EQ(whetted->second.flat, 1);
+    }
     CHECK_EQ(catalogue.passives.size(), static_cast<std::size_t>(1));
     CHECK_EQ(catalogue.abilities.size(), static_cast<std::size_t>(1));
     CHECK_EQ(catalogue.upgrades.size(), static_cast<std::size_t>(1));
@@ -617,6 +653,37 @@ void test_invalid_catalogue_is_rejected() {
     const std::string armor_bounds = expect_catalogue_error(directory, threw);
     CHECK(threw);
     CHECK(armor_bounds.find("at most 8") != std::string::npos);
+
+    // A weapon roll pool is resolved, bounded and duplicate-free.
+    write_text(path, std::string("{\"weapons\":[{\"id\":\"ashen_edge\",\"kind\":\"melee\","
+                                     "\"damage\":4,\"range\":1,\"cooldown_ticks\":12,"
+                                     "\"roll_pool\":[\"missing_edge\"]}],\"actors\":") +
+                         valid_actor + "}");
+    threw = false;
+    const std::string unknown_roll = expect_catalogue_error(directory, threw);
+    CHECK(threw);
+    CHECK(unknown_roll.find("missing_edge") != std::string::npos);
+
+    write_text(path, std::string("{\"weapons\":[{\"id\":\"ashen_edge\",\"kind\":\"melee\","
+                                     "\"damage\":4,\"range\":1,\"cooldown_ticks\":12,"
+                                     "\"roll_pool\":[]}],\"actors\":") +
+                         valid_actor + "}");
+    threw = false;
+    const std::string empty_roll = expect_catalogue_error(directory, threw);
+    CHECK(threw);
+    CHECK(empty_roll.find("at least one") != std::string::npos);
+
+    write_text(path, std::string("{\"modifiers\":[{\"id\":\"whetted_edge\",\"kind\":\"flat\","
+                                     "\"flat\":1}],"
+                                     "\"weapons\":[{\"id\":\"ashen_edge\",\"kind\":\"melee\","
+                                     "\"damage\":4,\"range\":1,\"cooldown_ticks\":12,"
+                                     "\"roll_pool\":[\"whetted_edge\",\"whetted_edge\"]}],"
+                                     "\"actors\":") +
+                         valid_actor + "}");
+    threw = false;
+    const std::string duplicate_roll = expect_catalogue_error(directory, threw);
+    CHECK(threw);
+    CHECK(duplicate_roll.find("duplicate modifier") != std::string::npos);
 
     // An ability reference must resolve, an ability id is unique, and its bounds are checked.
     write_text(path, "{" + blade +
@@ -1238,6 +1305,7 @@ void test_exit_requires_boss_and_carries_player() {
 // Defined with the profile fixtures further down; the economy checks walk the same arena.
 std::vector<dcdc::Floor> boss_arena();
 std::vector<dcdc::Floor> armor_arena();
+std::vector<dcdc::Floor> weapon_arena();
 void clear_boss_floor(dcdc::Simulation& simulation);
 
 std::optional<unsigned> offer_price(const dcdc::GameView& view, const std::string& id) {
@@ -1333,7 +1401,8 @@ void test_shop_sells_bandage_and_sharpen_once() {
     CHECK_EQ(opened.coins, 5u);
     CHECK(opened.player_health < 10); // the warden hit the player while it died
     CHECK(offers_are(opened,
-                     {{"bandage", 4}, {"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6}}));
+                     {{"bandage", 4}, {"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6},
+                      {"ashen_edge", 6}}));
 
     // Bandage costs four and heals three, never above the starting maximum.
     simulation->step({dcdc::BuyOffer{"bandage"}});
@@ -1341,7 +1410,8 @@ void test_shop_sells_bandage_and_sharpen_once() {
     CHECK_EQ(healed.coins, 1u);
     CHECK_EQ(healed.player_health, std::min(10, opened.player_health + 3));
     // The bought offer is withdrawn; the rest stays offered although one coin cannot buy them.
-    CHECK(offers_are(healed, {{"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6}}));
+    CHECK(offers_are(healed,
+                     {{"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6}, {"ashen_edge", 6}}));
     CHECK(offer_price(healed, "bandage") == std::nullopt);
 
     // Unaffordable, already-bought and unknown offers change nothing.
@@ -1352,7 +1422,8 @@ void test_shop_sells_bandage_and_sharpen_once() {
     const dcdc::GameView refused = simulation->view();
     CHECK_EQ(refused.coins, 1u);
     CHECK_EQ(refused.player_health, healed.player_health);
-    CHECK(offers_are(refused, {{"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6}}));
+    CHECK(offers_are(refused,
+                     {{"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6}, {"ashen_edge", 6}}));
 }
 
 void test_sharpen_adds_one_damage_for_the_rest_of_the_run() {
@@ -1374,12 +1445,13 @@ void test_sharpen_adds_one_damage_for_the_rest_of_the_run() {
     CHECK_EQ(bought.coins, 0u);
     // Sharpen is withdrawn; the missing-health bandage and the run-wide echo remain listed
     // but unaffordable.
-    CHECK(offers_are(bought, {{"bandage", 4}, {"hit_echo", 5}, {"spiked_vest", 6}}));
+    CHECK(offers_are(bought,
+                     {{"bandage", 4}, {"hit_echo", 5}, {"spiked_vest", 6}, {"ashen_edge", 6}}));
     // Each offer is bought once per shop: a repeat is a no-op, even if coins were there.
     simulation->step({dcdc::BuyOffer{"sharpen"}});
     CHECK_EQ(simulation->view().coins, 0u);
     CHECK(offers_are(simulation->view(),
-                     {{"bandage", 4}, {"hit_echo", 5}, {"spiked_vest", 6}}));
+                     {{"bandage", 4}, {"hit_echo", 5}, {"spiked_vest", 6}, {"ashen_edge", 6}}));
 
     simulation->step({dcdc::AdvanceFloor{}});
     simulation->step({dcdc::AttackAt{1, 0}});
@@ -1401,17 +1473,19 @@ void test_hit_echo_is_bought_once_per_run_and_carries_across_floors() {
     const dcdc::GameView opened = simulation->view();
     CHECK_EQ(opened.coins, 5u);
     CHECK(offers_are(opened,
-                     {{"bandage", 4}, {"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6}}));
+                     {{"bandage", 4}, {"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6},
+                      {"ashen_edge", 6}}));
 
     simulation->step({dcdc::BuyOffer{"hit_echo"}});
     const dcdc::GameView bought = simulation->view();
     CHECK_EQ(bought.coins, 0u); // price five, exactly the boss purse
-    CHECK(offers_are(bought, {{"bandage", 4}, {"sharpen", 5}, {"spiked_vest", 6}}));
+    CHECK(offers_are(bought,
+                     {{"bandage", 4}, {"sharpen", 5}, {"spiked_vest", 6}, {"ashen_edge", 6}}));
     // A repeat purchase is invalid and spends nothing.
     simulation->step({dcdc::BuyOffer{"hit_echo"}});
     CHECK_EQ(simulation->view().coins, 0u);
     CHECK(offers_are(simulation->view(),
-                     {{"bandage", 4}, {"sharpen", 5}, {"spiked_vest", 6}}));
+                     {{"bandage", 4}, {"sharpen", 5}, {"spiked_vest", 6}, {"ashen_edge", 6}}));
 
     simulation->step({dcdc::AdvanceFloor{}});
     // The bought echo is never sold twice: the next window does not list it.
@@ -1509,7 +1583,8 @@ void test_spiked_vest_is_bought_once_and_carries_across_floors() {
     const dcdc::GameView opened = simulation->view();
     CHECK_EQ(opened.coins, 7u); // sentinel 2 + boss 5
     CHECK(offers_are(opened,
-                     {{"bandage", 4}, {"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6}}));
+                     {{"bandage", 4}, {"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6},
+                      {"ashen_edge", 6}}));
 
     simulation->step({dcdc::BuyOffer{"spiked_vest"}});
     const dcdc::GameView bought = simulation->view();
@@ -1520,7 +1595,8 @@ void test_spiked_vest_is_bought_once_and_carries_across_floors() {
         CHECK_EQ(bought.armor->definition, std::string("spiked_vest"));
     }
     // The bought offer leaves the window and the body slot makes a repeat impossible.
-    CHECK(offers_are(bought, {{"bandage", 4}, {"sharpen", 5}, {"hit_echo", 5}}));
+    CHECK(offers_are(bought,
+                     {{"bandage", 4}, {"sharpen", 5}, {"hit_echo", 5}, {"ashen_edge", 6}}));
     simulation->step({dcdc::BuyOffer{"spiked_vest"}});
     CHECK_EQ(simulation->view().coins, 1u);
     CHECK(simulation->view().armor.has_value());
@@ -1599,6 +1675,236 @@ void test_spiked_vest_identities_are_stable() {
     CHECK_EQ(run.loadout.armor->id, armor_item);
     CHECK_EQ(run.loadout.armor->modifier_instances.front().instance_id, effect_instance);
     CHECK(run.next_effect_id > effect_instance); // the allocator never reuses an instance ID
+}
+
+// --- Rolled weapon: ashen_edge -------------------------------------------------------
+
+// The roll is locked: the same seed and item ID always select the same pool entry, and the
+// shipped vectors cover both entries. These values are documented in the weapon contract.
+void test_weapon_roll_vectors_are_locked() {
+    CHECK_EQ(dcdc::roll_modifier_index(1, 3, 2), static_cast<std::size_t>(1)); // blade_focus
+    CHECK_EQ(dcdc::roll_modifier_index(4, 3, 2), static_cast<std::size_t>(0)); // whetted_edge
+    CHECK_EQ(dcdc::roll_modifier_index(1, 4, 2), static_cast<std::size_t>(0));
+    CHECK_EQ(dcdc::roll_modifier_index(2, 4, 2), static_cast<std::size_t>(1));
+    CHECK_EQ(dcdc::roll_modifier_index(1, 3, 4), static_cast<std::size_t>(3));
+    CHECK_EQ(dcdc::roll_modifier_index(1, 3, 2), dcdc::roll_modifier_index(1, 3, 2));
+}
+
+// The purchase replaces only the active slot, keeps the other slot and the selected index,
+// publishes the item identity with its rolled modifier, and cannot happen twice.
+void test_ashen_edge_replaces_only_the_active_slot() {
+    const auto simulation = arena_simulation(armor_arena(), "", 1);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    simulation->step({dcdc::SelectWeapon{1}}); // the slot choice is the whole interaction
+    CHECK(offer_price(simulation->view(), "ashen_edge") == std::nullopt); // shop shut
+    simulation->step({dcdc::BuyOffer{"ashen_edge"}});
+    CHECK_EQ(simulation->view().coins, 0u);
+
+    clear_boss_floor(*simulation);
+    const dcdc::GameView opened = simulation->view();
+    CHECK_EQ(opened.coins, 7u); // sentinel 2 + boss 5
+    CHECK(offer_price(opened, "ashen_edge") == 6u);
+    simulation->step({dcdc::BuyOffer{"ashen_edge"}});
+    const dcdc::GameView bought = simulation->view();
+    CHECK_EQ(bought.coins, 1u);
+    CHECK_EQ(bought.active_weapon_slot, 1);
+    CHECK_EQ(bought.weapons.size(), static_cast<std::size_t>(2));
+    if (bought.weapons.size() == 2) {
+        CHECK_EQ(bought.weapons[0].definition, std::string("blade")); // inactive slot kept
+        CHECK_EQ(bought.weapons[0].item_id, 1u);
+        CHECK(bought.weapons[0].modifiers.empty());
+        CHECK_EQ(bought.weapons[1].definition, std::string("ashen_edge"));
+        CHECK_EQ(bought.weapons[1].item_id, 3u); // after blade 1 and wand 2
+        CHECK_EQ(bought.weapons[1].damage, 4);
+        CHECK(bought.weapons[1].kind == dcdc::WeaponKind::melee);
+        CHECK_EQ(bought.weapons[1].range, 1);
+        CHECK_EQ(bought.weapons[1].cooldown_ticks, 12u);
+        CHECK_EQ(bought.weapons[1].modifiers.size(), static_cast<std::size_t>(1));
+        if (!bought.weapons[1].modifiers.empty()) {
+            CHECK_EQ(bought.weapons[1].modifiers.front(), std::string("blade_focus"));
+        }
+    }
+    // The held definition withdraws the offer; a repeat spends nothing and changes nothing.
+    CHECK(offer_price(bought, "ashen_edge") == std::nullopt);
+    simulation->step({dcdc::BuyOffer{"ashen_edge"}});
+    CHECK_EQ(simulation->view().coins, 1u);
+    CHECK_EQ(simulation->view().active_weapon_slot, 1);
+}
+
+// Flat sources add before the rolled multiplier: passive 2 + sharpen 1 + armor 1 + profile 1
+// join base 4 to 9, then blade_focus (3/2) makes 13. The replaced blade contributes nothing,
+// and both bought items keep their identities across floors.
+void test_ashen_edge_flat_sources_apply_before_the_rolled_multiplier() {
+    remove_profile();
+    dcdc::commit_reward(kProfilePath,
+                        dcdc::RewardGrant{"older-run", 1, dcdc::RewardKind::upgrade, "vigor"});
+    dcdc::SimulationConfig config = expedition_config(g_content_directory, 1, 1);
+    config.profile_path = kProfilePath;
+    config.floors = 5;
+    const auto simulation = dcdc::make_arena_simulation(config, weapon_arena());
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+
+    clear_boss_floor(*simulation);                      // floor 1: 7 coins
+    simulation->step({dcdc::BuyOffer{"sharpen"}});      // 2 coins, +1 flat for the run
+    simulation->step({dcdc::AdvanceFloor{}});
+
+    clear_boss_floor(*simulation);                      // floor 2: 7 coins
+    simulation->step({dcdc::BuyOffer{"ashen_edge"}});   // item 3, seed 1 -> blade_focus
+    simulation->step({dcdc::AdvanceFloor{}});
+
+    clear_boss_floor(*simulation);                      // floor 3: 6 coins
+    simulation->step({dcdc::BuyOffer{"spiked_vest"}});  // item 4, +1 flat
+    simulation->step({dcdc::AdvanceFloor{}});
+
+    clear_boss_floor(*simulation);                      // floor 4: 5 coins, unused
+    simulation->step({dcdc::AdvanceFloor{}});           // floor 5 keeps the warden alive
+
+    const dcdc::GameView armed = simulation->view();
+    CHECK_EQ(armed.floor_id.value_or(0), dcdc::Id{5});
+    CHECK_EQ(armed.coins, 5u);
+    CHECK(armed.armor.has_value());
+    if (armed.armor) CHECK_EQ(armed.armor->item_id, 4u);
+    CHECK_EQ(armed.weapons.size(), static_cast<std::size_t>(2));
+    if (armed.weapons.size() == 2) {
+        CHECK_EQ(armed.weapons[0].definition, std::string("ashen_edge"));
+        CHECK_EQ(armed.weapons[0].item_id, 3u);
+        CHECK_EQ(armed.weapons[1].definition, std::string("wand"));
+    }
+
+    simulation->step({dcdc::AttackAt{1, 0}});
+    // 4 + keen_edge 2 + sharpen 1 + spiked_plate 1 + vigor 1 = 9, then 9 * 3 / 2 = 13.
+    CHECK_EQ(boss_hp(simulation->view()), 3);
+    remove_profile();
+}
+
+// Every rejection leaves the balance, both allocators and the loadout untouched. A catalogue
+// weapon without a roll pool cannot honour the offer and is not even listed.
+void test_ashen_edge_rejections_allocate_nothing() {
+    const dcdc::Catalogue catalogue = dcdc::load_catalogue(g_content_directory);
+    const std::vector<dcdc::Floor> floors = armor_arena();
+    auto fresh = [&catalogue, &floors]() {
+        dcdc::Run run = dcdc::start_run(1, 1, catalogue.actors.at("wanderer"), catalogue,
+                                        floors.front(), 2);
+        run.floor_cleared = true;
+        return run;
+    };
+
+    // Closed window.
+    {
+        dcdc::Run run = fresh();
+        run.floor_cleared = false;
+        run.coins = 6;
+        CHECK(!dcdc::buy_offer(run, catalogue, "ashen_edge"));
+        CHECK_EQ(run.coins, 6u);
+        CHECK_EQ(run.next_item_id, 3u);
+        CHECK_EQ(run.next_effect_id, 1u);
+    }
+    // Short balance.
+    {
+        dcdc::Run run = fresh();
+        run.coins = 5;
+        CHECK(!dcdc::buy_offer(run, catalogue, "ashen_edge"));
+        CHECK_EQ(run.coins, 5u);
+        CHECK_EQ(run.next_item_id, 3u);
+        CHECK_EQ(run.next_effect_id, 1u);
+        CHECK_EQ(run.loadout.weapons[0]->definition, std::string("blade"));
+    }
+    // Replacing an empty active slot is not a purchase.
+    {
+        dcdc::Run run = fresh();
+        run.coins = 6;
+        run.loadout.weapons[run.loadout.active_slot].reset();
+        CHECK(!dcdc::buy_offer(run, catalogue, "ashen_edge"));
+        CHECK_EQ(run.coins, 6u);
+        CHECK_EQ(run.next_item_id, 3u);
+        CHECK_EQ(run.next_effect_id, 1u);
+    }
+    // Without a live player the offer is hidden, not merely refused.
+    {
+        dcdc::Run run = fresh();
+        run.coins = 6;
+        run.world.entities.erase(run.player_id);
+        std::vector<dcdc::ShopOfferView> offers;
+        dcdc::describe_shop(run, catalogue, offers);
+        for (const dcdc::ShopOfferView& offer : offers) {
+            CHECK(offer.id != std::string("ashen_edge"));
+        }
+        CHECK(!dcdc::buy_offer(run, catalogue, "ashen_edge"));
+        CHECK_EQ(run.coins, 6u);
+        CHECK_EQ(run.next_item_id, 3u);
+        CHECK_EQ(run.next_effect_id, 1u);
+    }
+    // A weapon without a roll pool is neither offered nor sold as a rolled weapon.
+    {
+        dcdc::Catalogue bare = catalogue;
+        bare.weapons.at("ashen_edge").roll_pool.clear();
+        dcdc::Run run = fresh();
+        run.coins = 6;
+        std::vector<dcdc::ShopOfferView> offers;
+        dcdc::describe_shop(run, bare, offers);
+        for (const dcdc::ShopOfferView& offer : offers) {
+            CHECK(offer.id != std::string("ashen_edge"));
+        }
+        CHECK(!dcdc::buy_offer(run, bare, "ashen_edge"));
+        CHECK_EQ(run.coins, 6u);
+        CHECK_EQ(run.next_item_id, 3u);
+        CHECK_EQ(run.next_effect_id, 1u);
+    }
+    // An accepted purchase takes exactly one item and one effect ID; a repeat is refused and
+    // the carried item keeps both identities across the floor change.
+    {
+        dcdc::Run run = fresh();
+        run.coins = 6;
+        CHECK(dcdc::buy_offer(run, catalogue, "ashen_edge"));
+        CHECK_EQ(run.coins, 0u);
+        CHECK_EQ(run.next_item_id, 4u);
+        CHECK_EQ(run.next_effect_id, 2u); // the starting build installs no effect
+        CHECK_EQ(run.loadout.weapons[0]->id, 3u);
+        CHECK_EQ(run.loadout.weapons[0]->modifier_instances.size(), static_cast<std::size_t>(1));
+        const dcdc::Id item = run.loadout.weapons[0]->id;
+        const dcdc::Id effect = run.loadout.weapons[0]->modifier_instances.at(0).instance_id;
+        CHECK(!dcdc::buy_offer(run, catalogue, "ashen_edge"));
+        CHECK_EQ(run.coins, 0u);
+        CHECK_EQ(run.next_item_id, 4u);
+        CHECK_EQ(run.next_effect_id, 2u);
+        CHECK_EQ(run.loadout.weapons[0]->id, item);
+        CHECK_EQ(run.loadout.weapons[0]->modifier_instances.at(0).instance_id, effect);
+
+        dcdc::advance_floor(run, catalogue, floors.back());
+        CHECK_EQ(run.loadout.weapons[0]->id, item);
+        CHECK_EQ(run.loadout.weapons[0]->modifiers.size(), static_cast<std::size_t>(1));
+        if (!run.loadout.weapons[0]->modifiers.empty()) {
+            // The stored roll travels with the item: describing or changing floors never rerolls.
+            CHECK_EQ(run.loadout.weapons[0]->modifiers.front(), std::string("blade_focus"));
+        }
+        CHECK_EQ(run.loadout.weapons[0]->modifier_instances.at(0).instance_id, effect);
+        CHECK_EQ(run.loadout.weapons[1]->definition, std::string("wand"));
+    }
+}
+
+// A new run restores the starting loadout, item IDs and the offer.
+void test_ashen_edge_resets_with_a_new_run() {
+    const auto simulation = arena_simulation(armor_arena(), "", 1);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    clear_boss_floor(*simulation);
+    simulation->step({dcdc::BuyOffer{"ashen_edge"}});
+    CHECK_EQ(simulation->view().weapons.at(0).definition, std::string("ashen_edge"));
+    simulation->step({dcdc::AdvanceFloor{}});
+    clear_boss_floor(*simulation);
+    CHECK(simulation->view().phase == dcdc::Phase::victory);
+
+    simulation->step({dcdc::ReturnToSelection{}});
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    const dcdc::GameView fresh = simulation->view();
+    CHECK_EQ(fresh.weapons.size(), static_cast<std::size_t>(2));
+    if (fresh.weapons.size() == 2) {
+        CHECK_EQ(fresh.weapons[0].definition, std::string("blade"));
+        CHECK_EQ(fresh.weapons[0].item_id, 1u);
+        CHECK_EQ(fresh.weapons[1].definition, std::string("wand"));
+        CHECK_EQ(fresh.weapons[1].item_id, 2u);
+    }
+    clear_boss_floor(*simulation);
+    CHECK(offer_price(simulation->view(), "ashen_edge") == 6u);
 }
 
 // Without a live player the echo is hidden from the window and a purchase spends nothing.
@@ -1862,6 +2168,20 @@ std::vector<dcdc::Floor> armor_arena() {
                         dcdc::Spawn{"warden", dcdc::Tile{3, 1}, true}}),
             make_arena({"#####", "#...#", "#####"}, {1, 1}, {3, 1},
                        {dcdc::Spawn{"warden", dcdc::Tile{2, 1}, true}})};
+}
+
+// Five floors for the damage-order proof: floor one pays seven coins, each later boss five,
+// and the final floor holds a warden next to the entry. The sentinel bosses die in one hit, so
+// the route needs no healing and cannot be decided by enemy damage.
+std::vector<dcdc::Floor> weapon_arena() {
+    const std::vector<std::string> rows{"#####", "#...#", "#####"};
+    return {make_arena({"######", "#....#", "######"}, {1, 1}, {4, 1},
+                       {dcdc::Spawn{"sentinel", dcdc::Tile{2, 1}},
+                        dcdc::Spawn{"sentinel", dcdc::Tile{3, 1}, true}}),
+            make_arena(rows, {1, 1}, {3, 1}, {dcdc::Spawn{"sentinel", dcdc::Tile{2, 1}, true}}),
+            make_arena(rows, {1, 1}, {3, 1}, {dcdc::Spawn{"sentinel", dcdc::Tile{2, 1}, true}}),
+            make_arena(rows, {1, 1}, {3, 1}, {dcdc::Spawn{"sentinel", dcdc::Tile{2, 1}, true}}),
+            make_arena(rows, {1, 1}, {3, 1}, {dcdc::Spawn{"warden", dcdc::Tile{2, 1}, true}})};
 }
 
 // Attack the adjacent boss of the current floor until it dies or the run ends.
@@ -2317,13 +2637,15 @@ void test_five_floor_arena_lifecycle() {
         CHECK_EQ(view.coins, coins_before + 5);
         // Full health hides the bandage, so the window is sharpen, the run-wide echo and
         // the unaffordable body armor (availability never depends on the balance).
-        CHECK(offers_are(view, {{"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6}}));
+        CHECK(offers_are(view,
+                         {{"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6}, {"ashen_edge", 6}}));
 
         // The real shop: five coins buy the sharpen and withdraw it from this window only.
         simulation->step({dcdc::BuyOffer{"sharpen"}});
         view = simulation->view();
         CHECK_EQ(view.coins, coins_before);
-        CHECK(offers_are(view, {{"hit_echo", 5}, {"spiked_vest", 6}}));
+        CHECK(offers_are(view,
+                         {{"hit_echo", 5}, {"spiked_vest", 6}, {"ashen_edge", 6}}));
         ++sharpen_bought;
         simulation->step({dcdc::BuyOffer{"sharpen"}}); // a spent offer cannot be bought twice
         CHECK_EQ(simulation->view().coins, coins_before);
@@ -2702,6 +3024,11 @@ int main(int argc, char** argv) {
         test_spiked_vest_is_bought_once_and_carries_across_floors();
         test_spiked_vest_resets_with_a_new_run();
         test_spiked_vest_identities_are_stable();
+        test_weapon_roll_vectors_are_locked();
+        test_ashen_edge_replaces_only_the_active_slot();
+        test_ashen_edge_flat_sources_apply_before_the_rolled_multiplier();
+        test_ashen_edge_rejections_allocate_nothing();
+        test_ashen_edge_resets_with_a_new_run();
         test_ability_targets_are_live_and_ordered();
         test_ability_damages_radius_two_with_fixed_damage();
         test_ability_cooldown_is_independent_and_resets();

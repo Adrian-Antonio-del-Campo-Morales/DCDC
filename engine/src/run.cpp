@@ -233,6 +233,15 @@ void describe_shop(const Run& run, const Catalogue& catalogue, std::vector<ShopO
         run.world.entities.find(run.player_id) != run.world.entities.end() && !run.loadout.armor) {
         offers.push_back(ShopOfferView{kOfferSpikedVest, kSpikedVestPrice});
     }
+    // The weapon offer replaces the active slot once per run. The definition held in any slot
+    // is the authority, so the other slot keeps its weapon and no purchase flag is needed. A
+    // catalogue weapon without a roll pool cannot honour the offer and is not listed.
+    const WeaponDefinition* ashen_edge = find_weapon(catalogue, kOfferAshenEdge);
+    if (ashen_edge != nullptr && !ashen_edge->roll_pool.empty() &&
+        run.world.entities.find(run.player_id) != run.world.entities.end() &&
+        !loadout_has_weapon(run.loadout, kOfferAshenEdge)) {
+        offers.push_back(ShopOfferView{kOfferAshenEdge, kAshenEdgePrice});
+    }
 }
 
 bool buy_offer(Run& run, const Catalogue& catalogue, const std::string& offer) {
@@ -274,9 +283,36 @@ bool buy_offer(Run& run, const Catalogue& catalogue, const std::string& offer) {
         install_modifiers(catalogue, run.player_id, run.loadout.armor->modifiers,
                           run.next_effect_id, run.loadout.armor->modifier_instances);
         ++run.next_item_id;
-    } else {
+    } else if (offer == kOfferAshenEdge) {
+        // Buy one weapon into the ACTIVE slot only. The roll is resolved here, exactly once,
+        // from the run seed and the allocated item ID, and the item keeps it for the run. Every
+        // rejection happens before an item or effect ID is allocated.
+        const WeaponDefinition* weapon = find_weapon(catalogue, kOfferAshenEdge);
+        const unsigned slot = run.loadout.active_slot;
+        if (weapon == nullptr || weapon->roll_pool.empty() ||
+            run.world.entities.find(run.player_id) == run.world.entities.end() ||
+            weapon_at(run.loadout, slot) == nullptr) {
+            return false;
+        }
+        Item item;
+        item.id = run.next_item_id;
+        item.definition = weapon->id;
+        const std::size_t rolled =
+            roll_modifier_index(run.seed, item.id, weapon->roll_pool.size());
+        item.modifiers = {weapon->roll_pool[rolled]};
+        const Id item_id = item.id;
+        // Replacing the slot drops the previous weapon with its installed instances; the new
+        // item installs its one rolled modifier once, owned by the item ID.
+        if (!replace_weapon(run.loadout, slot, std::move(item))) return false;
+        Item& installed = *run.loadout.weapons[slot];
+        install_modifiers(catalogue, item_id, installed.modifiers, run.next_effect_id,
+                          installed.modifier_instances);
+        ++run.next_item_id;
+    } else if (offer == kOfferSharpen) {
         // "sharpen" adds one damage to every player weapon hit for the rest of the run.
         run.weapon_damage_bonus += kSharpenDamageBonus;
+    } else {
+        return false;
     }
 
     run.coins -= available->price;
@@ -305,11 +341,13 @@ GameView describe_run(const Run& run, const Catalogue& catalogue, Id tick,
         if (weapon == nullptr) continue;
         WeaponView entry;
         entry.slot = slot;
+        entry.item_id = item->id;
         entry.definition = weapon->id;
         entry.kind = weapon->kind;
         entry.damage = weapon->damage;
         entry.range = weapon->range;
         entry.cooldown_ticks = weapon->cooldown_ticks;
+        entry.modifiers = item->modifiers;
         view.weapons.push_back(entry);
     }
 

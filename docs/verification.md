@@ -159,6 +159,53 @@ claim; abort-on-content-failure mid-ability and a multi-target `hit_echo` count 
 native tests only; the browser check reads HUD text and disabled states, and the canvas is
 unchanged by this slice; no 10,000-floor campaign, benchmark or manual visual review was run.
 
+### Rolled weapon slice (uncommitted working tree)
+
+One purchasable weapon, `ashen_edge` (melee, catalogue base 4, price 6), is implemented on top of
+HEAD `9389107` and is unstaged. Buying it replaces the weapon in the active slot with exactly one
+modifier rolled once inside the accepted purchase from the shipped pool
+`["whetted_edge", "blade_focus"]`; the roll is
+`splitmix64(run.seed ^ 0x4C4F4F54 ^ item_id) % pool_size`, fixed for the run and never evaluated
+for an offer, a preview, a reconnect or a view. Every v2 `weapons[]` entry carries the item's
+run-local `itemId` and its `modifiers`; the shop says only that the modifier is randomly one of
+two. The starting loadout stays items 1 and 2, unrolled. Reports:
+`.git/weapon-native-report.txt` (core), `.git/weapon-core-ready.txt` (frozen host),
+`.git/weapon-ui-ready.txt` (UI and scripted checks) and `.git/weapon-browser-report.txt` (browser).
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Core suite | `build/weapon-core/dcdc_engine_tests.exe --skip-generation-campaign` | exit 0, "all checks passed"; the generation campaign was skipped by flag |
+| Native CTest suites | `ctest --test-dir build/weapon-core --output-on-failure -E '^dcdc_engine_tests$'` | 8/8 passed in 41.91 s, 0 failed (raw output `.git/weapon-final-native.log`) |
+| Scripted frontend suite | `npm --prefix frontend test` | 29/29 passed in 13.2 s with retries 0, as reported in `.git/weapon-ui-ready.txt`; not rerun because `frontend/src` did not change in this pass; sandbox only |
+| Frontend typecheck | `npm --prefix frontend run typecheck` | exit 0 with the eighth route added (`.git/weapon-browser-typecheck.log`) |
+| Eight-route browser attempt | `DCDC_HOST_EXE=<repo>/build/weapon-core/dcdc_host.exe DCDC_EXPEDITION_PORT=8791 npm --prefix frontend run test:expedition -- --retries 0` | 8/8 passed in 1.1 m, 0 failed, retries 0, exit 0 (`.git/weapon-browser-run.log`); each route 5.8 to 16.3 s |
+| Frontend production build | `npm --prefix frontend run build` | exit 0, `tsc --noEmit` clean, Vite 7.3.8, 11 modules (`.git/weapon-browser-build.log`) |
+| Isolated rolled-weapon route | `-g "ashen_edge"` with the same command | Not needed: the eighth route passed inside the single full attempt |
+
+The eighth real-host route (`frontend/tests/expedition-native.spec.ts`) passed inside the one
+full attempt, in 6.6 s. Against the engine's own publications it asserted: the starting loadout
+as items 1 and 2 with empty `modifiers`; a 5-damage blade control hit on the floor-one boss
+(blade 3 plus `keen_edge` 2, observed `boss 16 -> 11`); the `ashen_edge` offer listed last at a
+published price of 6 and describing one of two modifiers without previewing either; the purchase
+through the existing `buyOffer` command; the active slot holding the new definition with base
+`damage` 4, the engine-allocated `itemId` (3) and exactly one pool modifier (`blade_focus` in
+this seed-2 run), while the inactive wand kept item 2 and no modifier; the HUD showing that
+published identity and `Blade focus (×3/2 damage)` only after the purchase; a reconnect restoring
+the same run, balance, item and roll; a floor change keeping both; one floor-two boss hit of
+exactly 9 ((4 + `keen_edge` 2) × 3/2), with no other bonus bought; the terminal phase followed by
+`Play again` and a new run whose items 1 and 2 are unrolled again. Host identity:
+`build/weapon-core/dcdc_host.exe`, sha256
+`728d5361067e8184bdc14fb6a873e8cff55844f324c52e6bd523ab6330cb3c04`.
+
+Engine versus double: the scripted suite's five browser checks and one unit check run against
+`tests/test-peer.ts` over `tests/host-sim.ts`, which reimplements the roll and the once-per-run
+rule; they prove wire decoding, HUD text and reset handling only and are not evidence of the
+engine's rule. The real-host route reads `itemId` and `modifiers` from the engine snapshot and
+measures the damage the engine applies, so it is the proof of the authority. The seed-2 browser
+run rolled `blade_focus` and measured its 9; the `whetted_edge` 7-damage branch is covered by the
+native locked vector (seed 4/item 3) and the scripted double, not by this browser attempt, since
+one seed produces one roll.
+
 ### Performance
 
 One comparable pair on the 100-actor synthetic fixture (seed `20261128`, 1,000 measured ticks,
@@ -183,28 +230,31 @@ summary statistic for the Performance criterion are still to be decided.
 | Playable characters | 2 (`wanderer`, `vanguard`) | `wanderer` is always selectable; `vanguard` is gated by the profile unlock a victory commits. The browser route proves locked selection, victory unlock, restart selection, 14 HP, blade only, no passive and a 4-damage hit |
 | Distinct regular enemies | 1 (`sentinel`) | native and browser combat tests |
 | Floor bosses | 1 (`warden`) | serves as the boss on every configured floor |
-| Weapons | 2 (`blade`, `wand`) | native and browser attack tests |
+| Weapons | 3 (`blade`, `wand`, `ashen_edge`) | the two starting weapons have native and browser attack tests; `ashen_edge` is bought, rolled, carried and reset in the eighth real-host route (9-damage `blade_focus` hit observed) and in the scripted checks |
+| Rolled item modifiers | 1 item (`ashen_edge`: one of `whetted_edge` or `blade_focus`) | engine-side roll with locked native vectors; the real-host browser route measured the `blade_focus` branch, the scripted double covers both wire shapes, and `whetted_edge` has the native vector only |
 | Passives | 1 (`keen_edge`) | native damage tests |
 | Permanent upgrades | 1 (`vigor`) | SQLite ledger, restart route |
 | Character unlocks | 1 (`vanguard`) | profile victory commits it at ordinal 2 on the same run key as `vigor`; reused ledger, no schema change; native report and browser restart route |
 | Floors per expedition | 2 to 5, boss on each | five-floor browser route |
-| Shop offers | bandage 4, sharpen 5, hit echo 5, spiked vest 6 | echo and the body armor are real once-per-run purchases, carried across floors and reset by a new run |
+| Shop offers | bandage 4, sharpen 5, hit echo 5, spiked vest 6, ashen_edge 6 | echo, the body armor and the rolled weapon are real once-per-run purchases, carried across floors and reset by a new run |
 | Pieces of armor | 1 (`spiked_vest`) | core purchase, damage, floor-carry and new-run reset checks reported in `.git/armor-native-report.txt`; real browser route passes in the 6/6 run below |
 | Active abilities | 1 (`sunder`) | character-bound, no slot; fixed 2 damage, Manhattan radius 2, 180-tick cooldown; native report and the seventh real browser route |
 
-The catalogue also defines the `blade_focus` modifier and the `hit_echo` / `death_backlash`
-triggers; only `hit_echo` has an acquisition path, through the shop. `vanguard` is the one actor
+The catalogue also defines the `whetted_edge` and `blade_focus` modifiers and the `hit_echo` /
+`death_backlash` triggers; `whetted_edge` and `blade_focus` are reachable through the one rolled
+`ashen_edge` purchase, and `hit_echo` through its own shop offer. `vanguard` is the one actor
 gated by a permanent unlock; characters without an `unlock` field remain always selectable.
-Modifier and equipment acquisition remain unimplemented; the one active ability is carried by its character rather than bought.
+Modifier acquisition beyond that one roll and any other equipment acquisition remain
+unimplemented; the one active ability is carried by its character rather than bought.
 
 ### Remaining targets
 
 Against the minimums in [Design and scope](design.md), the slice is short of every content
 target: 2 of 5 playable characters, 1 of 20 distinct regular enemies, 1 of 5 floor bosses and
-0 of 1 additional final boss, 2 of 10 weapons, and 1 of 50 pieces of armor. Character abilities
-beyond the single active one, magic weapon behaviour and rolled modifiers are still described
-only in the architecture; the two weapon slots, the single body slot and one active ability are
-implemented.
+0 of 1 additional final boss, 3 of 10 weapons, and 1 of 50 pieces of armor. Character abilities
+beyond the single active one and magic weapon behaviour are still described only in the
+architecture; the two weapon slots, the single body slot, one active ability and the one rolled
+shop weapon are implemented.
 
 ### Not certified
 
@@ -219,6 +269,9 @@ implemented.
 * Concurrency equivalence is only shown for the public `GameView` at 1, 2 and 4 participants in
   the benchmark fixture; internal cooldowns, pending intents and random streams are not
   compared, and the expedition itself runs with one worker in tests.
+* The rolled weapon's real-host proof is one successful eight-route attempt with retries 0, not a
+  stability claim. That attempt observed the `blade_focus` branch and its 9-damage hit; the
+  `whetted_edge` 7-damage branch is not exercised in a browser here.
 * Synchronisation coverage is a drop and reconnect on the same run in a browser route plus the
   native capture suite, not an interrupted-and-restored connection under load.
 * The armored browser route passes in one full-suite attempt, but it is not a stable-suite

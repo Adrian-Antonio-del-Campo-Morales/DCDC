@@ -119,6 +119,16 @@ function decodeWeapon(value: unknown, path: string): Weapon {
   const weapon = asObject(value, path);
   const kind = weapon.kind;
   if (kind !== "melee" && kind !== "ranged") fail(`${path}.kind`, '"melee" or "ranged"');
+  // The item identity and the installed modifiers are additive. An older v2 baseline omits
+  // both, so they stay absent instead of being invented, and an omitted key in a delta is
+  // never folded into an empty list.
+  const itemId = weapon.itemId === undefined || weapon.itemId === null
+    ? undefined
+    : asInteger(weapon.itemId, `${path}.itemId`, 1);
+  const modifiers = weapon.modifiers === undefined || weapon.modifiers === null
+    ? undefined
+    : asArray(weapon.modifiers, `${path}.modifiers`)
+      .map((entry, index) => asText(entry, `${path}.modifiers[${index}]`));
   return {
     slot: asInteger(weapon.slot, `${path}.slot`, 0),
     definition: asText(weapon.definition, `${path}.definition`),
@@ -126,6 +136,8 @@ function decodeWeapon(value: unknown, path: string): Weapon {
     damage: asInteger(weapon.damage, `${path}.damage`, 0),
     range: asInteger(weapon.range, `${path}.range`, 0),
     cooldownTicks: asInteger(weapon.cooldownTicks, `${path}.cooldownTicks`, 0),
+    ...(itemId === undefined ? {} : { itemId }),
+    ...(modifiers === undefined ? {} : { modifiers }),
   };
 }
 
@@ -374,6 +386,13 @@ export function bossOf(view: GameView): GameActor | null {
 
 export function activeWeaponOf(view: GameView): Weapon | null {
   return view.weapons.find((weapon) => weapon.slot === view.activeWeaponSlot) ?? null;
+}
+
+/** The rolled modifier IDs the engine published for an item, or undefined when this baseline
+ * predates the field and the roll is therefore unknown rather than empty.
+ */
+export function weaponModifiersOf(weapon: Weapon): readonly string[] | undefined {
+  return weapon.modifiers;
 }
 
 /** The equipped body item, or null. An absent field (v1 or an older v2 baseline) and an

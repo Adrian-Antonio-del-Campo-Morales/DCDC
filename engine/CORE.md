@@ -125,8 +125,10 @@ finalization still run through the shared effects path.
   plus those whose declared unlock the loaded profile holds. Without a profile it stays
   `["wanderer"]`; a committed unlock adds `vanguard`. A change forces a host snapshot;
 
-* `weapons`: available slots in slot order, each with `slot`, `definition`, `kind`, `damage`
-  (the catalogue base), `range` and `cooldown_ticks`;
+* `weapons`: available slots in slot order, each with `slot`, the run-local `item_id`,
+  `definition`, `kind`, `damage` (the catalogue base), `range`, `cooldown_ticks` and the
+  item's rolled `modifiers` (empty for a plain weapon). The starting weapons take item IDs 1
+  and 2; the engine owns the installed instances;
 * `active_weapon_slot`: selected slot, `-1` when the player holds no weapon;
 * `player_health`: convenience copy of the player's current hit points;
 * `ticks_until_attack`: cadence remaining, `0` when an attack is allowed;
@@ -139,11 +141,12 @@ finalization still run through the shared effects path.
   run is still running (the second boss ends it in victory);
 * `coins`: the run's balance; zero in selection and at the start of every run;
 * `shop_offers`: `{id, price}` offers available now (bandage, sharpen, the once-per-run
-  hit_echo and the once-per-run body armor `spiked_vest`), empty outside a running floor
-  whose boss is defeated;
+  hit_echo, the once-per-run body armor `spiked_vest` and the once-per-run weapon
+  `ashen_edge`), empty outside a running floor whose boss is defeated;
 * `armor`: the equipped body item as `{item_id, definition}`, empty while the run is
   unarmored. `item_id` is the run-local stable item identity: the starting weapons take 1
-  and 2, so the first body item is 3. The engine owns the installed modifier instances.
+  and 2; later purchases share the item allocator, so the armor uses the next available ID.
+  The engine owns the installed modifier instances.
 
 Each `ActorView` carries `boss`, so the interface can distinguish the floor boss without
 knowing content IDs. `Phase` is `selection`, `running`, `victory` or `defeat`.
@@ -196,8 +199,10 @@ modules:
 * `engine/src/effects.cpp`: `resolve_effects` owns every health change. It applies the flat
   adjustments, the catalogue multipliers and the FIFO trigger queue; see
   [Effects and damage](#effects-and-damage).
-* `engine/src/equipment.cpp`: slot lookup, active slot, weapon switch, the single body armor
-  slot, and catalogue resolution of the weapon slot captured by an attack command.
+* `engine/src/equipment.cpp`: slot lookup, active slot, weapon switch, replacement of one
+  occupied weapon slot, the single body armor slot, catalogue resolution of the weapon slot
+  captured by an attack command, and the locked purchase roll
+  (`roll_modifier_index`: `splitmix64(seed ^ 0x4C4F4F54 ^ item_id) % pool_size`).
 
 ## Effects and damage
 
@@ -262,10 +267,12 @@ of the tick and ends the run in `Phase::defeat`; later steps accept only `Return
 * Defeated enemies pay coins when they leave in finalize: 2 for a regular enemy and 5 for a
   boss, once each. A running floor's boss death opens the exit and the shop; bandage (4
   coins, 3 HP up to the starting maximum), sharpen (5 coins, +1 damage for the run),
-  hit_echo (5 coins, +1 damage on every weapon hit, once per run) and spiked_vest (6 coins,
+  hit_echo (5 coins, +1 damage on every weapon hit, once per run), spiked_vest (6 coins,
   auto-equips the one body item and adds its flat modifier to every weapon hit, once per
-  run) are each available in a window, and the balance, bonuses and body item carry across
-  a floor change. A new run starts at zero and unarmored.
+  run) and ashen_edge (6 coins, replaces the weapon in the active slot with one modifier
+  rolled once at purchase from the catalogue `roll_pool`, once per run) are each available
+  in a window, and the balance, bonuses and body item carry across a floor change. A new run
+  starts at zero and unarmored.
 * Enemy decisions are partitioned across `participants` and each partition writes its own
   result slots; results merge in ascending entity ID without locks. One participant evaluates
   inline.
@@ -284,10 +291,12 @@ instead of 5. The passive, upgrade, floor and profile behavior is otherwise unch
 `hit_echo` (one fixed damage on `hit_dealt`) and `death_backlash` (two damage to the killer
 on `defeat_taken`). None is attached to the reference actors, weapons or passives, whose
 original definitions and starting loadout remain intact. The inter-floor shop sells the echo
-once per run and installs it on the player; other acquisition and equipping are not playable,
-and the generated expedition awards no modifiers or triggers. The core owner's recorded
-controlled-catalogue probe exercises real Simulation integration without adding neutral
-operations to ordinary gameplay.
+once per run and installs it on the player, and its once-per-run `ashen_edge` offer replaces
+the active-slot weapon with an item carrying one modifier rolled at purchase from the
+catalogue `roll_pool` and installs that modifier on the item; other acquisition and equipping
+are not playable. No generated expedition reward or drop grants a modifier or trigger. The
+core owner's recorded controlled-catalogue probe exercises real Simulation integration
+without adding neutral operations to ordinary gameplay.
 
 ## Permanent rewards (SQLite)
 
@@ -342,6 +351,15 @@ The native suite covers, in one executable:
 * the inter-floor economy: defeat and boss coins, the shop window and its offers,
   affordability and duplicate purchases, balance carry across the floor change, and a lost run
   paying nothing;
+* the rolled weapon: both documented seed/item-ID vectors are locked (seed 1 item 3 ->
+  `blade_focus`, seed 4 item 3 -> `whetted_edge`); a purchase replaces the active slot only,
+  keeps the inactive weapon and the selected index, publishes item 3 and its one modifier,
+  and withdraws the offer because the run holds the definition; a closed shop, a short
+  balance, an empty active slot, no live player, a `roll_pool`-less catalogue and a repeat
+  all allocate no item or effect ID and spend nothing; flat sources (passive, sharpen, armor,
+  profile) add before the 3/2 multiplier (4 + 2 + 1 + 1 + 1 = 9, then 13) while the
+  discarded blade contributes nothing; the item and instance IDs survive the floor change
+  and a new run restores item 1 and 2 with the offer;
 * the body armor: closed, unaffordable, unknown and playerless purchases spend nothing; one
   accepted purchase auto-equips item 3, its installed modifier adds its documented point to
   both weapon slots (5 becomes 6 for blade plus `keen_edge`), it carries across the floor
@@ -417,13 +435,14 @@ loop, `host_tests.cpp` through the WebSocket host), with no dependency on either
 ## Not implemented here
 
 * A profile victory awards the permanent `vigor` upgrade and the `vanguard` character unlock.
-  Its run-local shop offers healing, a weapon damage bonus and the one body armor piece.
+  Its run-local shop offers healing, a weapon damage bonus, the one body armor piece and one
+  weapon with a rolled modifier.
   Further unlocked characters and the larger catalogue remain for another milestone.
 * Enemy AI is a greedy step with one perpendicular fallback, not a path search.
 * One body armor piece (`spiked_vest`) and one active ability (`sunder`) are implemented end
   to end. The rest of the armor catalogue (the design target is 50 pieces), further abilities
-  and ability slots remain for another milestone. Apart
-  from the `hit_echo` and `spiked_vest` shop offers, acquisition is not implemented: no
-  expedition reward or drop grants a modifier or trigger, so a shipped definition runs only
-  where an actor, weapon, passive or the equipped body item references it.
+  and ability slots remain for another milestone. Apart from the `hit_echo`, `spiked_vest`
+  and `ashen_edge` shop offers, acquisition is not implemented: no expedition reward or drop
+  grants a modifier or trigger, so a shipped definition runs only where an actor, weapon,
+  passive or the equipped body item references it.
 * The fixture scenario deliberately keeps enemy AI and combat off.

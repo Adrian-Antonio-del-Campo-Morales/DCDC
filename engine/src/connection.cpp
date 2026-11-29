@@ -147,20 +147,28 @@ const char* phase_name(Phase phase) {
     return "running";
 }
 
-Json weapon_json(const WeaponView& weapon) {
+// Additive v2 weapon record: itemId and the rolled modifiers join the catalogue stats. v1
+// snapshots and deltas return before `weapons`, so neither field can appear on v1.
+Json weapon_json(const WeaponView& weapon, int version) {
     Json value;
     value["slot"] = weapon.slot;
+    if (version >= kProtocolV2) {
+        value["itemId"] = weapon.item_id;
+    }
     value["definition"] = weapon.definition;
     value["kind"] = weapon.kind == WeaponKind::melee ? "melee" : "ranged";
     value["damage"] = weapon.damage;
     value["range"] = weapon.range;
     value["cooldownTicks"] = weapon.cooldown_ticks;
+    if (version >= kProtocolV2) {
+        value["modifiers"] = weapon.modifiers;
+    }
     return value;
 }
 
-Json weapons_json(const std::vector<WeaponView>& weapons) {
+Json weapons_json(const std::vector<WeaponView>& weapons, int version) {
     Json array = Json::array();
-    for (const WeaponView& weapon : weapons) array.push_back(weapon_json(weapon));
+    for (const WeaponView& weapon : weapons) array.push_back(weapon_json(weapon, version));
     return array;
 }
 
@@ -168,11 +176,13 @@ bool same_weapons(const std::vector<WeaponView>& left, const std::vector<WeaponV
     if (left.size() != right.size()) return false;
     for (std::size_t index = 0; index < left.size(); ++index) {
         if (left[index].slot != right[index].slot ||
+            left[index].item_id != right[index].item_id ||
             left[index].definition != right[index].definition ||
             left[index].kind != right[index].kind ||
             left[index].damage != right[index].damage ||
             left[index].range != right[index].range ||
-            left[index].cooldown_ticks != right[index].cooldown_ticks) {
+            left[index].cooldown_ticks != right[index].cooldown_ticks ||
+            left[index].modifiers != right[index].modifiers) {
             return false;
         }
     }
@@ -292,7 +302,7 @@ Json snapshot_message(const HostSession& session, const GameView& current, Id re
     message["entities"] = entities;
     if (version < kProtocolV2) return message;
 
-    message["weapons"] = weapons_json(current.weapons);
+    message["weapons"] = weapons_json(current.weapons, version);
     message["activeWeaponSlot"] = current.active_weapon_slot;
     message["playerHealth"] = current.player_health;
     message["ticksUntilAttack"] = current.ticks_until_attack;
@@ -333,7 +343,9 @@ Json delta_message(const HostSession& session, const GameView& current, Id revis
     // Only changed fields travel: an omitted field keeps its value on the client.
     Json view = Json::object();
     if (!same_weapons(base.weapons, current.weapons)) {
-        view["weapons"] = weapons_json(current.weapons);
+        // The array is the complete authoritative loadout: an item replacement publishes the
+        // whole list, including item identity and rolled modifiers.
+        view["weapons"] = weapons_json(current.weapons, version);
     }
     if (base.active_weapon_slot != current.active_weapon_slot) {
         view["activeWeaponSlot"] = current.active_weapon_slot;

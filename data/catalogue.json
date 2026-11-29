@@ -11,6 +11,11 @@
       "id": "spiked_plate",
       "kind": "flat",
       "flat": 1
+    },
+    {
+      "id": "whetted_edge",
+      "kind": "flat",
+      "flat": 1
     }
   ],
   "triggers": [
@@ -41,6 +46,17 @@
       "damage": 2,
       "range": 5,
       "cooldown_ticks": 18
+    },
+    {
+      "id": "ashen_edge",
+      "kind": "melee",
+      "damage": 4,
+      "range": 1,
+      "cooldown_ticks": 12,
+      "roll_pool": [
+        "whetted_edge",
+        "blade_focus"
+      ]
     }
   ],
   "passives": [

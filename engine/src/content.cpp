@@ -297,7 +297,8 @@ private:
             const Json& item = weapons->at(index);
             if (!item.is_object()) fail(where, "expected a weapon object");
             reject_unknown_fields(item, where,
-                                  {"id", "kind", "damage", "range", "cooldown_ticks", "modifiers"});
+                                  {"id", "kind", "damage", "range", "cooldown_ticks", "modifiers",
+                                   "roll_pool"});
 
             WeaponDefinition weapon;
             weapon.id = read_identifier(item, where);
@@ -306,6 +307,24 @@ private:
             weapon.range = read_integer(item, "range", where, 1, 24);
             weapon.cooldown_ticks = static_cast<unsigned>(read_integer(item, "cooldown_ticks", where, 1, 600));
             weapon.modifiers = read_modifier_references(item, where, catalogue);
+            // A roll pool is an optional, non-empty list of distinct modifier definitions; the
+            // purchase picks exactly one entry, so a duplicate would silently bias the roll.
+            weapon.roll_pool = read_string_array(item, "roll_pool", where, 4, false);
+            if (item.find("roll_pool") != item.end() && weapon.roll_pool.empty()) {
+                fail(where + ".roll_pool", "must contain at least one modifier");
+            }
+            for (std::size_t entry = 0; entry < weapon.roll_pool.size(); ++entry) {
+                if (catalogue.modifiers.find(weapon.roll_pool[entry]) == catalogue.modifiers.end()) {
+                    fail(where + ".roll_pool[" + std::to_string(entry) + "]",
+                         "unknown modifier '" + weapon.roll_pool[entry] + "'");
+                }
+                for (std::size_t earlier = 0; earlier < entry; ++earlier) {
+                    if (weapon.roll_pool[earlier] == weapon.roll_pool[entry]) {
+                        fail(where + ".roll_pool[" + std::to_string(entry) + "]",
+                             "duplicate modifier '" + weapon.roll_pool[entry] + "'");
+                    }
+                }
+            }
 
             if (weapon.kind == WeaponKind::melee && weapon.range != 1) {
                 fail(where + ".range", "a melee weapon must have range 1");

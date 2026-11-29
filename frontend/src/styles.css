@@ -178,6 +178,24 @@ body {
   font-weight: 700;
 }
 
+.active-weapon__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: -2px 0 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.active-weapon__meta[hidden] {
+  display: none;
+}
+
+.active-weapon__roll {
+  color: var(--accent);
+}
+
 .weapons {
   list-style: none;
   margin: 0;
@@ -480,6 +498,7 @@ kbd {
   .hud .field[data-field="threats"],
   .hud .block[data-block="shop"] .shop__effect,
   .hud .active-weapon,
+  .hud .active-weapon__meta,
   .hud .block--details h2 {
     display: none;
   }

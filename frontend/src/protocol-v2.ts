@@ -32,7 +32,14 @@ export type GameActor = {
   hp: number;
 };
 
-/** One loadout slot. `cooldownTicks` is that weapon's cadence in ticks, fixed by content. */
+/** One loadout slot. `cooldownTicks` is that weapon's cadence in ticks, fixed by content.
+ *
+ * `itemId` is the run-local item identity (the starting weapons take 1 and 2). `modifiers` are
+ * the rolled modifier content IDs installed on that item, in instance order, possibly empty.
+ * Both are additive in this slice: an older v2 baseline omits them, so a missing `itemId` is an
+ * unknown identity and a missing `modifiers` means the roll is unknown, not empty. `damage`
+ * stays the catalogue base; the client never derives the roll or the final damage.
+ */
 export type Weapon = {
   slot: number;
   definition: string;
@@ -40,6 +47,8 @@ export type Weapon = {
   damage: number;
   range: number;
   cooldownTicks: number;
+  itemId?: number;
+  modifiers?: string[];
 };
 
 export type Floor = { rows: string[] };
@@ -106,7 +115,11 @@ export type GameEnvelope = {
 
 export type Snapshot = GameEnvelope & GameView & { type: "snapshot" };
 
-/** The fields a delta may carry; actors travel only in `upsert` and `remove`. */
+/** The fields a delta may carry; actors travel only in `upsert` and `remove`.
+ *
+ * When a delta carries `weapons`, it is the complete authoritative array and replaces the
+ * baseline wholesale; an omitted `weapons` retains the baseline array.
+ */
 export type DeltaView = Omit<Partial<GameView>, "entities">;
 
 /** A delta carries actor changes plus only the view fields that changed. */

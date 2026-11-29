@@ -1,6 +1,9 @@
 #pragma once
 #include "content.hpp"
 #include <array>
+#include <cstddef>
+#include <cstdint>
+#include <string>
 
 namespace dcdc {
 // A rolled item keeps a stable identity and refers back to its catalogue definition.
@@ -26,6 +29,16 @@ bool equip_armor(Loadout& loadout, Item item);
 const Item* equipped_armor(const Loadout& loadout);
 // Select an occupied weapon slot. Return false and preserve the loadout on invalid input.
 bool switch_weapon(Loadout& loadout, unsigned slot);
+// Replace the item in an occupied weapon slot, keeping the selected slot unchanged. The
+// discarded item leaves with its installed modifier instances. Return false and preserve the
+// loadout when the slot is empty or out of range.
+bool replace_weapon(Loadout& loadout, unsigned slot, Item item);
+// True when any weapon slot holds this catalogue definition. It is the once-per-run authority
+// for an offer that replaces the active slot.
+bool loadout_has_weapon(const Loadout& loadout, const std::string& definition);
+// The deterministic purchase roll: splitmix64(seed ^ 0x4C4F4F54 ^ item_id) % pool_size.
+// The same run seed and item ID always select the same pool entry. Requires pool_size > 0.
+std::size_t roll_modifier_index(std::uint64_t seed, Id item_id, std::size_t pool_size);
 // Return the weapon in a slot, or nullptr when the slot is empty or out of range.
 const Item* weapon_at(const Loadout& loadout, unsigned slot);
 // Return the currently equipped weapon or nullptr for an empty slot.

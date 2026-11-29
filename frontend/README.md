@@ -40,17 +40,24 @@ playable in a browser without building the native host. Point the page elsewhere
 The HUD repeats the movement, attack, weapon, ability and exit keys, so the page is playable
 without this file. It shows phase, session, run, floor and tick, the player and tile, health with
 a bar, the loadout with the active slot highlighted, the equipped body armor, attack readiness,
-exit state, boss health and the threat count. The ability block names the published ability with
+exit state, boss health and the threat count. Under the active weapon it names the published item
+identity and the rolled modifier, such as `Item 3` and `Blade focus (×3/2 damage)`; when the host
+omits those fields, both stay blank instead of being guessed. The ability block names the published ability with
 its damage and radius and shows `Ready`, the published cooldown, `Unavailable` outside a run or
 `Disconnected`; its button is disabled whenever the server would not accept a use.
 
-The shop block shows the run's coins and, when the floor boss has fallen, one button per offer
-with its name, price and effect. An offer the run cannot afford is disabled rather than hidden,
+The shop block shows the run's coins and, when the floor boss has fallen, one button per offer with its name, price and effect. An offer the run cannot afford is disabled rather than hidden,
 so the list never disagrees with the engine about what is available. The body armor is one such
 offer: buying `spiked_vest` for 6 coins installs it as the run's single body item, withdraws the
 offer for the rest of the run, and the engine adds its one damage through its existing modifier
 path. The HUD's `Body armor` row reads the published item, so it shows `None` until the engine
 reports the purchase.
+
+The weapon offer `ashen_edge` costs 6 coins and replaces the weapon in the active slot with one
+rolled modifier. The shop says only that the modifier is randomly one of two; the roll happens
+inside the accepted purchase, so no preview exists and the HUD shows the result only once the
+engine publishes it. The other slot keeps its weapon and the existing `1`/`2`/`Q` controls still
+switch between the two.
 
 Movement is intent based and cardinal: holding a key keeps the same direction and repeats
 until it is released, and releasing a key, blurring the window or hiding the tab sends
@@ -82,7 +89,7 @@ Run from `frontend/`:
 | `src/connection.ts` | One session-bound socket: versioned `hello`, sequenced commands, one resync, reconnect with 500 ms backoff up to 4 s. The payload decoder is injected, so this module never learns the game shapes. |
 | `src/input.ts` | Maps key transitions to intents (movement, attack with the facing direction, weapon slot, ability use, exit) and releases held movement on key-up, blur and tab hide. |
 | `src/renderer.ts` | 2:1 isometric projection, a camera that follows the player and clamps to the floor, tile culling, procedural floor and walls, depth-sorted actors with a tie-breaker, boss crown and nameplate, health badges, and the `SEALED`/`EXIT` gate. |
-| `src/ui.ts` | HUD, ability block, coin and shop block, control legend and the selection/victory/defeat screens. Rebuilds only the parts that changed, so repeated updates do not accumulate handlers or drop a focused buy button. |
+| `src/ui.ts` | HUD (including the active weapon's published identity and rolled modifier), ability block, coin and shop block, control legend and the selection/victory/defeat screens. Rebuilds only the parts that changed, so repeated updates do not accumulate handlers or drop a focused buy button. |
 | `src/main.ts` | Wires socket, state, input, HUD and animation frame; falls back to protocol v1 once when a pre-v2 host rejects the handshake. |
 | `tests/page.ts` | Shared harness for the browser specs: the `data-role` HUD locator, the `peer` fixture that starts and closes one scripted peer per test, the `openGame`/`selectWanderer` steps and the `snapshotOf`/`deltaOf` decoders. It holds no assertions. |
 
@@ -97,6 +104,12 @@ Run from `frontend/`:
 - The availability of actions comes from the server. `ticksUntilAttack > 0` shows a cooldown,
   a missing weapon disables attacking, and the exit legend only invites `Enter` once
   `exitAvailable` is true.
+- Each weapon entry is authoritative too: `itemId` is the run-local stable item identity (the
+  starting weapons take 1 and 2) and `modifiers` are the rolled modifier IDs in instance order,
+  possibly empty. An omitted `weapons` key retains the baseline array; a published `weapons` array
+  is the complete loadout and replaces the baseline wholesale, so one slot's replacement travels
+  with the other slot rather than being merged weapon by weapon. `damage` stays the catalogue base
+  because the engine owns the final number, and the HUD never recomputes the roll.
 - The body armor is server-driven too. `armor` is `{ itemId, definition }` or null, where
   `itemId` is the engine's run-local item identity; the HUD shows the published definition rather
   than assuming an equip. A v1 host and an older v2 snapshot/delta omit the field and read as
@@ -163,6 +176,13 @@ is also the path the v1 fallback takes.
 - The body armor offer shows the published price and effect, is bought with `Space` from the
   existing generic keyboard flow, and its HUD row survives a delta that omits `armor`, an
   explicit-null clear and a reconnect on the same run.
+- The weapon offer: the shop lists `Ashen edge` for 6 coins and states its modifier is randomly
+  one of two without naming either; a focused offer sends one `buyOffer` through the existing
+  command, and the authoritative view then supplies item 3 with the locked `blade_focus` roll.
+  Only the active slot is replaced, the other slot keeps its weapon and identity, the roll and
+  identity survive a reconnect, and a new run restores the starting loadout and re-offers the
+  weapon. An older v2 entry without `itemId`/`modifiers` shows neither, and the next
+  authoritative array supplies both again.
 - The published ability: the HUD names `Sunder` with its damage and radius, `E` sends one
   `useAbility`, the scripted 2 damage and 180-tick cooldown replace the local view, a request
   during the cooldown sends nothing, and a reconnect restores the ability with its remaining
@@ -180,6 +200,9 @@ is also the path the v1 fallback takes.
 - (unit) `ability` and `ticksUntilAbility` decode from a snapshot, survive a delta that omits
   them, clear only on an explicit null, reject a malformed definition, and the `useAbility`
   intent stays payload-free.
+- (unit) A weapon's `itemId` and `modifiers` decode, an omitted `weapons` key retains the array,
+  a published array replaces it wholesale, a legacy entry without both keys reads as unknown
+  identity and unknown roll, and malformed identities or modifier lists are rejected.
 
 ## Native-host route (`npm run test:native`)
 
@@ -234,7 +257,7 @@ missing binary is obvious instead of a 30-second timeout.
 ## Expedition integration test
 
 Run `npm run test:expedition` after building the native host. It launches its own processes and
-covers seven routes once each (retries 0): both generated floors played with keyboard input to
+covers eight routes once each (retries 0): both generated floors played with keyboard input to
 victory, a return to selection and a second run; coins earned from defeats, the floor-one shop,
 a sharpen purchase, and the extra point of damage on the next weapon hit; the floor-one hit echo
 carried to floor two; five configured floors with `--profile` and the real shop to a victory that
@@ -243,7 +266,11 @@ ability at its published 2 damage against a blade control, its cooldown blocking
 requests, the countdown surviving a reconnect, and the floor change and new run clearing it,
 beside `vanguard` publishing none; and a `--profile` victory that unlocks `vanguard` and
 survives a host restart, where the next run selects vanguard at 14 HP with a single blade, no
-passive and a 4-damage first hit. The default seed is 2
+passive and a 4-damage first hit; and the rolled weapon `ashen_edge`, where a 5-damage blade
+control is followed by the 6-coin purchase, the engine's own `itemId` and one pool modifier in
+the active slot while the wand keeps item 2, a reconnect and floor change that keep the item and
+roll, one floor-two hit of 7 (`whetted_edge`) or 9 (`blade_focus`) with no other bonus bought,
+and a new run whose items 1 and 2 start unrolled. The default seed is 2
 (`DCDC_EXPEDITION_SEED` overrides it). Set `DCDC_HOST_EXE` to the absolute binary path when building outside `build/host-agent/`. The fixed-floor route above
 uses a separately running host. Run `npm run test:browsers` once to provision Chromium.
 
@@ -256,4 +283,10 @@ stale view, not the planner; a loaded machine can lose a route that passes quiet
 route accepts either terminal phase on its last leg, because its control hit and reconnect spend
 health the reference walk does not, and every ability assertion runs before that leg. In the one
 full seven-route attempt on this machine, route 1 and the ability route both died on floor two
-(boss at 1 and 6 HP); the ability route then passed alone in 6.3 s.
+(boss at 1 and 6 HP); the ability route then passed alone in 6.3 s. The rolled weapon route adds
+its own control hit and one enemy fight to the floor-one bill, so it accepts either terminal
+phase before `Play again`. In the one full eight-route attempt against
+`build/weapon-core/dcdc_host.exe` (sha256 `728d5361…`), all eight passed in 1.1 m with retries 0;
+the weapon route observed a 5-damage blade control and a 9-damage `blade_focus` hit. That is one
+attempt, and the `whetted_edge` branch was not the roll of that seeded run; see
+[verification](../docs/verification.md) for the limits.

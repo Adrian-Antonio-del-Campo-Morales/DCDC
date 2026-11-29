@@ -264,6 +264,167 @@ test("buys the body armor from the shop and keeps it equipped across a reconnect
   await expect(vest).toHaveCount(0);
 });
 
+test("buys ashen_edge with the generic buy command and shows the rolled modifier", async ({ page, peer }) => {
+  await openGame(page, peer);
+  await selectWanderer(page);
+
+  // The shop window the boss opens: the weapon is listed for 6 coins after the other offers.
+  peer.sim.coins = 6;
+  peer.sim.shopOffers = [
+    { id: "bandage", price: 4 },
+    { id: "sharpen", price: 5 },
+    { id: "hit_echo", price: 5 },
+    { id: "spiked_vest", price: 6 },
+    { id: "ashen_edge", price: 6 },
+  ];
+  peer.sim.exitAvailable = true;
+  peer.sendSnapshot();
+
+  const offer = page.locator('button[data-offer="ashen_edge"]');
+  await expect(offer).toBeVisible();
+  await expect(offer).toContainText("Ashen edge");
+  await expect(offer).toContainText("6 coins");
+  // The shop states the purchase rolls one of two modifiers and previews neither of them.
+  await expect(offer).toContainText("randomly one of two");
+  await expect(offer).not.toContainText(/Blade focus|Whetted edge/);
+  // Up front the HUD reads the starting blade: no roll has happened yet.
+  await expect(hud(page, "weapon")).toHaveText("Iron sword");
+  await expect(hud(page, "weapon-item")).toHaveText("Item 1");
+  await expect(hud(page, "weapon-roll")).toHaveText("No modifier");
+
+  peer.clearReceived();
+  await offer.focus();
+  await page.keyboard.press("Space");
+  await expect.poll(
+    () => peer.commands().filter((command) => command.intent.kind === "buyOffer").length,
+  ).toBe(1);
+  expect(peer.commands().map((command) => command.intent.kind)).toEqual(["buyOffer"]);
+  expect(peer.commands()[0]?.intent).toEqual({ kind: "buyOffer", offer: "ashen_edge" });
+
+  // The authoritative view after the purchase carries the real identity and roll: seed 1 with
+  // item 3 is the contract's locked blade_focus vector.
+  await expect(hud(page, "weapon")).toHaveText("Ashen edge");
+  await expect(hud(page, "weapon-item")).toHaveText("Item 3");
+  await expect(hud(page, "weapon-roll")).toHaveText("Blade focus (×3/2 damage)");
+  await expect(hud(page, "weapons")).toContainText("Ashen edge");
+  await expect(hud(page, "weapons")).toContainText("Blade focus (×3/2 damage)");
+  await expect(hud(page, "coins")).toHaveText("0");
+  await expect(offer).toHaveCount(0);
+  expect(peer.view().weapons[0]).toMatchObject({
+    slot: 0, itemId: 3, definition: "ashen_edge", damage: 4, modifiers: ["blade_focus"],
+  });
+});
+
+test("replaces only the active weapon slot and keeps the other slot", async ({ page, peer }) => {
+  await openGame(page, peer);
+  await selectWanderer(page);
+  await page.keyboard.press("2");
+  await expect(hud(page, "weapon")).toHaveText("Short bow");
+
+  peer.sim.coins = 7;
+  peer.sim.shopOffers = [{ id: "ashen_edge", price: 6 }];
+  peer.sim.exitAvailable = true;
+  peer.sendSnapshot();
+  await page.locator('button[data-offer="ashen_edge"]').click();
+  await expect(hud(page, "weapon")).toHaveText("Ashen edge");
+
+  const weapons = peer.view().weapons;
+  expect(peer.view().activeWeaponSlot).toBe(1);
+  expect(weapons.find((weapon) => weapon.slot === 0)).toMatchObject({
+    definition: "iron-sword", itemId: 1, modifiers: [],
+  });
+  expect(weapons.find((weapon) => weapon.slot === 1)).toMatchObject({
+    definition: "ashen_edge", itemId: 3, modifiers: ["blade_focus"],
+  });
+  await expect(hud(page, "weapon-item")).toHaveText("Item 3");
+  await expect(hud(page, "weapon-roll")).toHaveText("Blade focus (×3/2 damage)");
+
+  // The existing weapon controls still move between the untouched slot and the new item.
+  await page.keyboard.press("1");
+  await expect(hud(page, "weapon")).toHaveText("Iron sword");
+  await expect(hud(page, "weapon-item")).toHaveText("Item 1");
+  await expect(hud(page, "weapon-roll")).toHaveText("No modifier");
+  await page.keyboard.press("q");
+  await expect(hud(page, "weapon")).toHaveText("Ashen edge");
+  await expect(hud(page, "weapon-roll")).toHaveText("Blade focus (×3/2 damage)");
+});
+
+test("keeps the rolled weapon and its identity across a reconnect", async ({ page, peer }) => {
+  await openGame(page, peer);
+  await selectWanderer(page);
+  peer.sim.coins = 6;
+  peer.sim.shopOffers = [{ id: "ashen_edge", price: 6 }];
+  peer.sim.exitAvailable = true;
+  peer.sendSnapshot();
+  await page.locator('button[data-offer="ashen_edge"]').click();
+  await expect(hud(page, "weapon-roll")).toHaveText("Blade focus (×3/2 damage)");
+
+  await expect(hud(page, "coins")).toHaveText("0");
+  const sessionBefore = peer.currentSession;
+  await peer.terminate();
+  await expect.poll(() => peer.currentSession, { timeout: 15_000 }).toBeGreaterThan(sessionBefore);
+  await expect(hud(page, "status")).toHaveText("Connected", { timeout: 15_000 });
+
+  // The snapshot restores the same run, item, roll and spent balance.
+  await expect(hud(page, "run")).toHaveText("1");
+  await expect(hud(page, "weapon")).toHaveText("Ashen edge");
+  await expect(hud(page, "weapon-item")).toHaveText("Item 3");
+  await expect(hud(page, "weapon-roll")).toHaveText("Blade focus (×3/2 damage)");
+  await expect(hud(page, "coins")).toHaveText("0");
+  await expect(page.locator('button[data-offer="ashen_edge"]')).toHaveCount(0);
+});
+
+test("reads an older v2 weapon entry without inventing an identity or a roll", async ({ page, peer }) => {
+  await openGame(page, peer);
+  await selectWanderer(page);
+  await expect(hud(page, "weapon-item")).toHaveText("Item 1");
+
+  // An older v2 host publishes the same weapons without itemId and modifiers.
+  peer.sim.legacyWeapons = true;
+  peer.sendSnapshot();
+  await expect(hud(page, "weapon")).toHaveText("Iron sword");
+  expect(await hud(page, "weapon-item").textContent()).toBe("");
+  expect(await hud(page, "weapon-roll").textContent()).toBe("");
+
+  // The next authoritative array supplies both again.
+  peer.sim.legacyWeapons = false;
+  peer.sendSnapshot();
+  await expect(hud(page, "weapon-item")).toHaveText("Item 1");
+  await expect(hud(page, "weapon-roll")).toHaveText("No modifier");
+});
+
+test("starts a new run with the starting loadout after the weapon was bought", async ({ page, peer }) => {
+  await openGame(page, peer);
+  await selectWanderer(page);
+  peer.sim.coins = 6;
+  peer.sim.shopOffers = [{ id: "ashen_edge", price: 6 }];
+  peer.sim.exitAvailable = true;
+  peer.sendSnapshot();
+  await page.locator('button[data-offer="ashen_edge"]').click();
+  await expect(hud(page, "weapon")).toHaveText("Ashen edge");
+
+  peer.hurtPlayer(10);
+  await expect(hud(page, "phase")).toHaveText("Defeat");
+  await page.getByRole("button", { name: "Play again" }).click();
+  await expect(hud(page, "phase")).toHaveText("Selection");
+  await selectWanderer(page);
+
+  // A new run restores the starting loadout and drops the previous identity and roll.
+  await expect(hud(page, "run")).toHaveText("2");
+  await expect(hud(page, "weapon")).toHaveText("Iron sword");
+  await expect(hud(page, "weapon-item")).toHaveText("Item 1");
+  await expect(hud(page, "weapon-roll")).toHaveText("No modifier");
+  expect(peer.view().weapons.map((weapon) => weapon.definition)).toEqual(["iron-sword", "short-bow"]);
+  expect(peer.view().weapons.every((weapon) => (weapon.modifiers ?? []).length === 0)).toBe(true);
+
+  // The once-per-run offer is available again for the fresh run.
+  peer.sim.coins = 6;
+  peer.sim.shopOffers = [{ id: "ashen_edge", price: 6 }];
+  peer.sim.exitAvailable = true;
+  peer.sendSnapshot();
+  await expect(page.locator('button[data-offer="ashen_edge"]')).toBeVisible();
+});
+
 test("uses the published ability, spends its cooldown and keeps both across a reconnect", async ({ page, peer }) => {
   await openGame(page, peer);
   await selectWanderer(page);
@@ -609,6 +770,48 @@ test.describe("expedition contract", () => {
     expect(() => snapshot({ armor: { itemId: 0, definition: "spiked_vest" } }))
       .toThrow(/Invalid server message/);
     expect(() => snapshot({ armor: { itemId: 3, definition: "" } }))
+      .toThrow(/Invalid server message/);
+  });
+
+  test("keeps weapon identity and the roll through wholesale replacement", () => {
+    const ashen = {
+      slot: 0, itemId: 3, definition: "ashen_edge", kind: "melee", damage: 4, range: 1,
+      cooldownTicks: 12, modifiers: ["blade_focus"],
+    };
+    const armed = snapshot({ weapons: [ashen] });
+    expect(armed.weapons[0]).toEqual(ashen);
+
+    // An omitted weapons key retains the baseline array, roll included.
+    const moved = applyGameDelta(armed, delta({ view: { activeWeaponSlot: 0 } }));
+    expect(moved?.weapons).toEqual([ashen]);
+
+    // A published weapons array is complete and replaces the baseline wholesale, so the
+    // untouched slot travels with it instead of being merged weapon by weapon.
+    const replaced = applyGameDelta(armed, delta({
+      view: {
+        weapons: [
+          ashen,
+          {
+            slot: 1, itemId: 2, definition: "short-bow", kind: "ranged", damage: 3, range: 4,
+            cooldownTicks: 6, modifiers: [],
+          },
+        ],
+      },
+    }));
+    expect(replaced?.weapons.map((weapon) => weapon.definition)).toEqual(["ashen_edge", "short-bow"]);
+    expect(replaced?.weapons[1]?.modifiers).toEqual([]);
+
+    // An older v2 entry omits both keys: unknown identity and unknown roll, not an empty one.
+    const legacy = snapshot({
+      weapons: [{ slot: 0, definition: "iron-sword", kind: "melee", damage: 4, range: 1, cooldownTicks: 0 }],
+    });
+    expect(legacy.weapons[0]?.itemId).toBeUndefined();
+    expect(legacy.weapons[0]?.modifiers).toBeUndefined();
+
+    // Malformed identities and modifier lists are rejected before the client state.
+    expect(() => snapshot({ weapons: [{ ...ashen, itemId: 0 }] })).toThrow(/Invalid server message/);
+    expect(() => snapshot({ weapons: [{ ...ashen, modifiers: [""] }] })).toThrow(/Invalid server message/);
+    expect(() => snapshot({ weapons: [{ ...ashen, modifiers: "blade_focus" }] }))
       .toThrow(/Invalid server message/);
   });
 

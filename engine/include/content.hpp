@@ -90,6 +90,9 @@ struct WeaponDefinition {
     unsigned cooldown_ticks = 0;
     // Modifier definitions carried by the weapon instance and applied to its hits.
     std::vector<std::string> modifiers;
+    // Optional roll pool for a weapon sold with one rolled modifier: 1 to 4 distinct modifier
+    // IDs. The shop picks exactly one when the item is purchased. Empty for a plain weapon.
+    std::vector<std::string> roll_pool;
 };
 // A passive modifies combat outcomes while it is held: a flat damage bonus and any modifier
 // definitions installed on the holder when the run starts.

@@ -1,5 +1,7 @@
 import type { GameIntent, GameSnapshot, GameView, ShopOffer, Weapon } from "./game";
-import { abilityOf, activeWeaponOf, bossOf, equippedArmorOf, labelFor, playerOf } from "./game";
+import {
+  abilityOf, activeWeaponOf, bossOf, equippedArmorOf, labelFor, playerOf, weaponModifiersOf,
+} from "./game";
 
 type Layout = {
   status: HTMLElement;
@@ -14,6 +16,9 @@ type Layout = {
   healthBar: HTMLElement;
   healthTrack: HTMLElement;
   weapon: HTMLElement;
+  weaponMeta: HTMLElement;
+  weaponItem: HTMLElement;
+  weaponRoll: HTMLElement;
   armor: HTMLElement;
   ability: HTMLElement;
   abilityState: HTMLElement;
@@ -65,6 +70,27 @@ function describeWeapon(weapon: Weapon): string {
   return `${labelFor(weapon.definition)} — ${weapon.kind}, ${weapon.damage} dmg, ${reach} ${weapon.range}`;
 }
 
+// What a modifier does is engine rules; the client only names the catalogue modifier and states
+// its authored value, so the HUD never recomputes damage.
+const MODIFIER_EFFECTS: Readonly<Record<string, string>> = {
+  whetted_edge: "+1 damage",
+  blade_focus: "×3/2 damage",
+};
+
+function describeModifier(definition: string): string {
+  const effect = MODIFIER_EFFECTS[definition];
+  return effect === undefined ? labelFor(definition) : `${labelFor(definition)} (${effect})`;
+}
+
+/** The roll the engine published for one item. An absent modifier list means the baseline
+ * predates the field, so the HUD shows nothing instead of claiming the item has no roll.
+ */
+function describeRoll(weapon: Weapon): string {
+  const modifiers = weaponModifiersOf(weapon);
+  if (modifiers === undefined) return "";
+  return modifiers.length === 0 ? "No modifier" : modifiers.map(describeModifier).join(", ");
+}
+
 function addField(doc: Document, list: HTMLDListElement, role: string, label: string): HTMLElement {
   const row = doc.createElement("div");
   row.className = "field";
@@ -98,6 +124,10 @@ const SHOP_EFFECTS: Readonly<Record<string, string>> = {
   hit_echo: "Deals 1 extra damage to the target of every weapon hit for the rest of the run",
   // The description states the engine's effect, never a price or a bonus the page invents.
   spiked_vest: "Equip one body item: +1 damage to every weapon hit for the rest of the run",
+  // The purchase rolls exactly one of two modifiers; the shop says so up front and never
+  // previews which one, because that roll happens inside the accepted purchase in the engine.
+  ashen_edge:
+    "Replaces the active weapon with Ashen edge; its modifier is randomly one of two (rolled on purchase)",
 };
 
 function describeOffer(offer: ShopOffer): string {
@@ -182,6 +212,17 @@ function createLayout(root: HTMLElement, emit: (intent: GameIntent) => void): La
   weapon.dataset.role = "weapon";
   weapon.textContent = "—";
   weaponLine.append("Active: ", weapon);
+  // Item identity and the roll are authoritative engine state, shown beside the active weapon
+  // only when the published entry carries them.
+  const weaponMeta = doc.createElement("p");
+  weaponMeta.className = "active-weapon__meta";
+  const weaponItem = doc.createElement("span");
+  weaponItem.dataset.role = "weapon-item";
+  const weaponRoll = doc.createElement("span");
+  weaponRoll.className = "active-weapon__roll";
+  weaponRoll.dataset.role = "weapon-roll";
+  weaponMeta.append(weaponItem, weaponRoll);
+  weaponMeta.hidden = true;
   const armorLine = doc.createElement("p");
   armorLine.className = "active-armor";
   const armor = doc.createElement("span");
@@ -191,7 +232,7 @@ function createLayout(root: HTMLElement, emit: (intent: GameIntent) => void): La
   const weapons = doc.createElement("ol");
   weapons.className = "weapons";
   weapons.dataset.role = "weapons";
-  armory.body.append(weaponLine, armorLine, weapons);
+  armory.body.append(weaponLine, weaponMeta, armorLine, weapons);
 
   // The ability block is server-driven like the rest: the definition and its numbers come from
   // the published view, the cooldown is the published countdown, and the button only asks for a
@@ -284,7 +325,8 @@ function createLayout(root: HTMLElement, emit: (intent: GameIntent) => void): La
 
   const layout: Layout = {
     status, phase, session, run, floor, tick, player, tile,
-    health, healthBar, healthTrack, weapon, armor, ability, abilityState, abilityButton, weapons,
+    health, healthBar, healthTrack, weapon, weaponMeta, weaponItem, weaponRoll, armor, ability,
+    abilityState, abilityButton, weapons,
     shop: supply.element, coins, shopOffers, shopHint,
     attack, exit, boss, threats,
   };
@@ -358,8 +400,12 @@ function renderCharacters(container: HTMLElement, characters: readonly string[],
 }
 
 function renderWeapons(list: HTMLElement, view: GameView): void {
+  // The key covers the authoritative weapon entry, so a replaced item (a new definition, item
+  // identity or roll) rebuilds the list instead of leaving the previous row on screen.
   const key = view.weapons
-    .map((weapon) => `${weapon.slot}:${weapon.definition}:${weapon.slot === view.activeWeaponSlot ? "on" : "off"}`)
+    .map((weapon) => `${weapon.slot}:${weapon.itemId ?? "?"}:${weapon.definition}:` +
+      `${weapon.modifiers === undefined ? "?" : weapon.modifiers.join(",")}:` +
+      `${weapon.slot === view.activeWeaponSlot ? "on" : "off"}`)
     .join("|");
   if (list.dataset.list === key) return;
   list.dataset.list = key;
@@ -368,7 +414,8 @@ function renderWeapons(list: HTMLElement, view: GameView): void {
     const item = list.ownerDocument.createElement("li");
     item.dataset.slot = String(weapon.slot);
     if (weapon.slot === view.activeWeaponSlot) item.dataset.active = "true";
-    item.textContent = `${weapon.slot + 1} · ${describeWeapon(weapon)}`;
+    const roll = describeRoll(weapon);
+    item.textContent = `${weapon.slot + 1} · ${describeWeapon(weapon)}${roll === "" ? "" : ` · ${roll}`}`;
     list.append(item);
   }
   if (view.weapons.length === 0) {
@@ -479,6 +526,10 @@ export function renderUI(root: HTMLElement, screen: HTMLElement, view: GameSnaps
 
   const activeWeapon = view ? activeWeaponOf(view) : null;
   layout.weapon.textContent = activeWeapon ? labelFor(activeWeapon.definition) : "—";
+  // The published item identity and rolled modifier, or nothing when this baseline omits them.
+  layout.weaponItem.textContent = activeWeapon?.itemId === undefined ? "" : `Item ${activeWeapon.itemId}`;
+  layout.weaponRoll.textContent = activeWeapon ? describeRoll(activeWeapon) : "";
+  layout.weaponMeta.hidden = layout.weaponItem.textContent === "" && layout.weaponRoll.textContent === "";
   // The equipped body item is authoritative engine state: the HUD shows the published
   // definition and item identity, and never invents an equip the baseline does not carry.
   const armor = view ? equippedArmorOf(view) : null;

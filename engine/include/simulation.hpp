@@ -50,11 +50,17 @@ struct ActorView {
 enum class WeaponKind { melee, ranged };
 struct WeaponView {
     unsigned slot = 0;
+    // Run-local stable item identity. The starting weapons take 1 and 2; an item bought later
+    // takes the next value. Published additively in v2, never in v1.
+    Id item_id = 0;
     std::string definition;
     WeaponKind kind = WeaponKind::melee;
     int damage = 0;
     int range = 0;
     unsigned cooldown_ticks = 0;
+    // The modifier IDs rolled onto this item instance, in instance order. Empty for a plain
+    // weapon. The engine owns the installed instances; no client derives the final damage.
+    std::vector<std::string> modifiers;
 };
 // The single equipped body item. `item_id` is the run-local stable item identity and
 // `definition` is its catalogue id. The engine owns its modifier instances.

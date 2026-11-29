@@ -31,9 +31,32 @@ export const FLOOR_TWO = [
 ];
 
 export const LOADOUT: readonly Weapon[] = [
-  { slot: 0, definition: "iron-sword", kind: "melee", damage: 4, range: 1, cooldownTicks: 0 },
-  { slot: 1, definition: "short-bow", kind: "ranged", damage: 3, range: 4, cooldownTicks: 6 },
+  { slot: 0, itemId: 1, definition: "iron-sword", kind: "melee", damage: 4, range: 1, cooldownTicks: 0, modifiers: [] },
+  { slot: 1, itemId: 2, definition: "short-bow", kind: "ranged", damage: 3, range: 4, cooldownTicks: 6, modifiers: [] },
 ];
+
+/** The one purchasable weapon of this slice, mirrored from the frozen weapon contract. */
+export const ASHEN_EDGE = {
+  definition: "ashen_edge",
+  kind: "melee" as const,
+  damage: 4,
+  range: 1,
+  cooldownTicks: 12,
+  price: 6,
+  rollPool: ["whetted_edge", "blade_focus"] as const,
+};
+
+const MASK_64 = (BigInt(1) << BigInt(64)) - BigInt(1);
+const LOOT_TAG = BigInt(0x4c4f4f54);
+
+/** The contract's locked splitmix64 loot roll: the run seed and the item id pick one entry. */
+export function lootRoll(seed: number, itemId: number): bigint {
+  let x = (BigInt(seed) ^ LOOT_TAG ^ BigInt(itemId)) & MASK_64;
+  x = (x + BigInt("0x9E3779B97F4A7C15")) & MASK_64;
+  x = ((x ^ (x >> BigInt(30))) * BigInt("0xBF58476D1CE4E5B9")) & MASK_64;
+  x = ((x ^ (x >> BigInt(27))) * BigInt("0x94D049BB133111EB")) & MASK_64;
+  return (x ^ (x >> BigInt(31))) & MASK_64;
+}
 
 export type Outbound = GameSnapshot | GameDelta;
 
@@ -61,6 +84,10 @@ export class HostSim {
   /** Ability state stays absent until a run installs it, so older views stay unchanged. */
   ability?: Ability | null;
   ticksUntilAbility = 0;
+  /** The run seed the loot roll reads, fixed at one like the reference expedition. */
+  seed = 1;
+  /** Test hook: publish an older v2 weapon entry with no itemId and no modifiers. */
+  legacyWeapons = false;
   /** Transport hook: the peer and the demo host decide where messages go. */
   send: (message: Outbound) => void = () => undefined;
 
@@ -79,6 +106,9 @@ export class HostSim {
   private resetRun(): void {
     this.clearView();
   }
+
+  /** Item ids 1 and 2 belong to the starting loadout, so the first purchase takes 3. */
+  private nextItemId = 3;
 
   /** Back to the selection screen with no run, floor or loadout installed. */
   private clearView(): void {
@@ -99,6 +129,8 @@ export class HostSim {
     this.ability = undefined;
     this.ticksUntilAbility = 0;
     this.nextEntityId = 1;
+    // A new run restores the starting loadout and both allocators.
+    this.nextItemId = 3;
   }
 
   /** Test hook: change actors the way a delta would, so later rules see the new state. */
@@ -120,7 +152,14 @@ export class HostSim {
       playerId: this.playerId,
       characters: [...this.characters],
       entities: this.entities.map((actor) => ({ ...actor })),
-      weapons: this.weapons.map((weapon) => ({ ...weapon })),
+      weapons: this.weapons.map((weapon) => {
+        const copy: Weapon = { ...weapon, modifiers: [...(weapon.modifiers ?? [])] };
+        if (this.legacyWeapons) {
+          delete copy.itemId;
+          delete copy.modifiers;
+        }
+        return copy;
+      }),
       activeWeaponSlot: this.activeWeaponSlot,
       playerHealth: this.playerHealth,
       ticksUntilAttack: this.ticksUntilAttack,
@@ -183,6 +222,7 @@ export class HostSim {
       case "setMovement": this.move(intent.dx, intent.dy); return;
       case "attack": this.attack(intent.dx, intent.dy); return;
       case "selectWeapon": this.selectWeapon(intent.slot); return;
+      case "buyOffer": this.buyOffer(intent.offer); return;
       case "useAbility": this.useAbility(); return;
       case "returnToSelection":
         if (this.phase === "victory" || this.phase === "defeat") {
@@ -376,6 +416,44 @@ export class HostSim {
     if (!this.weapons.some((weapon) => weapon.slot === slot)) return;
     this.activeWeaponSlot = slot;
     this.publishDelta([], [], { activeWeaponSlot: slot });
+  }
+
+  /** The stand-in owns only this slice's offer: the other offers are scripted by each test. */
+  private buyOffer(offerId: string): void {
+    if (this.phase !== "running") return;
+    const offer = this.shopOffers?.find((entry) => entry.id === offerId);
+    if (!offer) return;
+    if (offerId !== ASHEN_EDGE.definition) return;
+    if ((this.coins ?? 0) < offer.price) return;
+    // The once-per-run authority is the loadout itself: one ashen_edge can never be owned.
+    if (this.weapons.some((weapon) => weapon.definition === ASHEN_EDGE.definition)) return;
+    const slot = this.activeWeaponSlot;
+    if (!this.weapons.some((weapon) => weapon.slot === slot)) return;
+
+    // Allocate the identity first, then roll once from the run seed and that identity.
+    const itemId = this.nextItemId;
+    const index = Number(lootRoll(this.seed, itemId) % BigInt(ASHEN_EDGE.rollPool.length));
+    const replacement: Weapon = {
+      slot,
+      itemId,
+      definition: ASHEN_EDGE.definition,
+      kind: ASHEN_EDGE.kind,
+      damage: ASHEN_EDGE.damage,
+      range: ASHEN_EDGE.range,
+      cooldownTicks: ASHEN_EDGE.cooldownTicks,
+      modifiers: [ASHEN_EDGE.rollPool[index] ?? ASHEN_EDGE.rollPool[0]],
+    };
+    this.weapons = this.weapons.map((weapon) => (weapon.slot === slot ? replacement : weapon));
+    this.nextItemId += 1;
+    this.coins = (this.coins ?? 0) - offer.price;
+    this.shopOffers = this.shopOffers?.filter((entry) => entry.id !== offer.id);
+    this.tick += 3;
+    // The changed weapons array is the complete authoritative list, never a patch of one slot.
+    this.publishDelta([], [], {
+      weapons: this.weapons.map((weapon) => ({ ...weapon, modifiers: [...(weapon.modifiers ?? [])] })),
+      coins: this.coins,
+      shopOffers: (this.shopOffers ?? []).map((entry) => ({ ...entry })),
+    });
   }
 
   private advance(): void {

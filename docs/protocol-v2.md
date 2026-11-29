@@ -79,8 +79,8 @@ A complete baseline. `contracts/expedition-v2.json` `selection`, `running`, `flo
     { "id": 3, "kind": "enemy", "boss": true, "definition": "warden", "x": 2, "y": 1, "hp": 16 }
   ],
   "weapons": [
-    { "slot": 0, "definition": "blade", "kind": "melee", "damage": 3, "range": 1, "cooldownTicks": 12 },
-    { "slot": 1, "definition": "wand", "kind": "ranged", "damage": 2, "range": 5, "cooldownTicks": 18 }
+    { "slot": 0, "itemId": 1, "definition": "blade", "kind": "melee", "damage": 3, "range": 1, "cooldownTicks": 12, "modifiers": [] },
+    { "slot": 1, "itemId": 2, "definition": "wand", "kind": "ranged", "damage": 2, "range": 5, "cooldownTicks": 18, "modifiers": [] }
   ],
   "activeWeaponSlot": 0, "playerHealth": 10, "ticksUntilAttack": 0, "exitAvailable": false,
   "coins": 0, "shopOffers": [], "armor": null,
@@ -101,7 +101,7 @@ A complete baseline. `contracts/expedition-v2.json` `selection`, `running`, `flo
 | `floor.rows` | Square-ish tile rows; `#` is solid, actors are published separately |
 | `entities` | Live actors with `id`, `kind`, engine-owned `boss`, `definition`, `x`, `y`, `hp` |
 | `characters` | Player definitions selectable now, in stable order: every catalogue character without an `unlock` field plus those whose declared unlock the loaded profile holds. Without `--profile` it stays `["wanderer"]`; a profile victory adds `vanguard` after the grant commits. Selecting a definition not listed is a consumed no-op. A change of this list forces a snapshot |
-| `weapons` | Loadout slots in slot order; `damage` is the catalogue base, before passive, sharpen or profile bonuses, and `cooldownTicks` is that weapon's cadence, fixed by content |
+| `weapons` | Loadout slots in slot order; `damage` is the catalogue base, before passive, sharpen or profile bonuses, and `cooldownTicks` is that weapon's cadence, fixed by content. `itemId` is the run-local stable item identity (the starting weapons take items 1 and 2, a bought item takes the next value) and `modifiers` is the item's rolled modifier list, `[]` for a plain weapon. A bought `ashen_edge` appears here with its rolled `whetted_edge` or `blade_focus`; no client derives the roll or the final damage. The array is authoritative whenever a delta carries it and is replaced wholesale; an omitted `weapons` keeps the baseline. An older v2 baseline without `itemId`/`modifiers` stays readable |
 | `activeWeaponSlot` | Selected slot, `-1` without a weapon |
 | `playerHealth` | The player's hit points, `0` without a run |
 | `ticksUntilAttack` | Ticks left before the next attack with the active weapon, `0` when ready |
@@ -109,7 +109,7 @@ A complete baseline. `contracts/expedition-v2.json` `selection`, `running`, `flo
 | `ticksUntilAbility` | Ticks left before the ability may be used again, `0` when ready. It starts at `cooldownTicks` when a use resolves, decays once per tick, and resets on a floor transition and a new run. A missing key in an older v2 baseline reads as `0` |
 | `exitAvailable` | True once the floor boss is defeated; `advanceFloor` is then accepted while the run is still `running` |
 | `coins` | Coins this run has earned: `0` at the start, carried between floors, reset by a new run |
-| `shopOffers` | `[{"id":"bandage","price":4}]` the shop sells right now; `[]` outside the shop window, and independent of what the run can afford |
+| `shopOffers` | `[{"id":"bandage","price":4}]` the shop sells right now; `[]` outside the shop window, and independent of what the run can afford. The weapon offer is `{"id":"ashen_edge","price":6}`: it replaces the weapon in the active slot with one modifier rolled from its catalogue pool once per run, and it disappears from the list while the run holds one |
 | `armor` | The equipped body item `{"itemId":3,"definition":"spiked_vest"}`, or `null` while the run is unarmored. `itemId` is the run-local stable item identity (the starting weapons take items 1 and 2) and `definition` is the catalogue id. In a snapshot, a missing key (an older v2 baseline) means unarmored; in a delta, an omitted key retains the baseline value and an explicit `null` clears it. Render the published `itemId` and never assume 3 |
 
 ### Delta
@@ -175,8 +175,9 @@ the floor count changes nothing on this wire.
 | `sharpen` | 5 | +1 damage to every weapon hit for the rest of the run | always, until bought |
 | `hit_echo` | 5 | Deals 1 extra damage to the target of every weapon hit for the rest of the run | always, until bought once in the run |
 | `spiked_vest` | 6 | Auto-equips the one body item, whose catalogue flat modifier adds 1 damage to every weapon hit for the rest of the run | always, until the run owns a body item; once per run |
+| `ashen_edge` | 6 | Replaces the weapon in the active slot with one modifier rolled once at purchase from the catalogue `roll_pool` (`whetted_edge`, +1 flat, or `blade_focus`, 3/2); the item identity and roll are fixed afterwards and never previewed | while the shop window is open, the catalogue defines `ashen_edge` with a non-empty pool, the run has a live player and neither weapon slot holds one; once per run |
 
-Each offer can be bought once per shop window, and a bought offer leaves `shopOffers`. `hit_echo` and `spiked_vest` are the run-long exceptions: each is bought once per run, so later windows do not list it. The armor offer disappears because the single body slot is occupied, and `armor` then reports the equipped item on every snapshot and, on the purchase, in the delta view. The run starts unarmored; the starting loadout carries no body item. Victory and defeat snapshots still report the equipped item, exactly like a running floor; only `shopOffers` is empty in a terminal phase. A new run restarts the run-local item allocator, so its weapons take items 1 and 2 again.
+Each offer can be bought once per shop window, and a bought offer leaves `shopOffers`. `hit_echo`, `spiked_vest` and `ashen_edge` are the run-long exceptions: each is bought once per run, so later windows do not list it. The armor offer disappears because the single body slot is occupied, and `armor` then reports the equipped item on every snapshot and, on the purchase, in the delta view. The weapon offer disappears because a held `ashen_edge` withdraws it, and the purchase then publishes the complete `weapons` array with the new item and its roll. The run starts unarmored; the starting loadout carries no body item. Victory and defeat snapshots still report the equipped item, exactly like a running floor; only `shopOffers` is empty in a terminal phase. A new run restarts the run-local item allocator, so its weapons take items 1 and 2 again.
 `shopOffers` lists what is available, not what is affordable: a client may disable a button it
 cannot pay for from the published balance, but availability and price come from the engine and
 the client never prices an offer itself. A `buyOffer` for an unknown id, for an id outside the
