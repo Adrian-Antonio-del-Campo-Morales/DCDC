@@ -18,7 +18,9 @@ These criteria describe how the game will be evaluated once it is implemented.
 The criteria above remain the targets for the full game. This section records what the slice
 actually implements and which checks were executed against the frozen code tree at HEAD
 `c02b163`, committed unchanged as `79fb366` after the checks ran, so a green check here is not
-mistaken for a completed criterion. Detailed runs and limits live in
+mistaken for a completed criterion. The per-slice sections below add their own committed checks;
+where a later section or the summary table differs, the later record supersedes this baseline.
+Detailed runs and limits live in
 [effects verification](effects-verification.md), [tick performance](performance.md),
 [engine notes](../engine/CORE.md) and the [browser notes](../frontend/README.md).
 
@@ -160,10 +162,11 @@ claim; abort-on-content-failure mid-ability and a multi-target `hit_echo` count 
 native tests only; the browser check reads HUD text and disabled states, and the canvas is
 unchanged by this slice; no 10,000-floor campaign, benchmark or manual visual review was run.
 
-### Vanguard cleave slice (base 6e09f44)
+### Vanguard cleave slice (committed 2a308be)
 
 A second active ability, `cleave` (fixed 5 damage, Manhattan radius 1, 240-tick cooldown), is
-declared by `vanguard` through the existing catalogue `ability` field. `sunder` on `wanderer`,
+implemented in commit `2a308be` on top of `6e09f44` and declared by `vanguard` through the
+existing catalogue `ability` field. `sunder` on `wanderer`,
 the starting 14 HP, the single blade, the missing passive, the unlock and the `vigor` profile
 upgrade are unchanged, and no engine source, command, wire field, API or frontend source
 changed. Reports: `.git/vanguard-native-report.txt` (core), `.git/vanguard-core-ready.txt`
@@ -179,8 +182,9 @@ accurate at their commits; this section supersedes them.
 
 Host identity: `build/ranged-host/dcdc_host.exe`, sha256
 `fea8e6c41bc798de27bc42e018422477e9bc881d2b253b1ee7057fd87b7f4ce9`, frozen by the core marker;
-the frozen catalogue is
-`5ec7f2172441cbfce8fe168403ca30d83c3fb10e5a8f161c9db99ea958d2fc71`.
+the catalogue committed in `2a308be` is
+`5ec7f2172441cbfce8fe168403ca30d83c3fb10e5a8f161c9db99ea958d2fc71`, unchanged on disk at
+`0a70e40`.
 
 The native test commits `vigor` level 1 and the `vanguard` unlock, selects vanguard at 14 HP and
 publishes `cleave 5/radius 1/240`; one `UseAbility` next to the boss warden removes exactly 5
@@ -246,6 +250,25 @@ measures the damage the engine applies, so it is the proof of the authority. The
 run rolled `blade_focus` and measured its 9; the `whetted_edge` 7-damage branch is covered by the
 native locked vector (seed 4/item 3) and the scripted double, not by this browser attempt, since
 one seed produces one roll.
+
+#### Base modifiers kept on purchase (committed 0a70e40)
+
+`0a70e40` changes only the purchase branch in `engine/src/run.cpp`: an item keeps its
+definition's own `modifiers` and then installs the one rolled entry, where the earlier branch
+rebuilt the list from the roll alone. The shipped `ashen_edge` declares no base modifiers, so
+shipped play and its locked vectors are unchanged. A controlled catalogue whose `ashen_edge`
+declares `blade_focus` and rolls `whetted_edge` publishes both, as two unique monotonic
+instance IDs owned by item 3 with `next_effect_id` one past the last; the list and IDs survive
+`advance_floor`, and the measured boss hit is `(4 + keen_edge 2 + whetted_edge 1) × 3/2 = 10`
+(16 -> 6). A definition naming the same modifier in both lists keeps two independent instances
+and hits for `4 + 2 + 1 + 1 = 8` (16 -> 8). The focused native suite exited 0 with "all checks
+passed" and the campaign skipped, and the shipped 1000-step replay trace is byte-identical to
+the pre-fix baseline: 924,933 bytes, 1000 `tick` records, SHA-256
+`40012113d7ccd6332b0d817b015679415cf41a97e0198210df1e7eb45f17de04`, with the same counters.
+Reports: `.git/modifier-fix-report.txt` and `.git/modifier-final-review.txt`. Limits: the fix's
+own run was Windows only, so the pre-fix 7 is source-derived and not re-executed, and no browser,
+benchmark, campaign or explicit Linux pair was run for the fix alone; the Linux parity below was
+run separately at this HEAD.
 
 ### Ranged enemy slice (committed 1acdb9c)
 
@@ -355,7 +378,8 @@ exited 0 with identical counters (1000 entries, 977/3/20, 974/975, 33 blocked mo
 924,933 bytes with 1000 `tick` records and no CR byte, and `cmp` reports them byte-identical
 (SHA-256 `40012113d7ccd6332b0d817b015679415cf41a97e0198210df1e7eb45f17de04`), so all 1000 states
 match. The Linux build uses the test's own `#include <unistd.h>` for POSIX `::rmdir`; the earlier
-forced `-include unistd.h` flag is gone. Limits: one machine pair, tape and seed; the Linux
+forced `-include unistd.h` flag is gone. Limits: one Windows/WSL environment pair on one
+physical machine, one tape and seed; the Linux
 runtime SQLite 3.31.1 differs from the 3.52.0 compile-time header, but this tape configures no
 profile, so SQLite, network and reconnect are untouched; no host Linux build, benchmark,
 10,000-floor campaign or browser run was performed.
@@ -380,6 +404,25 @@ and no engine, content, contract or frontend file was touched. Limits: two passi
 machine with a thin content margin, not a stability claim, and the full `-R host` set was not
 re-run after the fix, so 4/4 is not claimed; the host needs the MSYS2 runtime directory on `PATH`
 when it is launched outside the CTest environment.
+
+#### Release validation at 0a70e40 (2026-11-29)
+
+A read-only final pass on the clean tree at HEAD `0a70e40` (tree `64e2345`) rebuilt the full
+Windows host and the isolated Linux core driver once each and reported PASS
+(`.git/release-validation-report.txt`). Linux: `engine/build/linux-verification` with GCC 9.4.0
+on WSL2 Ubuntu 20.04.6, no install, network or forced include, `--skip-generation-campaign`,
+exit 0, "all checks passed"; its replay trace is 924,933 bytes and `cmp`-identical to the
+Windows file and the `4001…` baseline, same SHA-256. Windows: rebuilt
+`build/ranged-host/dcdc_host.exe` (sha256
+`199d4a10f3358dd4a7b7a43340be0d817032c4bd24d23c5c730229816199e78d`) and `ctest -R host` passed
+4/4 in 28.18 s (`dcdc_host_tests`, `dcdc_host_engine_tests`, `dcdc_host_engine_expedition`,
+`dcdc_host_capture`), the first full host set since the capture pacing fix; logs
+`.git/release-linux.log` and `.git/release-host.log`. Limits: Linux is the core-only driver, not
+a host build; one Windows/WSL environment pair on one physical machine, one tape, seed and CTest
+attempt; the suite's profile cases are separate from the unprofiled tape; the SQLite 3.52.0
+header against a 3.31.1 runtime is disclosed, and the tape does not exercise SQLite, network or
+reconnect; no benchmark, 10,000-floor campaign, browser rerun or Windows engine-suite repeat.
+The browser proofs above ran on the earlier frozen host `fea8e6c4…`, not on this rebuilt binary.
 
 ### Performance
 
@@ -406,7 +449,7 @@ summary statistic for the Performance criterion are still to be decided.
 | Distinct regular enemies | 2 (`sentinel`, `archer`) | sentinel: native and browser combat; archer: native predicate, range, wall and cadence tests over the real combat path, and the real-host five-floor route publishes it on floors 3-5 (roster presence, not browser line of sight) |
 | Floor bosses | 1 (`warden`) | serves as the boss on every configured floor |
 | Weapons | 3 (`blade`, `wand`, `ashen_edge`) | the two starting weapons have native and browser attack tests; `ashen_edge` is bought, rolled, carried and reset in the eighth real-host route (9-damage `blade_focus` hit observed) and in the scripted checks |
-| Rolled item modifiers | 1 item (`ashen_edge`: one of `whetted_edge` or `blade_focus`) | engine-side roll with locked native vectors; the real-host browser route measured the `blade_focus` branch, the scripted double covers both wire shapes, and `whetted_edge` has the native vector only |
+| Rolled item modifiers | 1 item (`ashen_edge`: one of `whetted_edge` or `blade_focus`) | engine-side roll with locked native vectors; the real-host browser route measured the `blade_focus` branch, the scripted double covers both wire shapes, and `whetted_edge` has the native vector only; a controlled catalogue proves a definition's own modifiers are kept beside the roll (10 and 8 damage) |
 | Passives | 1 (`keen_edge`) | native damage tests |
 | Permanent upgrades | 1 (`vigor`) | SQLite ledger, restart route |
 | Character unlocks | 1 (`vanguard`) | profile victory commits it at ordinal 2 on the same run key as `vigor`; reused ledger, no schema change; native report and browser restart route |
@@ -449,7 +492,9 @@ shop weapon are implemented.
   compared, and the expedition itself runs with one worker in tests.
 * The rolled weapon's real-host proof is one successful eight-route attempt with retries 0, not a
   stability claim. That attempt observed the `blade_focus` branch and its 9-damage hit; the
-  `whetted_edge` 7-damage branch is not exercised in a browser here.
+  `whetted_edge` 7-damage branch is not exercised in a browser here. The base-modifier fix
+  `0a70e40` is proven by a controlled catalogue and the native suite, not by shipped content or a
+  browser route.
 * Synchronisation coverage is a drop and reconnect on the same run in a browser route plus the
   native capture suite, not an interrupted-and-restored connection under load.
 * The armored browser route passes in one full-suite attempt, but it is not a stable-suite
