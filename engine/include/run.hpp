@@ -35,6 +35,10 @@ struct Run {
     // Offers already bought in this run's shop, in purchase order. Each offer is bought at
     // most once per shop, and the shop record is cleared when its window closes.
     std::vector<std::string> purchased_offers;
+    // Weapons bought in this run's shops, in purchase order. One run-scoped ledger is shared by
+    // both weapon offers and is NEVER cleared by a floor transition, so a bought weapon cannot
+    // be re-bought after it was replaced and no purchase can reroll. A new run starts empty.
+    std::vector<std::string> purchased_weapons;
     // Monotonic run-local counter for installed effect instances. It survives floor changes,
     // so an instance ID identifies one installed definition for the whole run and is never
     // reused. Hitting never allocates.
@@ -64,11 +68,15 @@ inline constexpr const char* kOfferSpikedVest = "spiked_vest";
 // The one weapon offer. Its id is the catalogue weapon it buys into the active slot; the same
 // generic buyOffer command consumes one entry of the weapon's roll_pool.
 inline constexpr const char* kOfferAshenEdge = "ashen_edge";
+// The magic weapon offer. It is sold into the same ACTIVE slot with no roll: the catalogue
+// definition carries no roll_pool, so the purchase installs its own modifiers only.
+inline constexpr const char* kOfferEmberStaff = "ember_staff";
 inline constexpr unsigned kBandagePrice = 4;
 inline constexpr unsigned kSharpenPrice = 5;
 inline constexpr unsigned kHitEchoPrice = 5;
 inline constexpr unsigned kSpikedVestPrice = 6;
 inline constexpr unsigned kAshenEdgePrice = 6;
+inline constexpr unsigned kEmberStaffPrice = 6;
 inline constexpr int kBandageHeal = 3;
 inline constexpr int kSharpenDamageBonus = 1;
 // The shop is open exactly while the exit is: the window after the first boss falls.

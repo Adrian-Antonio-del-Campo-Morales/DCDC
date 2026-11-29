@@ -50,6 +50,15 @@
 // 7 (whetted_edge: 4 + 2 + 1) or 9 (blade_focus: (4 + 2) * 3/2) with no other bonus bought. The
 // route's own control hit and coin farming spend health the reference walk does not, so either
 // terminal phase is accepted before `Play again`, and the next run must start both items unrolled.
+//
+// The ninth route covers the one magic weapon, `ember_staff`: the wand in slot 1 is made active and
+// its bolt on a full-health sentinel is the control (wand 2 + keen_edge 2 = 4), the blade keeps item 1
+// in the other slot while the 6-coin offer replaces the active slot without a roll, the wire keeps
+// the closed `ranged` kind and adds `magic: true` with the engine's item identity, and the HUD says
+// `magic` for that weapon only. The purchase and the withdrawn offer survive a reconnect, the item
+// is carried to floor two, and the first staff bolt on that floor's boss removes exactly 5 (staff 3
+// + keen_edge 2) with the ability never used. The route's own control hit and one enemy fight spend
+// health the reference walk does not, so either terminal phase is accepted before `Play again`.
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -185,12 +194,16 @@ type Vec = { dx: number; dy: number };
 const keyFor = (direction: Vec) => KEY[`${direction.dx},${direction.dy}` as keyof typeof KEY];
 
 async function equip(page: Page, wire: Wire, slot: number): Promise<void> {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  // A switch is only real once the engine publishes it, so the wait follows the published slot
+  // instead of a fixed number of presses: the walk's own queued keys can delay one press.
+  const deadline = Date.now() + 3_000;
+  while (Date.now() < deadline) {
+    await wire.pull(page);
     if (wire.view?.activeWeaponSlot === slot) return;
     await page.keyboard.press(slot === 0 ? "1" : "2");
-    await sleep(30);
-    await wire.pull(page);
+    await sleep(60);
   }
+  await wire.pull(page);
 }
 
 function solid(wire: Wire, x: number, y: number): boolean {
@@ -348,6 +361,11 @@ type Played = {
 type PlayOptions = {
   /** Wall-clock walk budget; the two-floor routes keep the shared default. */
   budgetMs?: number;
+  /** Weapon slot the walk keeps active for combat; the reference walk uses slot 0 (the blade). */
+  slot?: number;
+  /** Slot switched to for the measured first boss strike only; defaults to `slot`, so a route
+   *  can measure a bought weapon without fighting the whole floor with it. */
+  measureSlot?: number;
   /** Run once per shop window, before the route takes that floor's exit. */
   shop?: (floor: number) => Promise<void>;
   /** Called once with the first publication of each floor the walk reaches. */
@@ -357,6 +375,8 @@ type PlayOptions = {
 /** Play until the run reaches a terminal phase, holding the route to the floor boss. */
 async function play(page: Page, wire: Wire, options: PlayOptions = {}): Promise<Played> {
   const deadline = Date.now() + (options.budgetMs ?? BUDGET_MS);
+  const slot = options.slot ?? 0;
+  const measureSlot = options.measureSlot ?? slot;
   let seen = "";
   let facing: Vec = { dx: 1, dy: 0 };
   let held: string | null = null;
@@ -433,16 +453,24 @@ async function play(page: Page, wire: Wire, options: PlayOptions = {}): Promise<
       actor && Math.abs(actor.x - me.x) + Math.abs(actor.y - me.y) === 1);
     if (adjacent) {
       await release();
-      await equip(page, wire, 0);
+      await equip(page, wire, slot);
       // The first strike this walk lands on a floor boss is the damage measurement: the walk has
       // to reach and kill that boss anyway, so measuring adds no detour and no extra combat.
       if (adjacent.boss && firstStrike === null) {
+        if (measureSlot !== slot) {
+          await equip(page, wire, measureSlot);
+          await wire.pull(page);
+          if (wire.view?.activeWeaponSlot !== measureSlot) {
+            throw new Error(`the walk could not select slot ${measureSlot} for the measurement`);
+          }
+        }
         const measured = await strike(page, wire, adjacent.id, facing);
         facing = measured.facing;
         if (measured.damage !== null) {
           firstStrike = measured.damage;
           console.log(`[walk] first boss strike removed ${firstStrike} health`);
         }
+        if (measureSlot !== slot) await equip(page, wire, slot);
       } else {
         facing = await swing(page, wire, adjacent.id, facing);
       }
@@ -469,7 +497,7 @@ async function play(page: Page, wire: Wire, options: PlayOptions = {}): Promise<
     const blocker = enemies.find((actor) => actor.x === ahead.x && actor.y === ahead.y);
     if (blocker) {
       await release();
-      await equip(page, wire, 0);
+      await equip(page, wire, slot);
       facing = await swing(page, wire, blocker.id, facing);
       continue;
     }
@@ -497,11 +525,15 @@ async function play(page: Page, wire: Wire, options: PlayOptions = {}): Promise<
   };
 }
 
-/** Walk to the floor boss with the blade and land exactly one strike, returning the health
- *  that strike removed. The walk kills blockers like the shared route does, so the probe
- *  spends no more combat than `play` already would; only the first hit on the boss is
- *  measured, and the rest of the fight stays with `play`. */
-async function firstBossHit(page: Page, wire: Wire): Promise<number> {
+/** Walk to the floor boss with the weapon in `slot` (the blade by default), land exactly one strike
+ *  with `measureSlot` (the same weapon unless a route measures another) and return the health that
+ *  strike removed. The walk kills blockers like the shared route does, so the probe spends no more
+ *  combat than `play` already would; only the first hit on the boss is measured, and the rest of the
+ *  fight stays with `play`. */
+async function firstBossHit(
+  page: Page, wire: Wire, slot = 0, measureSlot = slot,
+  pick: (wire: Wire) => GameActor | null = (current) => current.boss(),
+): Promise<number> {
   const deadline = Date.now() + PROBE_MS;
   let facing: Vec = { dx: 1, dy: 0 };
   let held: string | null = null;
@@ -538,12 +570,18 @@ async function firstBossHit(page: Page, wire: Wire): Promise<number> {
       await assertEnginePublishing(page, stuckSince, lastTick, "the probe to the floor boss");
     }
     const me = wire.player();
-    const boss = wire.boss();
-    if (!me || !boss) throw new Error("probe: the floor boss is not published");
+    const boss = pick(wire);
+    if (!me || !boss) throw new Error("probe: the measured target is not published");
 
     if (Math.abs(boss.x - me.x) + Math.abs(boss.y - me.y) === 1) {
       await release();
-      await equip(page, wire, 0);
+      await equip(page, wire, measureSlot);
+      if (measureSlot !== slot) {
+        await wire.pull(page);
+        if (wire.view?.activeWeaponSlot !== measureSlot) {
+          throw new Error(`the probe could not select slot ${measureSlot} for the measurement`);
+        }
+      }
       const before = boss.hp;
       const measured = await strike(page, wire, boss.id, facing);
       facing = measured.facing;
@@ -574,7 +612,7 @@ async function firstBossHit(page: Page, wire: Wire): Promise<number> {
     const blocker = wire.enemies().find((actor) => actor.x === ahead.x && actor.y === ahead.y);
     if (blocker) {
       await release();
-      await equip(page, wire, 0);
+      await equip(page, wire, slot);
       facing = await swing(page, wire, blocker.id, facing);
       continue;
     }
@@ -1597,7 +1635,8 @@ test.describe("expedition against the real engine", () => {
     if (!offer) throw new Error("the weapon offer left the shop before it could be bought");
     expect(offer.price, "the shipped weapon costs six coins").toBe(6);
     const offerIds = wire.offers();
-    expect(offerIds[offerIds.length - 1], "the weapon is listed last").toBe("ashen_edge");
+    expect(offerIds.slice(-2), "the two weapon offers close the list")
+      .toEqual(["ashen_edge", "ember_staff"]);
 
     // The shop states the engine's effect and previews no roll: neither modifier is named.
     const button = page.locator('button[data-offer="ashen_edge"]');
@@ -1738,6 +1777,212 @@ test.describe("expedition against the real engine", () => {
     await expect(hud(page, "weapon")).toHaveText("Blade");
     await expect(hud(page, "weapon-item")).toHaveText("Item 1");
     await expect(hud(page, "weapon-roll")).toHaveText("No modifier");
+    expect(errors).toEqual([]);
+  });
+
+  test("buys ember_staff into the active slot and bolts floor two for five", async ({ page }) => {
+    test.setTimeout(300_000);
+    await startHost();
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(String(error)));
+    await recordWire(page);
+
+    await openExpedition(page);
+    await chooseWanderer(page);
+
+    const wire = new Wire();
+    await wire.pull(page);
+    const runId = wire.view?.runId ?? null;
+    expect(runId, "character selection must open a run").not.toBeNull();
+    // A new run publishes the two catalogue weapons, in slots 0 and 1, and neither is magic.
+    expect(wire.view?.weapons.map((weapon) => weapon.definition)).toEqual(["blade", "wand"]);
+    expect(wire.view?.weapons.map((weapon) => weapon.itemId)).toEqual([1, 2]);
+    expect(wire.view?.weapons.every((weapon) => weapon.magic === undefined),
+      "an ordinary weapon publishes no magic flag").toBe(true);
+    expect(wire.view?.activeWeaponSlot).toBe(0);
+
+    // The staff replaces the weapon in the ACTIVE slot, so the wand's slot is selected first.
+    await page.keyboard.press("2");
+    await expect.poll(async () => { await wire.pull(page); return wire.view?.activeWeaponSlot; })
+      .toBe(1);
+    await expect(hud(page, "weapon")).toHaveText("Wand");
+    await expect(hud(page, "weapon-item")).toHaveText("Item 2");
+    await expect(hud(page, "weapon-roll")).toHaveText("No modifier");
+
+    // The wand bolt on a full-health sentinel is the control: wand 2 plus keen_edge 2 removes
+    // exactly 4 of its 5 health. The walk keeps the blade, so the wand's slower cadence is spent on
+    // a 1-damage enemy instead of handing the warden a free strike that the next floor cannot pay.
+    const regular = (current: Wire) => {
+      const me = current.player();
+      if (!me) return null;
+      return [...current.enemies()].filter((actor) => !actor.boss)
+        .sort((a, b) => Math.abs(a.x - me.x) + Math.abs(a.y - me.y)
+          - Math.abs(b.x - me.x) - Math.abs(b.y - me.y))[0] ?? null;
+    };
+    const control = await firstBossHit(page, wire, 0, 1, regular);
+    expect(control, "the control wand bolt removes wand 2 plus keen_edge 2").toBe(4);
+    console.log(`[staff] control ${control} at ${wire.player()?.hp} HP, coins ${wire.coins()}`);
+
+    // The reference walk's blade then reaches the floor-one boss and lands its first hit; the rest
+    // of that fight is the shared swing. The wand's slot is selected again inside the shop.
+    await equip(page, wire, 0);
+    await firstBossHit(page, wire);
+    const boss = wire.boss();
+    if (!boss) throw new Error("the floor-one boss left before the shop could open");
+    await swing(page, wire, boss.id, { dx: 1, dy: 0 });
+    await expect(hud(page, "exit")).toHaveText(/Open/);
+
+    // The boss death opens the exit and the shop in the same publication; the magic weapon is last.
+    await expect.poll(async () => { await wire.pull(page); return wire.offers(); })
+      .toContain("ember_staff");
+    const offer = wire.view?.shopOffers?.find((entry) => entry.id === "ember_staff");
+    if (!offer) throw new Error("the magic offer left the shop before it could be bought");
+    expect(offer.price, "the shipped magic weapon costs six coins").toBe(6);
+    const offerIds = wire.offers();
+    expect(offerIds[offerIds.length - 1], "the magic weapon is listed last").toBe("ember_staff");
+
+    // The shop states the engine's chain and previews no number of its own.
+    const button = page.locator('button[data-offer="ember_staff"]');
+    await expect(button).toBeVisible();
+    await expect(button).toBeEnabled();
+    await expect(button).toContainText("Ember staff");
+    await expect(button).toContainText(`${offer.price} coins`);
+    await expect(button).toContainText("arcs to a second nearby enemy");
+    await expect(button).not.toContainText(/\d+ dmg|\d+ damage/);
+    // Nothing is sold yet: make the wand's slot active so the purchase replaces it, and leave the
+    // blade's item 1 in the other slot.
+    await page.keyboard.press("2");
+    await expect.poll(async () => { await wire.pull(page); return wire.view?.activeWeaponSlot; })
+      .toBe(1);
+    const beforeStaff = wire.view?.weapons.find((weapon) => weapon.slot === 1);
+    expect(beforeStaff).toMatchObject({ definition: "wand", itemId: 2, modifiers: [] });
+    expect(beforeStaff?.magic, "the wand must not carry the magic flag").toBeUndefined();
+
+    // Five boss coins are one short of six, so the route earns the difference on this floor.
+    await earnCoins(page, wire, offer.price);
+    const coinsAtShop = wire.coins();
+    expect(coinsAtShop, "the floor-one purse must cover the staff's published price")
+      .toBeGreaterThanOrEqual(offer.price);
+    expect(wire.coins(), "every defeat the wire counted must be the balance").toBe(wire.earned);
+    await expect(hud(page, "coins")).toHaveText(String(coinsAtShop));
+    console.log(`[staff] shop at ${wire.player()?.hp} HP, coins ${coinsAtShop}, ` +
+      `earned ${wire.earned}`);
+
+    await button.click();
+    const afterPurchase = coinsAtShop - offer.price;
+    await expect.poll(async () => { await wire.pull(page); return wire.view?.coins; })
+      .toBe(afterPurchase);
+    await expect.poll(async () => { await wire.pull(page); return wire.offers(); })
+      .not.toContain("ember_staff");
+    await expect(button).toHaveCount(0);
+    await expect(hud(page, "coins")).toHaveText(String(afterPurchase));
+
+    // The authoritative view after the purchase: the active slot holds the magic definition with
+    // the closed `ranged` kind, the engine's item identity and no rolled modifier, while the blade
+    // keeps item 1 and the inactive slot's own entry travels with it.
+    await expect.poll(async () => {
+      await wire.pull(page);
+      return wire.view?.weapons.find((weapon) => weapon.slot === 1)?.definition ?? null;
+    }).toBe("ember_staff");
+    const weapons = wire.view?.weapons ?? [];
+    const staff = weapons.find((weapon) => weapon.slot === 1);
+    const blade = weapons.find((weapon) => weapon.slot === 0);
+    if (!staff || !blade) throw new Error("the accepted purchase must publish both slots");
+    expect(staff).toMatchObject({
+      slot: 1, definition: "ember_staff", kind: "ranged", magic: true, damage: 3, range: 4,
+      cooldownTicks: 24, modifiers: [],
+    });
+    expect(staff.itemId, "the engine allocates a run-local item id").toBeGreaterThan(2);
+    expect(wire.view?.activeWeaponSlot, "the purchase keeps the chosen active slot").toBe(1);
+    expect(blade).toMatchObject({
+      slot: 0, definition: "blade", itemId: 1, kind: "melee", modifiers: [],
+    });
+    expect(blade.magic, "the untouched blade stays without the flag").toBeUndefined();
+    expect(weapons, "the replacement leaves two weapon slots").toHaveLength(2);
+
+    // The HUD names magic only from the published flag, and the identity is the engine's.
+    await expect(hud(page, "weapon")).toHaveText("Ember staff");
+    await expect(hud(page, "weapon-item")).toHaveText(`Item ${staff.itemId}`);
+    await expect(hud(page, "weapon-roll")).toHaveText("No modifier");
+    await expect(hud(page, "weapons").locator('li[data-slot="1"]'))
+      .toHaveText(`2 · Ember staff — magic, 3 dmg, range 4 · No modifier`);
+    await expect(hud(page, "weapons").locator('li[data-slot="0"]'))
+      .toHaveText("1 · Blade — melee, 3 dmg, reach 1 · No modifier");
+
+    // Reconnect inside the shop window: the same run, floor, balance, item and flag come back
+    // from the server snapshot, and the bought offer stays withdrawn.
+    const runBefore = wire.view?.runId;
+    const floorBefore = wire.view?.floorId;
+    const sessionBefore = wire.view?.session;
+    await dropGameSocket(page);
+    await expect.poll(async () => {
+      await wire.pull(page);
+      return wire.view !== null && wire.view.session !== sessionBefore;
+    }, { timeout: 20_000 }).toBe(true);
+    await expect(hud(page, "status")).toHaveText("Connected");
+    expect(wire.view?.runId, "the reconnect keeps the run").toBe(runBefore);
+    expect(wire.view?.floorId, "the reconnect keeps the floor").toBe(floorBefore);
+    expect(wire.coins(), "the reconnect keeps the spent balance").toBe(afterPurchase);
+    expect(wire.view?.weapons.find((weapon) => weapon.slot === 1),
+      "the reconnect restores the same magic item").toEqual(staff);
+    expect(wire.offers(), "the reconnect does not resurrect the bought staff")
+      .not.toContain("ember_staff");
+    await expect(page.locator('button[data-offer="ember_staff"]')).toHaveCount(0);
+    await expect(hud(page, "weapon-item")).toHaveText(`Item ${staff.itemId}`);
+    await expect(hud(page, "weapons")).toContainText("Ember staff — magic, 3 dmg, range 4");
+    await expect(hud(page, "coins")).toHaveText(String(afterPurchase));
+    await expect(hud(page, "exit")).toHaveText(/Open/);
+
+    // Leave floor one: the staff is carried by the player, not by the shop window. The run-scoped
+    // ledger's refusal to sell a weapon twice after a floor change is the native proof; here the
+    // closed window lists no offer at all.
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline && wire.view?.floorId === floorBefore) {
+      await page.keyboard.press("Enter");
+      await sleep(150);
+      await wire.pull(page);
+    }
+    expect(wire.view?.floorId, "the exit leads to floor two").toBe(2);
+    expect(wire.view?.weapons.find((weapon) => weapon.slot === 1),
+      "the floor change keeps the magic item").toEqual(staff);
+    expect(wire.view?.weapons.find((weapon) => weapon.slot === 0)).toMatchObject({
+      definition: "blade", itemId: 1, modifiers: [],
+    });
+    expect(wire.offers(), "the shop is empty outside its window").toEqual([]);
+    expect(wire.view?.ticksUntilAbility, "the floor change readies the ability").toBe(0);
+
+    // The first staff bolt on the floor-two boss is the measurement: staff 3 plus keen_edge 2 = 5,
+    // one more than the wand control, with no ability use anywhere in the route.
+    const played = await play(page, wire, { measureSlot: 1 });
+    expect(played.floorId, "the magic run reaches floor two").toBe(2);
+    expect(played.phase, `the magic run ended as ${played.phase}`).toMatch(/^(victory|defeat)$/);
+    expect(played.firstBossHit,
+      `the staff bolt removed ${played.firstBossHit}, the wand control removed ${control}`).toBe(5);
+    expect(played.firstBossHit, "the staff must beat the wand control").toBe(control + 1);
+    if (played.phase === "victory") {
+      expect(wire.view?.ticksUntilAbility, "the route never used the ability").toBe(0);
+    }
+
+    // Both terminal phases offer Play again; the control hit and the coin farming spend health
+    // the reference walk does not.
+    await expect(page.locator("#screen")).toBeVisible();
+    await page.getByRole("button", { name: "Play again" }).click();
+    await expect(hud(page, "phase")).toHaveText("Selection");
+    await chooseWanderer(page);
+    await wire.pull(page);
+    const nextRun = wire.view?.runId ?? null;
+    expect(nextRun, "the new run gets its own identity").not.toBe(runBefore);
+    expect(wire.view?.weapons.map((weapon) => weapon.definition),
+      "a new run restores the starting loadout").toEqual(["blade", "wand"]);
+    expect(wire.view?.weapons.map((weapon) => weapon.itemId),
+      "a new run restarts the item allocator").toEqual([1, 2]);
+    expect(wire.view?.weapons.every((weapon) => weapon.magic === undefined),
+      "a new run starts without the magic flag").toBe(true);
+    expect(wire.coins(), "a new run starts with an empty purse").toBe(0);
+    await expect(hud(page, "weapon")).toHaveText("Blade");
+    await expect(hud(page, "weapon-item")).toHaveText("Item 1");
+    await expect(hud(page, "weapon-roll")).toHaveText("No modifier");
+    await expect(hud(page, "weapons")).not.toContainText("Ember staff");
     expect(errors).toEqual([]);
   });
 });

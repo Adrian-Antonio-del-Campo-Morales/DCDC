@@ -37,6 +37,7 @@ const LABELS: Readonly<Record<string, string>> = {
   bandage: "Bandage",
   sharpen: "Sharpen",
   spiked_vest: "Spiked vest",
+  ember_staff: "Ember staff",
   sunder: "Sunder",
 };
 
@@ -129,6 +130,11 @@ function decodeWeapon(value: unknown, path: string): Weapon {
     ? undefined
     : asArray(weapon.modifiers, `${path}.modifiers`)
       .map((entry, index) => asText(entry, `${path}.modifiers[${index}]`));
+  // Additive like the roll: an older v2 entry omits `magic`, so it stays absent instead of
+  // being asserted false, and the closed melee/ranged kind is unaffected either way.
+  const magic = weapon.magic === undefined || weapon.magic === null
+    ? undefined
+    : asBoolean(weapon.magic, `${path}.magic`);
   return {
     slot: asInteger(weapon.slot, `${path}.slot`, 0),
     definition: asText(weapon.definition, `${path}.definition`),
@@ -138,6 +144,7 @@ function decodeWeapon(value: unknown, path: string): Weapon {
     cooldownTicks: asInteger(weapon.cooldownTicks, `${path}.cooldownTicks`, 0),
     ...(itemId === undefined ? {} : { itemId }),
     ...(modifiers === undefined ? {} : { modifiers }),
+    ...(magic === undefined ? {} : { magic }),
   };
 }
 

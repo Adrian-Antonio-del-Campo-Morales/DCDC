@@ -35,6 +35,19 @@ export const LOADOUT: readonly Weapon[] = [
   { slot: 1, itemId: 2, definition: "short-bow", kind: "ranged", damage: 3, range: 4, cooldownTicks: 6, modifiers: [] },
 ];
 
+/** The magic shop weapon: the wire kind stays `ranged` and the additive `magic` flag marks it,
+ *  so an unchanged strict client keeps decoding the weapon entry.
+ */
+export const EMBER_STAFF = {
+  definition: "ember_staff",
+  kind: "ranged" as const,
+  magic: true as const,
+  damage: 3,
+  range: 4,
+  cooldownTicks: 24,
+  price: 6,
+};
+
 /** The one purchasable weapon of this slice, mirrored from the frozen weapon contract. */
 export const ASHEN_EDGE = {
   definition: "ashen_edge",
@@ -418,31 +431,49 @@ export class HostSim {
     this.publishDelta([], [], { activeWeaponSlot: slot });
   }
 
-  /** The stand-in owns only this slice's offer: the other offers are scripted by each test. */
+  /** The stand-in owns only this slice's offers: the other offers are scripted by each test. */
   private buyOffer(offerId: string): void {
     if (this.phase !== "running") return;
     const offer = this.shopOffers?.find((entry) => entry.id === offerId);
     if (!offer) return;
-    if (offerId !== ASHEN_EDGE.definition) return;
     if ((this.coins ?? 0) < offer.price) return;
-    // The once-per-run authority is the loadout itself: one ashen_edge can never be owned.
-    if (this.weapons.some((weapon) => weapon.definition === ASHEN_EDGE.definition)) return;
     const slot = this.activeWeaponSlot;
     if (!this.weapons.some((weapon) => weapon.slot === slot)) return;
 
-    // Allocate the identity first, then roll once from the run seed and that identity.
-    const itemId = this.nextItemId;
-    const index = Number(lootRoll(this.seed, itemId) % BigInt(ASHEN_EDGE.rollPool.length));
-    const replacement: Weapon = {
-      slot,
-      itemId,
-      definition: ASHEN_EDGE.definition,
-      kind: ASHEN_EDGE.kind,
-      damage: ASHEN_EDGE.damage,
-      range: ASHEN_EDGE.range,
-      cooldownTicks: ASHEN_EDGE.cooldownTicks,
-      modifiers: [ASHEN_EDGE.rollPool[index] ?? ASHEN_EDGE.rollPool[0]],
-    };
+    let replacement: Weapon;
+    if (offerId === ASHEN_EDGE.definition) {
+      // The once-per-run authority is the loadout itself: one ashen_edge can never be owned.
+      if (this.weapons.some((weapon) => weapon.definition === ASHEN_EDGE.definition)) return;
+      // Allocate the identity first, then roll once from the run seed and that identity.
+      const itemId = this.nextItemId;
+      const index = Number(lootRoll(this.seed, itemId) % BigInt(ASHEN_EDGE.rollPool.length));
+      replacement = {
+        slot,
+        itemId,
+        definition: ASHEN_EDGE.definition,
+        kind: ASHEN_EDGE.kind,
+        damage: ASHEN_EDGE.damage,
+        range: ASHEN_EDGE.range,
+        cooldownTicks: ASHEN_EDGE.cooldownTicks,
+        modifiers: [ASHEN_EDGE.rollPool[index] ?? ASHEN_EDGE.rollPool[0]],
+      };
+    } else if (offerId === EMBER_STAFF.definition) {
+      if (this.weapons.some((weapon) => weapon.definition === EMBER_STAFF.definition)) return;
+      // No roll: the catalogue stats are fixed, so the purchase has nothing to preview.
+      replacement = {
+        slot,
+        itemId: this.nextItemId,
+        definition: EMBER_STAFF.definition,
+        kind: EMBER_STAFF.kind,
+        magic: EMBER_STAFF.magic,
+        damage: EMBER_STAFF.damage,
+        range: EMBER_STAFF.range,
+        cooldownTicks: EMBER_STAFF.cooldownTicks,
+        modifiers: [],
+      };
+    } else {
+      return;
+    }
     this.weapons = this.weapons.map((weapon) => (weapon.slot === slot ? replacement : weapon));
     this.nextItemId += 1;
     this.coins = (this.coins ?? 0) - offer.price;

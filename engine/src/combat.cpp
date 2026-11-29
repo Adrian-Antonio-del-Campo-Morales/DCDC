@@ -49,4 +49,29 @@ std::vector<Id> ability_targets(const World& world, Id source, int radius) {
     return targets;
 }
 
+std::vector<Id> chain_targets(const World& world, Id source, Id primary_target, int radius) {
+    std::vector<Id> targets;
+    const auto primary = world.entities.find(primary_target);
+    if (primary == world.entities.end() || primary->second.hp <= 0) return targets;
+    // The ordered pair starts with the primary even though a lower-ID arc may follow it: this
+    // deliberately differs from the single global ascending pass of an ability.
+    targets.push_back(primary_target);
+    Id arc = 0;
+    int arc_distance = 0;
+    // std::map iteration is ascending entity ID, and only a strictly nearer enemy replaces the
+    // incumbent, so an equal distance keeps the lower ID.
+    for (const auto& entry : world.entities) {
+        if (entry.first == source || entry.first == primary_target) continue;
+        if (entry.second.kind != ActorKind::enemy || entry.second.hp <= 0) continue;
+        const int distance = tile_distance(primary->second.position, entry.second.position);
+        if (distance > radius) continue;
+        if (arc == 0 || distance < arc_distance) {
+            arc = entry.first;
+            arc_distance = distance;
+        }
+    }
+    if (arc != 0) targets.push_back(arc);
+    return targets;
+}
+
 } // namespace dcdc

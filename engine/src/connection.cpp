@@ -147,8 +147,8 @@ const char* phase_name(Phase phase) {
     return "running";
 }
 
-// Additive v2 weapon record: itemId and the rolled modifiers join the catalogue stats. v1
-// snapshots and deltas return before `weapons`, so neither field can appear on v1.
+// Additive v2 weapon record: itemId, the rolled modifiers and the magic flag join the catalogue
+// stats. v1 snapshots and deltas return before `weapons`, so none of them can appear on v1.
 Json weapon_json(const WeaponView& weapon, int version) {
     Json value;
     value["slot"] = weapon.slot;
@@ -156,7 +156,13 @@ Json weapon_json(const WeaponView& weapon, int version) {
         value["itemId"] = weapon.item_id;
     }
     value["definition"] = weapon.definition;
+    // The closed v2 kind enum keeps its old value: a magic weapon casts along the ranged
+    // geometry, so it publishes "ranged" plus one additive optional flag. An unchanged strict
+    // v2 reader accepts "ranged" and ignores the unknown field, and v1 publishes no weapons.
     value["kind"] = weapon.kind == WeaponKind::melee ? "melee" : "ranged";
+    if (version >= kProtocolV2 && weapon.kind == WeaponKind::magic) {
+        value["magic"] = true;
+    }
     value["damage"] = weapon.damage;
     value["range"] = weapon.range;
     value["cooldownTicks"] = weapon.cooldown_ticks;

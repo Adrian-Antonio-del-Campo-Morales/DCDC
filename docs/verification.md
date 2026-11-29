@@ -441,6 +441,76 @@ fixture, one unpinned machine and one sequential pair, with no rich-effects cont
 fixture catalogue omits the `modifiers` and `triggers` blocks). The benchmark scenario and
 summary statistic for the Performance criterion are still to be decided.
 
+### Magic weapon slice (`ember_staff`)
+
+One purchasable magic weapon, `ember_staff` (catalogue `kind: "magic"`, damage 3, range 4, cadence
+24, no roll pool, price 6), is sold into the same ACTIVE slot as `ashen_edge` and shares one
+run-scoped `Run::purchased_weapons` ledger that `advance_floor` never clears. The v2 wire keeps the
+closed `kind: "ranged"` and adds an optional `magic: true`, so an unchanged strict client still
+decodes the entry and v1 bytes are unchanged; the HUD prints `magic` only from that flag. Rules and
+ledger: `.git/magic-contract.txt`; core evidence `.git/magic-core-ready.txt`; UI and scripted checks
+`.git/magic-ui-ready.txt`; browser `.git/magic-browser-report.txt`. Each root re-checks its victim
+when it resolves, not the caster: if the primary's `death_backlash` kills the player, the arc root
+still resolves, the same shape as the `sunder` roots. No caster check is claimed.
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Core suite | `build/magic-core/dcdc_engine_tests.exe --skip-generation-campaign data` | exit 0, "all checks passed" (core owner) |
+| Linux core rerun | `cd engine/build/magic-validation && DCDC_REPLAY_TRACE=<abs>/linux.txt ../linux-verification/build/dcdc_engine_tests --skip-generation-campaign /mnt/d/DEVEL/DCDC/data` | exit 0, "all checks passed", campaign skipped; 946,337-byte trace `cmp`-identical to the Windows file (`.git/magic-linux-report.txt`) |
+| Native CTest suites | `ctest --test-dir build/magic-core -E '^dcdc_engine_tests$' --output-on-failure` | 8/8 passed (core owner) |
+| Frontend typecheck | `npm --prefix frontend run typecheck` | exit 0 (`.git/magic-browser-typecheck.log`) |
+| Scripted frontend suite | `npm --prefix frontend test` | 31/31 in 15.0 s, retries 0, as reported in `.git/magic-ui-ready.txt`; not rerun because `frontend/src` did not change |
+| Single nine-route attempt | `DCDC_HOST_EXE=<repo>/build/magic-core/dcdc_host.exe DCDC_EXPEDITION_PORT=8792 npm --prefix frontend run test:expedition -- --retries 0` | 9/9 passed in 1.2 m, 0 failed, retries 0, exit 0 (`.git/magic-browser-run.log`) |
+| Frontend production build | `npm --prefix frontend run build` | exit 0, unchanged from the UI phase (no `frontend/src` change) |
+
+Host identity: `build/magic-core/dcdc_host.exe`, sha256
+`87f795a886db5b2d19d3071fac7964ca0b97831946c789a9891e795e6c0d5fe1`.
+
+The ninth real-host route (`frontend/tests/expedition-native.spec.ts`) passed inside the one
+nine-route attempt, with the eight earlier routes and their seeds, budgets and victory assertions
+unchanged. Against the engine's own publications it asserted: a starting loadout of `blade` and
+`wand` (items 1 and 2) publishing no `magic` flag; the wand's bolt on a full-health sentinel as the
+control, removing exactly 4 (wand 2 + `keen_edge` 2, observed `boss 5 -> 1`); the `ember_staff`
+offer listed after `ashen_edge` at a published price of 6, describing the arc and previewing no
+damage; the purchase through the existing `buyOffer` command with the wand's slot active, so the
+blade kept item 1 while slot 1 published `kind: "ranged"`, `magic: true`, base `damage` 3, range
+4, cadence 24, no modifier and the engine's item id; the HUD reading `Ember staff — magic, 3 dmg,
+range 4` for that row and `melee` for the blade; a reconnect inside the window restoring the same
+run, floor, balance and item with the offer still withdrawn; a floor change carrying the item with
+an empty shop; and one floor-two boss bolt removing exactly 5 (staff 3 + `keen_edge` 2, observed
+`16 -> 11`) with the ability never used. That route's own control hit and coin farming spend health
+the reference walk does not, so it accepts either terminal phase; this run ended in defeat on floor
+two after the measurement, and `Play again` reset to items 1 and 2 without the flag.
+
+Two earlier attempts on this route set failed before that green run, and their console output was
+overwritten by the reruns rather than kept as separate files, so their outcome comes from the
+session handoff. The first full nine-route attempt passed eight and failed the magic route with a
+null measurement because the floor boss died before the route reached its adjacent-only strike.
+The isolated retry then failed at slot-1 selection because the shared `equip` helper pressed a
+fixed three times and could lose one press. Both are test-driver assumptions about pacing and
+selection, not engine behaviour; no engine, catalogue or wire source changed between the failed
+and passing attempts. The driver corrections are additive: `equip` now waits for the published
+`activeWeaponSlot`, and `play`/`firstBossHit` gained optional `slot` (0), `measureSlot` (the same
+slot) and `pick` (the floor boss) arguments whose defaults leave the eight earlier routes on their
+original weapon, target, seeds, budgets and heals. Route 8's last-offer assertion was retargeted
+from `ashen_edge` alone to the exact pair `[ashen_edge, ember_staff]`, which is stricter, not
+weaker. The isolated retry passed 1/1 in 9.8 s and the full rerun 9/9 in 1.2 m, both retries 0.
+
+The magic slice's canonical replay state now includes the run-scoped weapon ledger, so its
+1000-step trace is a new baseline by format, not a parity check: 946,337 bytes, SHA-256
+`864eef8c…406c`, beside the dated pre-magic 924,933 bytes / `4001…f17de04`. That Windows file is
+matched byte for byte by a core-only Linux rerun at this HEAD: WSL2 Ubuntu 20.04.6, GCC 9.4.0, the
+same 1000 records, `--skip-generation-campaign`, exit 0 and "all checks passed", 946,337 bytes,
+the same SHA-256 and `cmp` silent. The earlier Windows/WSL pair belongs to the pre-magic format
+and does not carry over to the new one.
+
+Limits: the bolt's arc target rule, its victim-only re-check (the caster's death does not cancel a
+queued arc) and the ledger's refusal to re-sell a replaced weapon after a floor change are native
+proofs, not browser measurements; the control (wand 4 on a 5-HP sentinel) and the measured bolt
+(staff 5 on the 16-HP boss) are different targets; one attempt is not a stability claim; and no
+Linux host build, benchmark or 10,000-floor campaign was run for this slice, though the core-only
+Linux driver was rebuilt and its 1000-record trace matches Windows byte for byte.
+
 ### Implemented and validated
 
 | Content | Shipped | Evidence |
@@ -448,13 +518,14 @@ summary statistic for the Performance criterion are still to be decided.
 | Playable characters | 2 (`wanderer`, `vanguard`) | `wanderer` is always selectable; `vanguard` is gated by the profile unlock a victory commits. The browser route proves locked selection, victory unlock, restart selection, 14 HP, blade only, no passive and a 4-damage hit |
 | Distinct regular enemies | 2 (`sentinel`, `archer`) | sentinel: native and browser combat; archer: native predicate, range, wall and cadence tests over the real combat path, and the real-host five-floor route publishes it on floors 3-5 (roster presence, not browser line of sight) |
 | Floor bosses | 1 (`warden`) | serves as the boss on every configured floor |
-| Weapons | 3 (`blade`, `wand`, `ashen_edge`) | the two starting weapons have native and browser attack tests; `ashen_edge` is bought, rolled, carried and reset in the eighth real-host route (9-damage `blade_focus` hit observed) and in the scripted checks |
+| Weapons | 4 (`blade`, `wand`, `ashen_edge`, `ember_staff`) | the two starting weapons have native and browser attack tests; `ashen_edge` is bought, rolled, carried and reset in the eighth real-host route (9-damage `blade_focus` hit observed) and in the scripted checks; `ember_staff` is bought into the active slot, carried and reset in the ninth route, which measured its 5-damage bolt |
+| Magic weapons | 1 (`ember_staff`) | same active-slot purchase and one shared run-scoped ledger; v2 publishes the closed `ranged` kind plus `magic: true`; the ninth real-host route observes the purchase, the flag on the wire and in the HUD, the floor carry and a 5-damage bolt; the arc and the no-rebuy rule are native proofs |
 | Rolled item modifiers | 1 item (`ashen_edge`: one of `whetted_edge` or `blade_focus`) | engine-side roll with locked native vectors; the real-host browser route measured the `blade_focus` branch, the scripted double covers both wire shapes, and `whetted_edge` has the native vector only; a controlled catalogue proves a definition's own modifiers are kept beside the roll (10 and 8 damage) |
 | Passives | 1 (`keen_edge`) | native damage tests |
 | Permanent upgrades | 1 (`vigor`) | SQLite ledger, restart route |
 | Character unlocks | 1 (`vanguard`) | profile victory commits it at ordinal 2 on the same run key as `vigor`; reused ledger, no schema change; native report and browser restart route |
 | Floors per expedition | 2 to 5, boss on each | five-floor browser route |
-| Shop offers | bandage 4, sharpen 5, hit echo 5, spiked vest 6, ashen_edge 6 | echo, the body armor and the rolled weapon are real once-per-run purchases, carried across floors and reset by a new run |
+| Shop offers | bandage 4, sharpen 5, hit echo 5, spiked vest 6, ashen_edge 6, ember_staff 6 | echo, the body armor, the rolled weapon and the magic weapon are real once-per-run purchases, carried across floors and reset by a new run |
 | Pieces of armor | 1 (`spiked_vest`) | core purchase, damage, floor-carry and new-run reset checks reported in `.git/armor-native-report.txt`; real browser route passes in the 6/6 run below |
 | Active abilities | 2 (`sunder`, `cleave`) | character-bound, no slot: `sunder` fixed 2 damage, Manhattan radius 2, 180 ticks on `wanderer`; `cleave` fixed 5 damage, Manhattan radius 1, 240 ticks on `vanguard`; native report and real browser routes 7 and 4 |
 
@@ -469,10 +540,10 @@ unimplemented; the two active abilities are carried by their characters rather t
 
 Against the minimums in [Design and scope](design.md), the slice is short of every content
 target: 2 of 5 playable characters, 2 of 20 distinct regular enemies, 1 of 5 floor bosses and
-0 of 1 additional final boss, 3 of 10 weapons, and 1 of 50 pieces of armor. Character abilities
-beyond the two active ones and magic weapon behaviour are still described only in the
-architecture; the two weapon slots, the single body slot, two active abilities and the one rolled
-shop weapon are implemented.
+0 of 1 additional final boss, 4 of 10 weapons, and 1 of 50 pieces of armor. Character abilities
+beyond the two active ones are still described only in the architecture; the two weapon slots, the
+single body slot, two active abilities, the one rolled shop weapon and the one magic shop weapon
+are implemented.
 
 ### Not certified
 
@@ -510,5 +581,12 @@ shop weapon are implemented.
   come from the native suite over the real combat path and were not measured in the browser; the
   seed-28 walk remains health-tight by content, and its known wall-clock latency limit is
   unchanged.
+* The magic weapon's browser proof is one successful nine-route attempt with retries 0, not a
+  stability claim. That route measured the staff bolt once on the seed-2 floor-two boss and then
+  lost that floor, which it accepts as a terminal phase. The control is the wand's 4 on a sentinel
+  while the measured bolt is the staff's 5 on a 16-HP boss, and the bolt's arc target rule is only
+  proven natively. Two earlier attempts failed first (8/9 with a null measurement, then an isolated
+  slot-1 selection failure), both driver assumptions corrected in the helpers before the green run;
+  no failing attempt reached a staff damage assertion.
 * Performance figures are a comparison snapshot, not a certified target: no CPU pinning, no
   rich-effects fixture, and the scenario is still to be decided.

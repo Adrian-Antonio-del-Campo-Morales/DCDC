@@ -184,7 +184,19 @@ std::string expect_catalogue_error(const std::string& directory, bool& threw) {
 void test_catalogue() {
     const dcdc::Catalogue catalogue = dcdc::load_catalogue(g_content_directory);
     CHECK_EQ(catalogue.actors.size(), static_cast<std::size_t>(5));
-    CHECK_EQ(catalogue.weapons.size(), static_cast<std::size_t>(3));
+    CHECK_EQ(catalogue.weapons.size(), static_cast<std::size_t>(4));
+    // The magic weapon: range cast along the ranged geometry, its own 24-tick cadence and no
+    // roll pool, so the shop purchase can never reroll it.
+    const auto staff = catalogue.weapons.find("ember_staff");
+    CHECK(staff != catalogue.weapons.end());
+    if (staff != catalogue.weapons.end()) {
+        CHECK(staff->second.kind == dcdc::WeaponKind::magic);
+        CHECK_EQ(staff->second.damage, 3);
+        CHECK_EQ(staff->second.range, 4);
+        CHECK_EQ(staff->second.cooldown_ticks, 24u);
+        CHECK(staff->second.roll_pool.empty());
+        CHECK(staff->second.modifiers.empty());
+    }
 
     // The reference weapons keep their original definitions and no roll pool.
     const auto blade = catalogue.weapons.find("blade");
@@ -1429,7 +1441,7 @@ void test_shop_sells_bandage_and_sharpen_once() {
     CHECK(opened.player_health < 10); // the warden hit the player while it died
     CHECK(offers_are(opened,
                      {{"bandage", 4}, {"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6},
-                      {"ashen_edge", 6}}));
+                      {"ashen_edge", 6}, {"ember_staff", 6}}));
 
     // Bandage costs four and heals three, never above the starting maximum.
     simulation->step({dcdc::BuyOffer{"bandage"}});
@@ -1438,7 +1450,8 @@ void test_shop_sells_bandage_and_sharpen_once() {
     CHECK_EQ(healed.player_health, std::min(10, opened.player_health + 3));
     // The bought offer is withdrawn; the rest stays offered although one coin cannot buy them.
     CHECK(offers_are(healed,
-                     {{"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6}, {"ashen_edge", 6}}));
+                     {{"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6}, {"ashen_edge", 6},
+                      {"ember_staff", 6}}));
     CHECK(offer_price(healed, "bandage") == std::nullopt);
 
     // Unaffordable, already-bought and unknown offers change nothing.
@@ -1450,7 +1463,8 @@ void test_shop_sells_bandage_and_sharpen_once() {
     CHECK_EQ(refused.coins, 1u);
     CHECK_EQ(refused.player_health, healed.player_health);
     CHECK(offers_are(refused,
-                     {{"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6}, {"ashen_edge", 6}}));
+                     {{"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6}, {"ashen_edge", 6},
+                      {"ember_staff", 6}}));
 }
 
 void test_sharpen_adds_one_damage_for_the_rest_of_the_run() {
@@ -1473,12 +1487,14 @@ void test_sharpen_adds_one_damage_for_the_rest_of_the_run() {
     // Sharpen is withdrawn; the missing-health bandage and the run-wide echo remain listed
     // but unaffordable.
     CHECK(offers_are(bought,
-                     {{"bandage", 4}, {"hit_echo", 5}, {"spiked_vest", 6}, {"ashen_edge", 6}}));
+                     {{"bandage", 4}, {"hit_echo", 5}, {"spiked_vest", 6}, {"ashen_edge", 6},
+                      {"ember_staff", 6}}));
     // Each offer is bought once per shop: a repeat is a no-op, even if coins were there.
     simulation->step({dcdc::BuyOffer{"sharpen"}});
     CHECK_EQ(simulation->view().coins, 0u);
     CHECK(offers_are(simulation->view(),
-                     {{"bandage", 4}, {"hit_echo", 5}, {"spiked_vest", 6}, {"ashen_edge", 6}}));
+                     {{"bandage", 4}, {"hit_echo", 5}, {"spiked_vest", 6}, {"ashen_edge", 6},
+                      {"ember_staff", 6}}));
 
     simulation->step({dcdc::AdvanceFloor{}});
     simulation->step({dcdc::AttackAt{1, 0}});
@@ -1501,18 +1517,20 @@ void test_hit_echo_is_bought_once_per_run_and_carries_across_floors() {
     CHECK_EQ(opened.coins, 5u);
     CHECK(offers_are(opened,
                      {{"bandage", 4}, {"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6},
-                      {"ashen_edge", 6}}));
+                      {"ashen_edge", 6}, {"ember_staff", 6}}));
 
     simulation->step({dcdc::BuyOffer{"hit_echo"}});
     const dcdc::GameView bought = simulation->view();
     CHECK_EQ(bought.coins, 0u); // price five, exactly the boss purse
     CHECK(offers_are(bought,
-                     {{"bandage", 4}, {"sharpen", 5}, {"spiked_vest", 6}, {"ashen_edge", 6}}));
+                     {{"bandage", 4}, {"sharpen", 5}, {"spiked_vest", 6}, {"ashen_edge", 6},
+                      {"ember_staff", 6}}));
     // A repeat purchase is invalid and spends nothing.
     simulation->step({dcdc::BuyOffer{"hit_echo"}});
     CHECK_EQ(simulation->view().coins, 0u);
     CHECK(offers_are(simulation->view(),
-                     {{"bandage", 4}, {"sharpen", 5}, {"spiked_vest", 6}, {"ashen_edge", 6}}));
+                     {{"bandage", 4}, {"sharpen", 5}, {"spiked_vest", 6}, {"ashen_edge", 6},
+                      {"ember_staff", 6}}));
 
     simulation->step({dcdc::AdvanceFloor{}});
     // The bought echo is never sold twice: the next window does not list it.
@@ -1611,7 +1629,7 @@ void test_spiked_vest_is_bought_once_and_carries_across_floors() {
     CHECK_EQ(opened.coins, 7u); // sentinel 2 + boss 5
     CHECK(offers_are(opened,
                      {{"bandage", 4}, {"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6},
-                      {"ashen_edge", 6}}));
+                      {"ashen_edge", 6}, {"ember_staff", 6}}));
 
     simulation->step({dcdc::BuyOffer{"spiked_vest"}});
     const dcdc::GameView bought = simulation->view();
@@ -1623,7 +1641,8 @@ void test_spiked_vest_is_bought_once_and_carries_across_floors() {
     }
     // The bought offer leaves the window and the body slot makes a repeat impossible.
     CHECK(offers_are(bought,
-                     {{"bandage", 4}, {"sharpen", 5}, {"hit_echo", 5}, {"ashen_edge", 6}}));
+                     {{"bandage", 4}, {"sharpen", 5}, {"hit_echo", 5}, {"ashen_edge", 6},
+                      {"ember_staff", 6}}));
     simulation->step({dcdc::BuyOffer{"spiked_vest"}});
     CHECK_EQ(simulation->view().coins, 1u);
     CHECK(simulation->view().armor.has_value());
@@ -2041,6 +2060,453 @@ void test_ashen_edge_resets_with_a_new_run() {
     }
     clear_boss_floor(*simulation);
     CHECK(offer_price(simulation->view(), "ashen_edge") == 6u);
+}
+
+// --- Magic weapon: ember_staff -------------------------------------------------------
+
+// One controlled catalogue: the staff, the wand control and keen_edge 2, so every measured hit
+// is base + passives on both roots.
+std::string magic_catalogue(const std::string& second_weapon) {
+    return "{\"version\":1,"
+           "\"weapons\":["
+           "{\"id\":\"blade\",\"kind\":\"melee\",\"damage\":3,\"range\":1,\"cooldown_ticks\":12},"
+           "{\"id\":\"ember_staff\",\"kind\":\"magic\",\"damage\":3,\"range\":4,"
+           "\"cooldown_ticks\":24},"
+           "{\"id\":\"wand\",\"kind\":\"ranged\",\"damage\":2,\"range\":5,"
+           "\"cooldown_ticks\":18}],"
+           "\"passives\":[{\"id\":\"keen_edge\",\"damage_bonus\":2}],"
+           "\"actors\":["
+           "{\"id\":\"wanderer\",\"kind\":\"player\",\"initial_hp\":10,"
+           "\"weapons\":[\"blade\",\"" + second_weapon + "\"],\"passives\":[\"keen_edge\"]},"
+           "{\"id\":\"sentinel\",\"kind\":\"enemy\",\"initial_hp\":5,\"attack_damage\":1,"
+           "\"attack_range\":1,\"attack_cooldown_ticks\":60},"
+           "{\"id\":\"warden\",\"kind\":\"enemy\",\"initial_hp\":16,\"attack_damage\":1,"
+           "\"attack_range\":1,\"attack_cooldown_ticks\":45}]}";
+}
+
+// The same catalogue with the echo installed on the player and two 6-health targets: the echo's
+// one point per root decides whether each root removes 6 or 5.
+std::string magic_echo_catalogue() {
+    return "{\"version\":1,"
+           "\"triggers\":[{\"id\":\"hit_echo\",\"event\":\"hit_dealt\","
+           "\"target\":\"event_target\",\"damage\":1}],"
+           "\"weapons\":["
+           "{\"id\":\"blade\",\"kind\":\"melee\",\"damage\":3,\"range\":1,\"cooldown_ticks\":12},"
+           "{\"id\":\"ember_staff\",\"kind\":\"magic\",\"damage\":3,\"range\":4,"
+           "\"cooldown_ticks\":24}],"
+           "\"passives\":[{\"id\":\"keen_edge\",\"damage_bonus\":2}],"
+           "\"actors\":["
+           "{\"id\":\"wanderer\",\"kind\":\"player\",\"initial_hp\":10,"
+           "\"weapons\":[\"blade\",\"ember_staff\"],\"passives\":[\"keen_edge\"],"
+           "\"triggers\":[\"hit_echo\"]},"
+           "{\"id\":\"sentinel\",\"kind\":\"enemy\",\"initial_hp\":6,\"attack_damage\":1,"
+           "\"attack_range\":1,\"attack_cooldown_ticks\":600},"
+           "{\"id\":\"warden\",\"kind\":\"enemy\",\"initial_hp\":6,\"attack_damage\":1,"
+           "\"attack_range\":1,\"attack_cooldown_ticks\":600}]}";
+}
+
+// Write a controlled catalogue into this test's own scratch directory and load it. False means
+// the directory could not be created; the caller then skips instead of loading shipped content.
+bool load_magic_catalogue(const std::string& directory, const std::string& json,
+                          dcdc::Catalogue* out) {
+    std::remove((directory + "/catalogue.json").c_str());
+    remove_directory(directory);
+    if (!make_directory(directory)) {
+        std::cerr << "engine_tests.cpp: cannot create " << directory << " for the magic check\n";
+        ++g_failures;
+        return false;
+    }
+    write_text(directory + "/catalogue.json", json);
+    *out = dcdc::load_catalogue(directory);
+    return true;
+}
+
+void remove_magic_catalogue(const std::string& directory) {
+    std::remove((directory + "/catalogue.json").c_str());
+    remove_directory(directory);
+}
+
+// Player (1,1); a clear four-tile ray along row one; the far arc candidate sits behind the wall
+// at (6,1), two Manhattan tiles from a primary at (5,1).
+std::vector<dcdc::Floor> magic_pair_arena(const std::vector<dcdc::Spawn>& spawns) {
+    const std::vector<std::string> rows{"#########", "#.....#.#", "#.......#", "#.......#",
+                                        "#########"};
+    return {make_arena(rows, {1, 1}, {7, 1}, spawns)};
+}
+
+// The cast: the ranged ray primary resolves first, then one arc to the nearest other live enemy
+// within two Manhattan tiles. The wall at (6,1) does not stop the arc, and the one gathered
+// build (keen_edge 2) reaches both roots.
+void test_ember_staff_chain_cast_through_a_wall() {
+    const std::string directory = "dcdc_magic_chain_content";
+    dcdc::Catalogue catalogue;
+    if (!load_magic_catalogue(directory, magic_catalogue("ember_staff"), &catalogue)) return;
+    const auto simulation = arena_simulation(
+        magic_pair_arena({dcdc::Spawn{"sentinel", dcdc::Tile{5, 1}},
+                          dcdc::Spawn{"warden", dcdc::Tile{7, 1}}}),
+        directory);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    simulation->step({dcdc::SelectWeapon{1}});
+    const dcdc::GameView armed = simulation->view();
+    CHECK(armed.active_weapon_slot == 1);
+    CHECK_EQ(armed.weapons.size(), static_cast<std::size_t>(2));
+    if (armed.weapons.size() == 2) {
+        CHECK(armed.weapons[1].kind == dcdc::WeaponKind::magic);
+        CHECK_EQ(armed.weapons[1].definition, std::string("ember_staff"));
+        CHECK_EQ(armed.weapons[1].damage, 3);
+        CHECK_EQ(armed.weapons[1].range, 4);
+        CHECK_EQ(armed.weapons[1].cooldown_ticks, 24u);
+    }
+
+    simulation->step({dcdc::AttackAt{1, 0}});
+    const dcdc::GameView cast = simulation->view();
+    CHECK(find_actor(cast, 2) == nullptr); // sentinel 5 - (base 3 + keen_edge 2)
+    const dcdc::ActorView* arc = find_actor(cast, 3);
+    CHECK(arc != nullptr);
+    if (arc != nullptr) CHECK_EQ(arc->hp, 11); // 16 - 5, through the wall
+    CHECK_EQ(cast.coins, 2u);
+    CHECK_EQ(cast.ticks_until_attack, 24u); // one cast, one cadence
+
+    // Only the ACTIVE slot casts: the staff equipped in slot 1 does nothing while the blade in
+    // slot 0 strikes the adjacent sentinel, and the distant warden keeps every point.
+    {
+        const std::vector<std::string> rows{"#######", "#.....#", "#######"};
+        const auto blade = arena_simulation(
+            {make_arena(rows, {1, 1}, {4, 1}, {dcdc::Spawn{"sentinel", dcdc::Tile{2, 1}},
+                                                dcdc::Spawn{"warden", dcdc::Tile{4, 1}}})},
+            directory);
+        blade->step({dcdc::SelectCharacter{"wanderer"}});
+        blade->step({dcdc::AttackAt{1, 0}});
+        const dcdc::GameView view = blade->view();
+        CHECK(find_actor(view, 2) == nullptr); // blade 3 + keen_edge 2
+        const dcdc::ActorView* far = find_actor(view, 3);
+        CHECK(far != nullptr && far->hp == 16);
+        CHECK_EQ(view.ticks_until_attack, 12u); // the blade cadence, not the staff's
+    }
+
+    // Control: the ranged wand stops at the first enemy on the same map and never arcs.
+    const std::string wand_directory = "dcdc_magic_wand_content";
+    if (load_magic_catalogue(wand_directory, magic_catalogue("wand"), &catalogue)) {
+        const auto control = arena_simulation(
+            magic_pair_arena({dcdc::Spawn{"sentinel", dcdc::Tile{5, 1}},
+                              dcdc::Spawn{"warden", dcdc::Tile{7, 1}}}),
+            wand_directory);
+        control->step({dcdc::SelectCharacter{"wanderer"}});
+        control->step({dcdc::SelectWeapon{1}});
+        control->step({dcdc::AttackAt{1, 0}});
+        const dcdc::GameView wand = control->view();
+        const dcdc::ActorView* sentinel = find_actor(wand, 2);
+        const dcdc::ActorView* untouched = find_actor(wand, 3);
+        CHECK(sentinel != nullptr && sentinel->hp == 1); // wand 2 + keen_edge 2
+        CHECK(untouched != nullptr && untouched->hp == 16);
+        CHECK_EQ(wand.ticks_until_attack, 18u);
+        remove_magic_catalogue(wand_directory);
+    }
+    remove_magic_catalogue(directory);
+}
+
+// Arc selection: nearest first, ties by ascending entity ID, walls ignored, caster and dead
+// entities excluded. The ordered pair is [primary, arc], never a global ascending pass.
+void test_ember_staff_arc_choice_is_nearest_then_id() {
+    const std::string directory = "dcdc_magic_target_content";
+    dcdc::Catalogue catalogue;
+    if (!load_magic_catalogue(directory, magic_catalogue("ember_staff"), &catalogue)) return;
+
+    // Two candidates at Manhattan 2 from the primary: the lower entity ID wins the tie.
+    {
+        const auto simulation = arena_simulation(
+            magic_pair_arena({dcdc::Spawn{"sentinel", dcdc::Tile{5, 1}},
+                              dcdc::Spawn{"warden", dcdc::Tile{5, 3}},  // id 3
+                              dcdc::Spawn{"warden", dcdc::Tile{7, 1}}}), // id 4, same distance
+            directory);
+        simulation->step({dcdc::SelectCharacter{"wanderer"}});
+        simulation->step({dcdc::SelectWeapon{1}});
+        simulation->step({dcdc::AttackAt{1, 0}});
+        const dcdc::GameView view = simulation->view();
+        const dcdc::ActorView* tied = find_actor(view, 3);
+        const dcdc::ActorView* other = find_actor(view, 4);
+        CHECK(tied != nullptr && tied->hp == 11);
+        CHECK(other != nullptr && other->hp == 16);
+    }
+    // A nearer enemy wins even when it carries the higher entity ID.
+    {
+        const auto simulation = arena_simulation(
+            magic_pair_arena({dcdc::Spawn{"sentinel", dcdc::Tile{5, 1}},
+                              dcdc::Spawn{"warden", dcdc::Tile{5, 3}},  // id 3, distance 2
+                              dcdc::Spawn{"warden", dcdc::Tile{5, 2}}}), // id 4, distance 1
+            directory);
+        simulation->step({dcdc::SelectCharacter{"wanderer"}});
+        simulation->step({dcdc::SelectWeapon{1}});
+        simulation->step({dcdc::AttackAt{1, 0}});
+        const dcdc::GameView view = simulation->view();
+        const dcdc::ActorView* near = find_actor(view, 4);
+        const dcdc::ActorView* far = find_actor(view, 3);
+        CHECK(near != nullptr && near->hp == 11);
+        CHECK(far != nullptr && far->hp == 16);
+    }
+    // The helper's ordered pair puts the primary first although the arc has the lower ID, and a
+    // dead arc, a dead primary or the caster itself is never selected.
+    {
+        const std::vector<dcdc::Floor> floors =
+            magic_pair_arena({dcdc::Spawn{"warden", dcdc::Tile{5, 2}},   // id 2, the arc
+                              dcdc::Spawn{"sentinel", dcdc::Tile{5, 1}}}); // id 3, the primary
+        dcdc::Run run = dcdc::start_run(1, 1, catalogue.actors.at("wanderer"), catalogue,
+                                        floors.front());
+        const std::vector<dcdc::Id> chain = dcdc::chain_targets(run.world, run.player_id, 3, 2);
+        CHECK_EQ(chain.size(), static_cast<std::size_t>(2));
+        if (chain.size() == 2) {
+            CHECK_EQ(chain[0], 3u);
+            CHECK_EQ(chain[1], 2u);
+        }
+        run.world.entities.at(2).hp = 0;
+        CHECK_EQ(dcdc::chain_targets(run.world, run.player_id, 3, 2).size(),
+                 static_cast<std::size_t>(1));
+        run.world.entities.at(2).hp = 16;
+        CHECK_EQ(dcdc::chain_targets(run.world, 2, 3, 2).size(), static_cast<std::size_t>(1));
+        run.world.entities.at(3).hp = 0;
+        CHECK(dcdc::chain_targets(run.world, run.player_id, 3, 2).empty());
+    }
+    remove_magic_catalogue(directory);
+}
+
+// Each root is its own resolve_effects call, so the echo fires once per root: 3 + keen_edge 2 +
+// hit_echo 1 = 6 defeats both 6-health targets, the arc defeat pays its coins and the arc boss
+// defeat opens the exit.
+void test_ember_staff_roots_fire_triggers_and_clear_the_boss() {
+    const std::string directory = "dcdc_magic_roots_content";
+    dcdc::Catalogue catalogue;
+    if (!load_magic_catalogue(directory, magic_echo_catalogue(), &catalogue)) return;
+    const auto simulation = arena_simulation(
+        magic_pair_arena({dcdc::Spawn{"sentinel", dcdc::Tile{5, 1}},
+                          dcdc::Spawn{"warden", dcdc::Tile{7, 1}, true}}),
+        directory);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    simulation->step({dcdc::SelectWeapon{1}});
+    simulation->step({dcdc::AttackAt{1, 0}});
+    const dcdc::GameView view = simulation->view();
+    CHECK(find_actor(view, 2) == nullptr);
+    CHECK(find_actor(view, 3) == nullptr);
+    CHECK_EQ(view.coins, 7u); // sentinel 2 + boss 5
+    CHECK(view.exit_available);
+    CHECK_EQ(view.ticks_until_attack, 24u);
+    remove_magic_catalogue(directory);
+}
+
+// Three short floors with the real shop: floor one pays seven coins and buys sharpen, floor two
+// pays five more and buys the staff into the active ranged slot, and the first staff cast on
+// floor three removes 3 + keen_edge 2 + sharpen 1 = 6 from the adjacent warden.
+std::vector<dcdc::Floor> magic_purchase_arena() {
+    const std::vector<std::string> rows{"######", "#....#", "######"};
+    return {make_arena(rows, {1, 1}, {4, 1},
+                       {dcdc::Spawn{"sentinel", dcdc::Tile{2, 1}},
+                        dcdc::Spawn{"sentinel", dcdc::Tile{3, 1}, true}}),
+            make_arena(rows, {1, 1}, {4, 1}, {dcdc::Spawn{"sentinel", dcdc::Tile{3, 1}, true}}),
+            make_arena(rows, {1, 1}, {4, 1}, {dcdc::Spawn{"warden", dcdc::Tile{2, 1}, true}})};
+}
+
+void test_ember_staff_purchase_route_applies_sharpen() {
+    const auto simulation = arena_simulation(magic_purchase_arena(), "", 1, 1, 3);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    clear_boss_floor(*simulation);
+    CHECK_EQ(simulation->view().coins, 7u);
+    simulation->step({dcdc::BuyOffer{"sharpen"}});
+    CHECK_EQ(simulation->view().coins, 2u);
+    simulation->step({dcdc::AdvanceFloor{}});
+    clear_boss_floor(*simulation);
+    CHECK_EQ(simulation->view().coins, 7u);
+    simulation->step({dcdc::SelectWeapon{1}});
+    CHECK(offer_price(simulation->view(), "ember_staff") == 6u);
+    simulation->step({dcdc::BuyOffer{"ember_staff"}});
+    const dcdc::GameView armed = simulation->view();
+    CHECK_EQ(armed.coins, 1u);
+    CHECK_EQ(armed.active_weapon_slot, 1);
+    CHECK_EQ(armed.weapons.size(), static_cast<std::size_t>(2));
+    if (armed.weapons.size() == 2) {
+        CHECK_EQ(armed.weapons[0].definition, std::string("blade"));
+        CHECK_EQ(armed.weapons[1].definition, std::string("ember_staff"));
+        CHECK_EQ(armed.weapons[1].item_id, 3u);
+        CHECK_EQ(armed.weapons[1].damage, 3);
+        CHECK_EQ(armed.weapons[1].range, 4);
+        CHECK_EQ(armed.weapons[1].cooldown_ticks, 24u);
+        CHECK(armed.weapons[1].kind == dcdc::WeaponKind::magic);
+        CHECK(armed.weapons[1].modifiers.empty());
+    }
+    simulation->step({dcdc::AdvanceFloor{}});
+    simulation->step({dcdc::AttackAt{1, 0}});
+    CHECK_EQ(boss_hp(simulation->view()), 10); // 16 - (3 + 2 + 1)
+    CHECK_EQ(simulation->view().ticks_until_attack, 24u);
+}
+
+// The shipped staff offer: price 6, listed last, bought into the ACTIVE slot with no roll, and
+// one run-scoped ledger shared with ashen_edge refuses every later rebuy across floors.
+void test_ember_staff_shop_offer_and_ledger() {
+    const dcdc::Catalogue catalogue = dcdc::load_catalogue(g_content_directory);
+    CHECK_EQ(catalogue.weapons.size(), static_cast<std::size_t>(4));
+    const dcdc::WeaponDefinition& staff = catalogue.weapons.at("ember_staff");
+    CHECK(staff.kind == dcdc::WeaponKind::magic);
+    CHECK_EQ(staff.damage, 3);
+    CHECK_EQ(staff.range, 4);
+    CHECK_EQ(staff.cooldown_ticks, 24u);
+    CHECK(staff.roll_pool.empty());
+
+    const std::vector<dcdc::Floor> floors = armor_arena();
+    dcdc::Run run = dcdc::start_run(1, 1, catalogue.actors.at("wanderer"), catalogue,
+                                    floors.front(), 2);
+    run.floor_cleared = true;
+    run.coins = 12;
+    std::vector<dcdc::ShopOfferView> offers;
+    dcdc::describe_shop(run, catalogue, offers);
+    CHECK(!offers.empty());
+    if (!offers.empty()) {
+        CHECK_EQ(offers.back().id, std::string("ember_staff"));
+        CHECK_EQ(offers.back().price, 6u);
+    }
+
+    // The slot choice is the whole interaction: the active slot is replaced, the other item is
+    // untouched and the staff installs no modifier instance because it declares no pool.
+    run.loadout.active_slot = 1;
+    CHECK(dcdc::buy_offer(run, catalogue, "ember_staff"));
+    CHECK_EQ(run.coins, 6u);
+    CHECK_EQ(run.next_item_id, 4u);
+    CHECK_EQ(run.loadout.weapons[1]->id, 3u);
+    CHECK_EQ(run.loadout.weapons[1]->definition, std::string("ember_staff"));
+    CHECK(run.loadout.weapons[1]->modifiers.empty());
+    CHECK(run.loadout.weapons[1]->modifier_instances.empty());
+    CHECK_EQ(run.loadout.weapons[0]->definition, std::string("blade"));
+    CHECK(run.loadout.weapons[0]->id == 1u);
+    CHECK(run.purchased_weapons == std::vector<std::string>{"ember_staff"});
+
+    // A replacement by the other weapon offer keeps the ledger closed for the whole run, also
+    // after the floor change; a refused rebuy allocates nothing and spends nothing.
+    CHECK(dcdc::buy_offer(run, catalogue, "ashen_edge"));
+    CHECK_EQ(run.loadout.weapons[1]->definition, std::string("ashen_edge"));
+    const dcdc::Id item_after = run.next_item_id;
+    const unsigned coins_after = run.coins;
+    dcdc::advance_floor(run, catalogue, floors.back());
+    run.floor_cleared = true;
+    dcdc::describe_shop(run, catalogue, offers);
+    for (const dcdc::ShopOfferView& offer : offers) {
+        CHECK(offer.id != std::string("ember_staff"));
+        CHECK(offer.id != std::string("ashen_edge"));
+    }
+    CHECK(!dcdc::buy_offer(run, catalogue, "ember_staff"));
+    CHECK_EQ(run.coins, coins_after);
+    CHECK_EQ(run.next_item_id, item_after);
+}
+
+// Every rejection leaves the balance, both allocators and the loadout untouched, and an absent
+// catalogue definition hides the offer entirely.
+void test_ember_staff_rejections_allocate_nothing() {
+    const dcdc::Catalogue catalogue = dcdc::load_catalogue(g_content_directory);
+    const std::vector<dcdc::Floor> floors = armor_arena();
+    auto fresh = [&catalogue, &floors]() {
+        dcdc::Run run = dcdc::start_run(1, 1, catalogue.actors.at("wanderer"), catalogue,
+                                        floors.front(), 2);
+        run.floor_cleared = true;
+        return run;
+    };
+
+    // Closed window.
+    {
+        dcdc::Run run = fresh();
+        run.floor_cleared = false;
+        run.coins = 6;
+        CHECK(!dcdc::buy_offer(run, catalogue, "ember_staff"));
+        CHECK_EQ(run.coins, 6u);
+        CHECK_EQ(run.next_item_id, 3u);
+        CHECK_EQ(run.next_effect_id, 1u);
+    }
+    // Short balance.
+    {
+        dcdc::Run run = fresh();
+        run.coins = 5;
+        CHECK(!dcdc::buy_offer(run, catalogue, "ember_staff"));
+        CHECK_EQ(run.coins, 5u);
+        CHECK_EQ(run.next_item_id, 3u);
+        CHECK_EQ(run.loadout.weapons[0]->definition, std::string("blade"));
+    }
+    // Replacing an empty active slot is not a purchase.
+    {
+        dcdc::Run run = fresh();
+        run.coins = 6;
+        run.loadout.weapons[run.loadout.active_slot].reset();
+        CHECK(!dcdc::buy_offer(run, catalogue, "ember_staff"));
+        CHECK_EQ(run.coins, 6u);
+        CHECK_EQ(run.next_item_id, 3u);
+    }
+    // Without a live player the offer is hidden, not merely refused.
+    {
+        dcdc::Run run = fresh();
+        run.coins = 6;
+        run.world.entities.erase(run.player_id);
+        std::vector<dcdc::ShopOfferView> offers;
+        dcdc::describe_shop(run, catalogue, offers);
+        for (const dcdc::ShopOfferView& offer : offers) {
+            CHECK(offer.id != std::string("ember_staff"));
+        }
+        CHECK(!dcdc::buy_offer(run, catalogue, "ember_staff"));
+        CHECK_EQ(run.coins, 6u);
+        CHECK_EQ(run.next_item_id, 3u);
+    }
+    // A catalogue without the definition neither offers nor sells it.
+    {
+        dcdc::Catalogue bare = catalogue;
+        bare.weapons.erase("ember_staff");
+        dcdc::Run run = fresh();
+        run.coins = 6;
+        std::vector<dcdc::ShopOfferView> offers;
+        dcdc::describe_shop(run, bare, offers);
+        for (const dcdc::ShopOfferView& offer : offers) {
+            CHECK(offer.id != std::string("ember_staff"));
+        }
+        CHECK(!dcdc::buy_offer(run, bare, "ember_staff"));
+        CHECK_EQ(run.coins, 6u);
+        CHECK_EQ(run.next_item_id, 3u);
+    }
+}
+
+// vanguard has one blade slot and no wand: the active-slot rule still sells the staff into it.
+void test_ember_staff_is_buyable_by_vanguard() {
+    const dcdc::Catalogue catalogue = dcdc::load_catalogue(g_content_directory);
+    const std::vector<dcdc::Floor> floors = armor_arena();
+    dcdc::Run run = dcdc::start_run(1, 1, catalogue.actors.at("vanguard"), catalogue,
+                                    floors.front(), 2);
+    run.floor_cleared = true;
+    run.coins = 6;
+    CHECK(dcdc::buy_offer(run, catalogue, "ember_staff"));
+    CHECK_EQ(run.coins, 0u);
+    CHECK_EQ(run.next_item_id, 3u); // item 2 was allocated and consumed by the purchase
+    CHECK_EQ(run.loadout.weapons[0]->id, 2u);
+    CHECK_EQ(run.loadout.weapons[0]->definition, std::string("ember_staff"));
+    CHECK(!run.loadout.weapons[1].has_value());
+    CHECK(run.loadout.active_slot == 0);
+}
+
+// A new run restores blade and wand, item IDs and the offer, because the ledger is run-scoped.
+void test_ember_staff_resets_with_a_new_run() {
+    const auto simulation = arena_simulation(armor_arena(), "", 1);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    simulation->step({dcdc::SelectWeapon{1}});
+    clear_boss_floor(*simulation);
+    CHECK(offer_price(simulation->view(), "ember_staff") == 6u);
+    simulation->step({dcdc::BuyOffer{"ember_staff"}});
+    CHECK_EQ(simulation->view().weapons.at(1).definition, std::string("ember_staff"));
+    simulation->step({dcdc::AdvanceFloor{}});
+    clear_boss_floor(*simulation);
+    CHECK(simulation->view().phase == dcdc::Phase::victory);
+
+    simulation->step({dcdc::ReturnToSelection{}});
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    const dcdc::GameView fresh = simulation->view();
+    CHECK_EQ(fresh.weapons.size(), static_cast<std::size_t>(2));
+    if (fresh.weapons.size() == 2) {
+        CHECK_EQ(fresh.weapons[0].definition, std::string("blade"));
+        CHECK_EQ(fresh.weapons[0].item_id, 1u);
+        CHECK_EQ(fresh.weapons[1].definition, std::string("wand"));
+        CHECK_EQ(fresh.weapons[1].item_id, 2u);
+    }
+    clear_boss_floor(*simulation);
+    CHECK(offer_price(simulation->view(), "ember_staff") == 6u);
 }
 
 // Without a live player the echo is hidden from the window and a purchase spends nothing.
@@ -2841,14 +3307,16 @@ void test_five_floor_arena_lifecycle() {
         // Full health hides the bandage, so the window is sharpen, the run-wide echo and
         // the unaffordable body armor (availability never depends on the balance).
         CHECK(offers_are(view,
-                         {{"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6}, {"ashen_edge", 6}}));
+                         {{"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6}, {"ashen_edge", 6},
+                      {"ember_staff", 6}}));
 
         // The real shop: five coins buy the sharpen and withdraw it from this window only.
         simulation->step({dcdc::BuyOffer{"sharpen"}});
         view = simulation->view();
         CHECK_EQ(view.coins, coins_before);
         CHECK(offers_are(view,
-                         {{"hit_echo", 5}, {"spiked_vest", 6}, {"ashen_edge", 6}}));
+                         {{"hit_echo", 5}, {"spiked_vest", 6}, {"ashen_edge", 6},
+                          {"ember_staff", 6}}));
         ++sharpen_bought;
         simulation->step({dcdc::BuyOffer{"sharpen"}}); // a spent offer cannot be bought twice
         CHECK_EQ(simulation->view().coins, coins_before);
@@ -3561,6 +4029,8 @@ std::string replay_canonical(const dcdc::TestLiveState& live) {
         << run.player_ability_cooldown << " cleared " << run.floor_cleared << " coins " << run.coins
         << " sharpen " << run.weapon_damage_bonus << " key " << run.reward_key << " bought[";
     for (const std::string& offer : run.purchased_offers) out << offer << ',';
+    out << "] weapons_bought[";
+    for (const std::string& definition : run.purchased_weapons) out << definition << ',';
     out << ']';
 
     out << "\nfloor entry " << run.world.floor.entry.x << ',' << run.world.floor.entry.y
@@ -3627,6 +4097,9 @@ struct ReplayStep {
     dcdc::Id active_item = 0;
     std::string active_modifier;
     std::size_t purchases = 0;
+    // Usually zero on this tape: a weapon bought in any window is never re-offered in the same
+    // run, so the run-scoped weapon ledger is compared too.
+    std::size_t weapons_bought = 0;
 };
 
 ReplayStep replay_fact(const dcdc::TestLiveState& live) {
@@ -3642,6 +4115,7 @@ ReplayStep replay_fact(const dcdc::TestLiveState& live) {
     fact.attack_cooldown = run.player_attack_cooldown;
     fact.ability_cooldown = run.player_ability_cooldown;
     fact.purchases = run.purchased_offers.size();
+    fact.weapons_bought = run.purchased_weapons.size();
     fact.exit_available = dcdc::exit_unlocked(run);
     for (const auto& entry : run.world.entities) {
         if (entry.first == run.player_id) {
@@ -4257,6 +4731,14 @@ int main(int argc, char** argv) {
         test_ashen_edge_keeps_its_definition_modifiers();
         test_ashen_edge_rejections_allocate_nothing();
         test_ashen_edge_resets_with_a_new_run();
+        test_ember_staff_chain_cast_through_a_wall();
+        test_ember_staff_arc_choice_is_nearest_then_id();
+        test_ember_staff_roots_fire_triggers_and_clear_the_boss();
+        test_ember_staff_purchase_route_applies_sharpen();
+        test_ember_staff_shop_offer_and_ledger();
+        test_ember_staff_rejections_allocate_nothing();
+        test_ember_staff_is_buyable_by_vanguard();
+        test_ember_staff_resets_with_a_new_run();
         test_ability_targets_are_live_and_ordered();
         test_ability_damages_radius_two_with_fixed_damage();
         test_ability_cooldown_is_independent_and_resets();

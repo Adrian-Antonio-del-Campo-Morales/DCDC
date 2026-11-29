@@ -102,6 +102,14 @@ bool bought_offer(const Run& run, const std::string& offer) {
            run.purchased_offers.end();
 }
 
+// The run-scoped weapon ledger, shared by every weapon offer. Unlike purchased_offers it is not
+// cleared by a floor transition: it is the authority that refuses a rebuy after the item was
+// replaced and that keeps the rolled weapon from rerolling.
+bool bought_weapon(const Run& run, const std::string& definition) {
+    return std::find(run.purchased_weapons.begin(), run.purchased_weapons.end(), definition) !=
+           run.purchased_weapons.end();
+}
+
 // True when the live player already owns a trigger of this definition. The installed instance,
 // not a parallel purchase flag, is the authority for an offer that may be bought once per run.
 bool player_has_trigger(const Run& run, const std::string& definition) {
@@ -128,6 +136,40 @@ void initialize_loadout(Run& run, const ActorDefinition& character, const Catalo
         }
         run.loadout.weapons[index] = item;
     }
+}
+
+// Buy one catalogue weapon into the ACTIVE slot, shared by both weapon offers. A definition
+// with a roll pool rolls exactly one entry from the run seed and the allocated item ID; one
+// without keeps its own modifier references and never rolls. Every rejection happens before an
+// item or effect ID is allocated.
+bool buy_weapon(Run& run, const Catalogue& catalogue, const std::string& definition) {
+    const WeaponDefinition* weapon = find_weapon(catalogue, definition);
+    const unsigned slot = run.loadout.active_slot;
+    if (weapon == nullptr) return false;
+    if (run.world.entities.find(run.player_id) == run.world.entities.end()) return false;
+    if (weapon_at(run.loadout, slot) == nullptr) return false;
+
+    Item item;
+    item.id = run.next_item_id;
+    item.definition = weapon->id;
+    // The definition's own modifiers are kept and the chosen roll is appended, so a weapon that
+    // declares both fields instantiates the same build however it is acquired. Repeated
+    // references stay independent instances: base and roll may name the same modifier.
+    item.modifiers = weapon->modifiers;
+    if (!weapon->roll_pool.empty()) {
+        const std::size_t rolled =
+            roll_modifier_index(run.seed, item.id, weapon->roll_pool.size());
+        item.modifiers.push_back(weapon->roll_pool[rolled]);
+    }
+    const Id item_id = item.id;
+    // Replacing the slot drops the previous weapon with its installed instances; the new item
+    // installs the combined list once, owned by the item ID.
+    if (!replace_weapon(run.loadout, slot, std::move(item))) return false;
+    Item& installed = *run.loadout.weapons[slot];
+    install_modifiers(catalogue, item_id, installed.modifiers, run.next_effect_id,
+                      installed.modifier_instances);
+    ++run.next_item_id;
+    return true;
 }
 
 } // namespace
@@ -199,6 +241,8 @@ void advance_floor(Run& run, const Catalogue& catalogue, Floor next) {
     // Coins, damage bonuses and health are carried; the previous floor's shop record is not,
     // because each shop sells its offers once and the next window is a new shop. The run-level
     // echo is not re-offered, because its installed instance travels with the carried player.
+    // The weapon ledger deliberately survives: a weapon bought in any window is never offered
+    // again in this run, even after being replaced and even across a floor change.
     run.purchased_offers.clear();
     // Effect instance IDs and the passive modifier instances carry over with the player.
     add_spawns(run.world, catalogue, run.next_entity_id, run.next_effect_id);
@@ -233,14 +277,22 @@ void describe_shop(const Run& run, const Catalogue& catalogue, std::vector<ShopO
         run.world.entities.find(run.player_id) != run.world.entities.end() && !run.loadout.armor) {
         offers.push_back(ShopOfferView{kOfferSpikedVest, kSpikedVestPrice});
     }
-    // The weapon offer replaces the active slot once per run. The definition held in any slot
-    // is the authority, so the other slot keeps its weapon and no purchase flag is needed. A
-    // catalogue weapon without a roll pool cannot honour the offer and is not listed.
+    // The weapon offers replace the ACTIVE slot. The run-scoped weapon ledger, not the held
+    // definition, is the authority: it also refuses a rebuy after the item was replaced on an
+    // earlier floor. A catalogue weapon without a roll pool cannot honour the rolled offer and
+    // is not listed.
     const WeaponDefinition* ashen_edge = find_weapon(catalogue, kOfferAshenEdge);
     if (ashen_edge != nullptr && !ashen_edge->roll_pool.empty() &&
         run.world.entities.find(run.player_id) != run.world.entities.end() &&
-        !loadout_has_weapon(run.loadout, kOfferAshenEdge)) {
+        !bought_weapon(run, kOfferAshenEdge)) {
         offers.push_back(ShopOfferView{kOfferAshenEdge, kAshenEdgePrice});
+    }
+    // The magic weapon is listed last in the same window. It needs no roll pool: the purchase
+    // installs the catalogue definition's own modifiers and never rolls.
+    if (find_weapon(catalogue, kOfferEmberStaff) != nullptr &&
+        run.world.entities.find(run.player_id) != run.world.entities.end() &&
+        !bought_weapon(run, kOfferEmberStaff)) {
+        offers.push_back(ShopOfferView{kOfferEmberStaff, kEmberStaffPrice});
     }
 }
 
@@ -283,35 +335,11 @@ bool buy_offer(Run& run, const Catalogue& catalogue, const std::string& offer) {
         install_modifiers(catalogue, run.player_id, run.loadout.armor->modifiers,
                           run.next_effect_id, run.loadout.armor->modifier_instances);
         ++run.next_item_id;
-    } else if (offer == kOfferAshenEdge) {
-        // Buy one weapon into the ACTIVE slot only. The roll is resolved here, exactly once,
-        // from the run seed and the allocated item ID, and the item keeps it for the run. Every
-        // rejection happens before an item or effect ID is allocated.
-        const WeaponDefinition* weapon = find_weapon(catalogue, kOfferAshenEdge);
-        const unsigned slot = run.loadout.active_slot;
-        if (weapon == nullptr || weapon->roll_pool.empty() ||
-            run.world.entities.find(run.player_id) == run.world.entities.end() ||
-            weapon_at(run.loadout, slot) == nullptr) {
-            return false;
-        }
-        Item item;
-        item.id = run.next_item_id;
-        item.definition = weapon->id;
-        const std::size_t rolled =
-            roll_modifier_index(run.seed, item.id, weapon->roll_pool.size());
-        // The definition's own modifiers are kept and the chosen roll is appended, so a weapon
-        // that declares both fields instantiates the same build however it is acquired. Repeated
-        // references stay independent instances: base and roll may name the same modifier.
-        item.modifiers = weapon->modifiers;
-        item.modifiers.push_back(weapon->roll_pool[rolled]);
-        const Id item_id = item.id;
-        // Replacing the slot drops the previous weapon with its installed instances; the new
-        // item installs the combined list once, owned by the item ID.
-        if (!replace_weapon(run.loadout, slot, std::move(item))) return false;
-        Item& installed = *run.loadout.weapons[slot];
-        install_modifiers(catalogue, item_id, installed.modifiers, run.next_effect_id,
-                          installed.modifier_instances);
-        ++run.next_item_id;
+    } else if (offer == kOfferAshenEdge || offer == kOfferEmberStaff) {
+        // Buy one weapon into the ACTIVE slot only. Both weapon offers share one helper: the
+        // roll is resolved there exactly once, only for a definition that declares a pool, and
+        // every rejection happens before an item or effect ID is allocated.
+        if (!buy_weapon(run, catalogue, offer)) return false;
     } else if (offer == kOfferSharpen) {
         // "sharpen" adds one damage to every player weapon hit for the rest of the run.
         run.weapon_damage_bonus += kSharpenDamageBonus;
@@ -321,6 +349,11 @@ bool buy_offer(Run& run, const Catalogue& catalogue, const std::string& offer) {
 
     run.coins -= available->price;
     run.purchased_offers.push_back(available->id);
+    if (available->id == kOfferAshenEdge || available->id == kOfferEmberStaff) {
+        // The run-scoped weapon ledger outlives this window and every floor transition, so a
+        // bought weapon can never be re-bought (and never rerolled) later in the same run.
+        run.purchased_weapons.push_back(available->id);
+    }
     return true;
 }
 

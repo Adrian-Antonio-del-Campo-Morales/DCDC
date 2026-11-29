@@ -31,4 +31,9 @@ std::optional<Hit> resolve_direct_attack(const World& world, const Attack& attac
 // Walls and line of sight are ignored: the ability is an area effect around the caster, and the
 // caller re-checks each target's liveness at its own resolution time.
 std::vector<Id> ability_targets(const World& world, Id source, int radius);
+// The ordered targets of one magic cast: exactly [primary], or [primary, arc]. The arc is the
+// nearest other live enemy within `radius` Manhattan tiles of the primary, ignoring walls and
+// excluding the caster; an equal distance keeps the lower entity ID. The caller resolves the
+// primary first and re-checks the arc target's liveness at its own resolution.
+std::vector<Id> chain_targets(const World& world, Id source, Id primary_target, int radius);
 } // namespace dcdc

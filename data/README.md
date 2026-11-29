@@ -62,7 +62,7 @@ The engine content module reads these shared definitions when preparing a run. E
   * `event` is `hit_dealt`, `hit_taken`, `defeat_dealt` or `defeat_taken`, read from the actor that owns the trigger: damage it dealt or took, or the positive-to-zero transition it caused or suffered.
   * `target` is `event_source` or `event_target`: the attacker or the victim of the event that fired the trigger.
   * `damage` is 0 to 100. It is a fixed value and never re-applies weapon, passive, sharpen or profile bonuses. Zero still matches, resolves, and fires further triggers, but removes no health.
-* `weapons` is an optional array of weapon definitions. Fields are `id`, `kind` (`melee` or `ranged`), `damage` (1 to 100), `range` (1 to 24, and exactly 1 for melee), `cooldown_ticks` (1 to 600), the number of ticks until the weapon may attack again, and optional `modifiers` (up to eight IDs). A weapon's modifier instances apply only while it is the active weapon. Optional `roll_pool` holds 1 to 4 distinct modifier IDs: a weapon sold as a rolled item takes exactly one of them when it is bought. An empty pool, a duplicate entry and an unresolved ID are rejected at load; a weapon without the field behaves as before. A purchase keeps the definition's own `modifiers` and appends the rolled entry, so a definition may name the same modifier in both lists and then contributes two independent instances.
+* `weapons` is an optional array of weapon definitions. Fields are `id`, `kind` (`melee`, `ranged` or `magic`), `damage` (1 to 100), `range` (1 to 24, exactly 1 for melee and validated like `ranged` for magic), `cooldown_ticks` (1 to 600), the number of ticks until the weapon may attack again, and optional `modifiers` (up to eight IDs). A `magic` weapon casts along the ranged geometry and then arcs once to the nearest other live enemy within two Manhattan tiles of the primary, ignoring walls and excluding the caster; its range uses the same bound as `ranged`, and the kind changes only the combat behaviour. A weapon's modifier instances apply only while it is the active weapon. Optional `roll_pool` holds 1 to 4 distinct modifier IDs: a weapon sold as a rolled item takes exactly one of them when it is bought. An empty pool, a duplicate entry and an unresolved ID are rejected at load; a weapon without the field behaves as before. A purchase keeps the definition's own `modifiers` and appends the rolled entry, so a definition may name the same modifier in both lists and then contributes two independent instances.
 * `passives` is an optional array of passive definitions. Fields are `id`, optional `damage_bonus` (0 to 20, a flat bonus added to every attack by an actor holding it), and optional `modifiers` (up to eight IDs). Omitting `damage_bonus` means 0, so a passive may carry only modifiers. A passive's modifier instances are installed on the player when the run starts and survive a floor change.
 * `armor` is an optional array of body armor definitions. Fields are `id` and optional `modifiers` (up to eight IDs). An armor entry has no stat outside the shared modifier path: the equipped body item contributes those modifier instances to every player weapon hit. The run has one body slot, starts unarmored, and equips a piece only through the shop offer whose id is its definition id (`spiked_vest`, six coins, once per run). Its modifier instances are installed once on the live player at purchase, owned by the player's actor ID; unlike weapon modifiers, they are not owned by the Item ID. IDs are unique within `armor`; unknown modifier references, unknown fields and duplicate armor IDs are rejected at load.
 * `abilities` is an optional array of active character abilities. Fields are `id`, `damage` (1 to 100), `radius` (1 to 3 Manhattan tiles) and `cooldown_ticks` (1 to 600). An ability is independent of the weapon: using it deals exactly `damage` to every live enemy within `radius` tiles, diagonals included, with no weapon, passive, sharpen, profile or armor bonus. Each use is one root hit per target in ascending entity ID, so the `hit_dealt`, `hit_taken`, `defeat_dealt` and `defeat_taken` triggers of the actors still fire, and defeat coins and the exit finalize exactly as for a weapon hit. The cooldown starts when the ability resolves and is reset by a floor transition and a new run. IDs are unique within `abilities`; unknown references and duplicate IDs are rejected at load.
@@ -87,7 +87,7 @@ The top-level effect definitions are useful examples without changing the refere
 None is referenced by the shipped actors, weapons or passives. The reference wanderer, sentinel,
 archer and warden definitions keep their own stats and starting loadout; `vanguard` is the one
 shipped unlock-gated character. The blade, the wand, the one passive and the one upgrade also keep their
-original definitions; `ashen_edge` is the one added weapon. Unused optional effect definitions do not change those counts or add
+original definitions; `ashen_edge` and `ember_staff` are the two added weapons. Unused optional effect definitions do not change those counts or add
 per-hit effect work.
 
 The one shipped body armor is real content, not an unused example: `spiked_vest` references
@@ -97,15 +97,19 @@ the same hit removes 6 instead of 5. Every other reward, drop or acquisition pat
 unimplemented; a definition runs only when an actor, a weapon (including its roll pool), a
 passive or the armor slot references it.
 
-The one shipped purchasable weapon is real content: `ashen_edge` (melee, base damage 4, price
-six coins) replaces the weapon in the ACTIVE slot, so the player's existing weapon selection
-decides which one is traded. It carries its definition's own `modifiers` plus exactly one modifier rolled from its `roll_pool`: the
-flat `whetted_edge` (+1) or the multiplier `blade_focus` (3/2). The roll is resolved once at
-purchase from the run seed and the allocated item ID with the documented splitmix64 formula,
-so it is reproducible and unchanged by a reconnect or a floor change; the result reaches the
-player only through the published weapon record after the purchase. The held definition
-withdraws the offer, so it can be acquired once per run; a new run restores it and the
-starting loadout. The replaced weapon leaves with its modifier instances.
+The two shipped purchasable weapons are real content, and both replace the weapon in the ACTIVE
+slot, so the player's existing weapon selection decides which one is traded. `ashen_edge`
+(melee, base damage 4, price six coins) carries its definition's own `modifiers` plus exactly
+one modifier rolled from its `roll_pool`: the flat `whetted_edge` (+1) or the multiplier
+`blade_focus` (3/2). `ember_staff` (magic, base damage 3, range 4, 24-tick cadence, price six
+coins) declares no `roll_pool`, so its purchase installs the definition's own modifiers and
+rolls nothing. The roll is resolved once at purchase from the run seed and the allocated item ID
+with the documented splitmix64 formula, so it is reproducible and unchanged by a reconnect or a
+floor change; the result reaches the player only through the published weapon record after the
+purchase. One run-scoped purchased-weapon ledger is shared by both weapon offers and is never
+cleared by a floor transition, so each can be acquired once per run and a replaced weapon is never
+re-offered or rerolled; a new run restores them and the starting loadout. The replaced weapon
+leaves with its modifier instances.
 
 Acquiring `blade_focus` through any path other than the `ashen_edge` roll, and `hit_echo`,
 `death_backlash` or `whetted_edge` through any other path, is not yet playable.

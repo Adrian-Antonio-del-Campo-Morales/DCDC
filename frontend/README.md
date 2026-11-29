@@ -59,6 +59,11 @@ inside the accepted purchase, so no preview exists and the HUD shows the result 
 engine publishes it. The other slot keeps its weapon and the existing `1`/`2`/`Q` controls still
 switch between the two.
 
+The magic offer `ember_staff` also costs 6 coins and replaces the active slot without a roll. Its
+entry keeps the ordinary `ranged` kind and adds the engine's `magic` flag, so the loadout row
+reads `Ember staff — magic, 3 dmg, range 4` while the blade still reads `melee`; the shop states
+that the bolt also arcs to a second nearby enemy and never previews a hit.
+
 Movement is intent based and cardinal: holding a key keeps the same direction and repeats
 until it is released, and releasing a key, blurring the window or hiding the tab sends
 `setMovement(0, 0)` so nothing keeps moving in the background.
@@ -106,7 +111,9 @@ Run from `frontend/`:
   `exitAvailable` is true.
 - Each weapon entry is authoritative too: `itemId` is the run-local stable item identity (the
   starting weapons take 1 and 2) and `modifiers` are the rolled modifier IDs in instance order,
-  possibly empty. An omitted `weapons` key retains the baseline array; a published `weapons` array
+  possibly empty. `magic` is an optional boolean that marks a magic weapon without widening the
+  closed `melee`/`ranged` kind, so an unchanged strict client still decodes the entry; an entry
+  that omits it is an ordinary weapon. An omitted `weapons` key retains the baseline array; a published `weapons` array
   is the complete loadout and replaces the baseline wholesale, so one slot's replacement travels
   with the other slot rather than being merged weapon by weapon. `damage` stays the catalogue base
   because the engine owns the final number, and the HUD never recomputes the roll.
@@ -183,6 +190,12 @@ is also the path the v1 fallback takes.
   identity survive a reconnect, and a new run restores the starting loadout and re-offers the
   weapon. An older v2 entry without `itemId`/`modifiers` shows neither, and the next
   authoritative array supplies both again.
+- The magic weapon: the shop lists `Ember staff` for 6 coins with its chain description, the
+  purchase sends one `buyOffer`, and the authoritative view supplies `kind: "ranged"` with
+  `magic: true`, item 3, no roll and the other slot untouched; the loadout says `magic` for that
+  weapon only, the label survives a reconnect, and a new run drops it with the starting loadout.
+- (unit) The optional `magic` flag decodes, stays absent on an entry that omits it, travels in a
+  wholesale `weapons` array, and the closed `melee`/`ranged` kind still rejects `"magic"`.
 - The published ability: the HUD names `Sunder` with its damage and radius, `E` sends one
   `useAbility`, the scripted 2 damage and 180-tick cooldown replace the local view, a request
   during the cooldown sends nothing, and a reconnect restores the ability with its remaining
@@ -257,7 +270,7 @@ missing binary is obvious instead of a 30-second timeout.
 ## Expedition integration test
 
 Run `npm run test:expedition` after building the native host. It launches its own processes and
-covers eight routes once each (retries 0): both generated floors played with keyboard input to
+covers nine routes once each (retries 0): both generated floors played with keyboard input to
 victory, a return to selection and a second run; coins earned from defeats, the floor-one shop,
 a sharpen purchase, and the extra point of damage on the next weapon hit; the floor-one hit echo
 carried to floor two; five configured floors with `--profile` and the real shop to a victory that
@@ -271,7 +284,13 @@ passive and a 4-damage first hit; and the rolled weapon `ashen_edge`, where a 5-
 control is followed by the 6-coin purchase, the engine's own `itemId` and one pool modifier in
 the active slot while the wand keeps item 2, a reconnect and floor change that keep the item and
 roll, one floor-two hit of 7 (`whetted_edge`) or 9 (`blade_focus`) with no other bonus bought,
-and a new run whose items 1 and 2 start unrolled. The default seed is 2
+and a new run whose items 1 and 2 start unrolled; and the magic weapon `ember_staff`, where a
+4-damage wand bolt on a full-health sentinel is the control, the 6-coin purchase replaces the
+active slot while the blade keeps item 1 and no modifier is rolled, the wire keeps `ranged` and
+adds `magic: true` with the engine's item id, the HUD says `magic` for that row only, a reconnect
+and the floor change keep the item with the offer withdrawn, and one floor-two boss bolt removes
+exactly 5 with the ability never used, after which the route accepts either terminal phase and
+`Play again` resets to items 1 and 2 without the flag. The default seed is 2
 (`DCDC_EXPEDITION_SEED` overrides it). Set `DCDC_HOST_EXE` to the absolute binary path when building outside `build/host-agent/`. The fixed-floor route above
 uses a separately running host. Run `npm run test:browsers` once to provision Chromium.
 
@@ -290,7 +309,10 @@ phase before `Play again`. In the one full eight-route attempt against
 `build/weapon-core/dcdc_host.exe` (sha256 `728d5361…`), all eight passed in 1.1 m with retries 0;
 the weapon route observed a 5-damage blade control and a 9-damage `blade_focus` hit. That is one
 attempt, and the `whetted_edge` branch was not the roll of that seeded run; see
-[verification](../docs/verification.md) for the limits.
+[verification](../docs/verification.md) for the limits. The magic pass then ran all nine routes
+once against `build/magic-core/dcdc_host.exe` (sha256 `87f795a8…`): 9/9 in 1.2 m with retries 0,
+where the ninth route measured a 4-damage wand control and a 5-damage staff bolt on the floor-two
+boss before losing that floor, which the route accepts. Two earlier attempts on this route set failed first: the initial nine-route run passed eight and measured nothing on the magic route because the boss died before the adjacent-only strike, and the isolated retry lost the slot-1 selection because the shared `equip` helper pressed a fixed number of times. Both were driver assumptions, not engine behaviour; `equip` now waits for the published active slot and the walk gained optional slot/measure-slot/target arguments whose defaults keep the eight earlier routes unchanged. The isolated retry then passed 1/1 in 9.8 s and the full set 9/9 in 1.2 m, both retries 0.
 
 The ranged-enemy pass reran the same eight routes against the fresh
 `build/ranged-host/dcdc_host.exe` (sha256 `93557bae…`): 8/8 passed in 1.1 m with retries 0, and

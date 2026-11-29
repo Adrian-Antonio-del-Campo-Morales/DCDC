@@ -1487,6 +1487,28 @@ void run_v2_codec_tests(const Json& fixture) {
     const Json v1_weapon = parse(dcdc::encode_snapshot(v2_session(1, 0), expedition_weapon_bought(19), 2));
     check(v1_weapon.is_object() && !v1_weapon.contains("weapons"),
           "a v1 snapshot of a rolled weapon is byte-identical in shape to the first delivery");
+    // The magic weapon keeps the closed v2 kind value and travels with one additive optional
+    // flag, so an unchanged strict v2 reader that only understands kind still applies it.
+    dcdc::GameView magic_view = expedition_floor_one(20);
+    magic_view.weapons[1].item_id = 3;
+    magic_view.weapons[1].definition = "ember_staff";
+    magic_view.weapons[1].kind = dcdc::WeaponKind::magic;
+    magic_view.weapons[1].damage = 3;
+    magic_view.weapons[1].range = 4;
+    magic_view.weapons[1].cooldown_ticks = 24;
+    magic_view.weapons[1].modifiers.clear();
+    const Json magic_snapshot = parse(dcdc::encode_snapshot_v2(v2_session(0, 0), magic_view, 1));
+    const Json& magic_weapon = magic_snapshot["weapons"][1];
+    check(magic_weapon["definition"] == "ember_staff" && magic_weapon["kind"] == "ranged" &&
+              magic_weapon["magic"] == true && magic_weapon["damage"] == 3 &&
+              magic_weapon["range"] == 4 && magic_weapon["cooldownTicks"] == 24 &&
+              magic_weapon["itemId"] == 3 && magic_weapon["modifiers"].empty(),
+          "a magic weapon publishes kind ranged plus the additive optional magic flag");
+    const Json magic_v1 = parse(dcdc::encode_snapshot(v2_session(1, 0), magic_view, 2));
+    check(magic_v1.is_object() && !magic_v1.contains("weapons") &&
+              !magic_v1.contains("magic"),
+          "a v1 snapshot of a magic weapon keeps its first-delivery shape");
+
     dcdc::HostSession v1_delivery = v2_session(5, 4);
     v1_delivery.last_sent = expedition_switched(10);
     const Json v1_delta = parse(dcdc::encode_delta(v1_delivery, expedition_boss_down(13), 5));

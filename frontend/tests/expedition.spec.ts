@@ -425,6 +425,78 @@ test("starts a new run with the starting loadout after the weapon was bought", a
   await expect(page.locator('button[data-offer="ashen_edge"]')).toBeVisible();
 });
 
+test("buys ember_staff and shows the magic flag without changing the wire kind", async ({ page, peer }) => {
+  await openGame(page, peer);
+  await selectWanderer(page);
+  // The staff replaces the weapon in the active slot, so start with the bow active.
+  await page.keyboard.press("2");
+  await expect(hud(page, "weapon")).toHaveText("Short bow");
+
+  peer.sim.coins = 6;
+  peer.sim.shopOffers = [
+    { id: "sharpen", price: 5 },
+    { id: "ember_staff", price: 6 },
+  ];
+  peer.sim.exitAvailable = true;
+  peer.sendSnapshot();
+
+  const offer = page.locator('button[data-offer="ember_staff"]');
+  await expect(offer).toBeVisible();
+  await expect(offer).toContainText("Ember staff");
+  await expect(offer).toContainText("6 coins");
+  await expect(offer).toContainText("arcs to a second nearby enemy");
+
+  peer.clearReceived();
+  await offer.click();
+  await expect.poll(
+    () => peer.commands().filter((command) => command.intent.kind === "buyOffer").length,
+  ).toBe(1);
+  expect(peer.commands().map((command) => command.intent.kind)).toEqual(["buyOffer"]);
+  expect(peer.commands()[0]?.intent).toEqual({ kind: "buyOffer", offer: "ember_staff" });
+
+  // The engine publishes the ordinary ranged kind plus the additive magic flag, so an
+  // unchanged strict client keeps decoding the entry.
+  await expect(hud(page, "weapon")).toHaveText("Ember staff");
+  await expect(hud(page, "weapons")).toContainText("Ember staff — magic, 3 dmg, range 4");
+  await expect(hud(page, "weapon-item")).toHaveText("Item 3");
+  await expect(hud(page, "weapon-roll")).toHaveText("No modifier");
+  await expect(hud(page, "coins")).toHaveText("0");
+  await expect(offer).toHaveCount(0);
+  expect(peer.view().weapons[1]).toMatchObject({
+    slot: 1, itemId: 3, definition: "ember_staff", kind: "ranged", magic: true, damage: 3,
+    range: 4, cooldownTicks: 24, modifiers: [],
+  });
+
+  // Active/inactive: the untouched blade keeps its own line, and the magic label follows the
+  // weapon rather than the slot.
+  await page.keyboard.press("1");
+  await expect(hud(page, "weapon")).toHaveText("Iron sword");
+  await expect(hud(page, "weapons")).toContainText("Iron sword — melee, 4 dmg, reach 1");
+  await expect(hud(page, "weapons")).toContainText("Ember staff — magic");
+  await page.keyboard.press("2");
+  await expect(hud(page, "weapon")).toHaveText("Ember staff");
+
+  // A reconnect restores the same run and the same magic entry from the snapshot.
+  const sessionBefore = peer.currentSession;
+  await peer.terminate();
+  await expect.poll(() => peer.currentSession, { timeout: 15_000 }).toBeGreaterThan(sessionBefore);
+  await expect(hud(page, "status")).toHaveText("Connected", { timeout: 15_000 });
+  await expect(hud(page, "run")).toHaveText("1");
+  await expect(hud(page, "weapon")).toHaveText("Ember staff");
+  await expect(hud(page, "weapons")).toContainText("Ember staff — magic");
+
+  // A new run restores the starting loadout and drops the flag with the item.
+  peer.hurtPlayer(10);
+  await expect(hud(page, "phase")).toHaveText("Defeat");
+  await page.getByRole("button", { name: "Play again" }).click();
+  await expect(hud(page, "phase")).toHaveText("Selection");
+  await selectWanderer(page);
+  await expect(hud(page, "run")).toHaveText("2");
+  await expect(hud(page, "weapon")).toHaveText("Iron sword");
+  expect(peer.view().weapons.map((weapon) => weapon.definition)).toEqual(["iron-sword", "short-bow"]);
+  expect(peer.view().weapons.some((weapon) => weapon.magic === true)).toBe(false);
+});
+
 test("uses the published ability, spends its cooldown and keeps both across a reconnect", async ({ page, peer }) => {
   await openGame(page, peer);
   await selectWanderer(page);
@@ -813,6 +885,38 @@ test.describe("expedition contract", () => {
     expect(() => snapshot({ weapons: [{ ...ashen, modifiers: [""] }] })).toThrow(/Invalid server message/);
     expect(() => snapshot({ weapons: [{ ...ashen, modifiers: "blade_focus" }] }))
       .toThrow(/Invalid server message/);
+  });
+
+  test("carries the optional magic flag beside the closed ranged kind", () => {
+    const staff = {
+      slot: 1, itemId: 3, definition: "ember_staff", kind: "ranged", magic: true,
+      damage: 3, range: 4, cooldownTicks: 24, modifiers: [],
+    };
+    const armed = snapshot({ weapons: [staff], activeWeaponSlot: 1 });
+    expect(armed.weapons[0]).toEqual(staff);
+
+    // An entry that predates the flag omits it: an ordinary weapon, never a claimed non-magic.
+    const legacy = snapshot({
+      weapons: [{ slot: 0, itemId: 1, definition: "iron-sword", kind: "melee", damage: 4, range: 1, cooldownTicks: 0 }],
+    });
+    expect(legacy.weapons[0]?.magic).toBeUndefined();
+    expect(legacy.weapons[0]?.kind).toBe("melee");
+
+    // A published weapons array replaces the baseline wholesale, flag included.
+    const replaced = applyGameDelta(armed, delta({
+      view: {
+        weapons: [
+          { slot: 0, itemId: 1, definition: "iron-sword", kind: "melee", damage: 4, range: 1, cooldownTicks: 0 },
+          { ...staff, magic: false },
+        ],
+      },
+    }));
+    expect(replaced?.weapons.map((weapon) => weapon.magic)).toEqual([undefined, false]);
+
+    // The wire kind stays closed: a magic weapon is still `ranged`, never a third kind.
+    expect(() => snapshot({ weapons: [{ ...staff, kind: "magic" }] })).toThrow(/Invalid server message/);
+    // The flag itself is validated when it is present.
+    expect(() => snapshot({ weapons: [{ ...staff, magic: "true" }] })).toThrow(/Invalid server message/);
   });
 
   test("keeps the ability through omitted deltas and clears only an explicit null", () => {

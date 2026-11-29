@@ -25,6 +25,9 @@ namespace dcdc {
 namespace {
 
 constexpr Id kMovementCadence = 6;
+// One magic cast adds at most one arc root: the nearest other live enemy within this many
+// Manhattan tiles of the primary. Walls are ignored, like the ability area effect.
+constexpr int kMagicChainRadius = 2;
 // An expedition victory grants this catalogue upgrade, once per run, under grant ordinal 1.
 constexpr const char* kVictoryUpgrade = "vigor";
 constexpr Id kVictoryGrantOrdinal = 1;
@@ -383,6 +386,28 @@ private:
                                    player->second.modifiers.end());
             build.modifiers.insert(build.modifiers.end(), run.passive_modifiers.begin(),
                                    run.passive_modifiers.end());
+
+            if (weapon->kind == WeaponKind::magic) {
+                // The ordered pair [primary, arc], never a global ascending pass: the primary
+                // root resolves first, then the arc root while its target is still alive. Both
+                // roots share the one gathered build, so triggers, defeat coins, boss clearance
+                // and finalize stay on the shared effects path. No primary means no damage and
+                // no cadence, which the `if (!hit) continue` above already guarantees.
+                const std::vector<Id> chain = chain_targets(
+                    run.world, run.player_id, hit->target, kMagicChainRadius);
+                if (!apply_hit(run, *hit, build)) return;
+                for (std::size_t index = 1; index < chain.size(); ++index) {
+                    const Id target = chain[index];
+                    // A trigger from the primary root may already have removed the arc.
+                    const auto victim = run.world.entities.find(target);
+                    if (victim == run.world.entities.end() || victim->second.hp <= 0) continue;
+                    const Hit arc{run.player_id, target, weapon->damage, weapon->id};
+                    if (!apply_hit(run, arc, build)) return;
+                }
+                // One cast, one cadence: a missing arc still spends it.
+                run.player_attack_cooldown = weapon->cooldown_ticks;
+                continue;
+            }
 
             if (!apply_hit(run, *hit, build)) return;
             run.player_attack_cooldown = weapon->cooldown_ticks;

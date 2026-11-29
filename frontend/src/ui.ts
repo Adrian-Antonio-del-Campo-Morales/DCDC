@@ -67,7 +67,10 @@ function connectionTone(status: string): string {
 
 function describeWeapon(weapon: Weapon): string {
   const reach = weapon.kind === "melee" ? "reach" : "range";
-  return `${labelFor(weapon.definition)} — ${weapon.kind}, ${weapon.damage} dmg, ${reach} ${weapon.range}`;
+  // The wire kind stays `melee`/`ranged` so older clients keep decoding it; the engine marks a
+  // magic weapon with its additive flag, and only that flag makes the HUD say "magic".
+  const kind = weapon.magic === true ? "magic" : weapon.kind;
+  return `${labelFor(weapon.definition)} — ${kind}, ${weapon.damage} dmg, ${reach} ${weapon.range}`;
 }
 
 // What a modifier does is engine rules; the client only names the catalogue modifier and states
@@ -128,6 +131,10 @@ const SHOP_EFFECTS: Readonly<Record<string, string>> = {
   // previews which one, because that roll happens inside the accepted purchase in the engine.
   ashen_edge:
     "Replaces the active weapon with Ashen edge; its modifier is randomly one of two (rolled on purchase)",
+  // The staff's catalogue numbers and its chain are engine state; the shop describes the item
+  // the engine will install and never prices or previews a result of its own.
+  ember_staff:
+    "Replaces the active weapon with Ember staff: a magic bolt that also arcs to a second nearby enemy",
 };
 
 function describeOffer(offer: ShopOffer): string {

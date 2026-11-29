@@ -47,7 +47,10 @@ struct ActorView {
     // True for the floor boss. The engine owns this, never the client.
     bool boss = false;
 };
-enum class WeaponKind { melee, ranged };
+// melee is a one-tile cardinal strike, ranged is a cardinal ray stopped by walls, and magic is
+// the ranged ray plus one arc link to a nearby second enemy. The wire keeps its closed v2 enum
+// (see connection.cpp): a magic weapon publishes "ranged" plus an additive `magic` flag.
+enum class WeaponKind { melee, ranged, magic };
 struct WeaponView {
     unsigned slot = 0;
     // Run-local stable item identity. The starting weapons take 1 and 2; an item bought later

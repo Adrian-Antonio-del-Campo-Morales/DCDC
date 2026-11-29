@@ -41,6 +41,10 @@ export type GameActor = {
  * missing `itemId` is an unknown identity and a missing `modifiers` means the list is unknown,
  * not empty. `damage` stays the catalogue base; the client never derives the modifiers or the
  * final damage.
+ *
+ * `magic` is additive too: a magic weapon keeps the closed `melee`/`ranged` kind on the wire, so
+ * an unchanged strict client still decodes the entry, and the engine marks it with this flag.
+ * Absent means the baseline predates the field, which reads as an ordinary weapon.
  */
 export type Weapon = {
   slot: number;
@@ -51,6 +55,7 @@ export type Weapon = {
   cooldownTicks: number;
   itemId?: number;
   modifiers?: string[];
+  magic?: boolean;
 };
 
 export type Floor = { rows: string[] };

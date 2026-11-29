@@ -57,6 +57,13 @@
         "whetted_edge",
         "blade_focus"
       ]
+    },
+    {
+      "id": "ember_staff",
+      "kind": "magic",
+      "damage": 3,
+      "range": 4,
+      "cooldown_ticks": 24
     }
   ],
   "passives": [

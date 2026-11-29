@@ -185,7 +185,10 @@ private:
         const std::string value = kind.get<std::string>();
         if (value == "melee") return WeaponKind::melee;
         if (value == "ranged") return WeaponKind::ranged;
-        fail(where + ".kind", "expected 'melee' or 'ranged'");
+        // A magic weapon casts along the ranged geometry; content validates its range the same
+        // way and only the combat behaviour differs.
+        if (value == "magic") return WeaponKind::magic;
+        fail(where + ".kind", "expected 'melee', 'ranged' or 'magic'");
     }
 
     ModifierKind read_modifier_kind(const Json& object, const std::string& where) const {

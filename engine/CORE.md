@@ -274,10 +274,13 @@ of the tick and ends the run in `Phase::defeat`; later steps accept only `Return
   coins, 3 HP up to the starting maximum), sharpen (5 coins, +1 damage for the run),
   hit_echo (5 coins, +1 damage on every weapon hit, once per run), spiked_vest (6 coins,
   auto-equips the one body item and adds its flat modifier to every weapon hit, once per
-  run) and ashen_edge (6 coins, replaces the weapon in the active slot with one modifier
-  rolled once at purchase from the catalogue `roll_pool`, once per run) are each available
-  in a window, and the balance, bonuses and body item carry across a floor change. A new run
-  starts at zero and unarmored.
+  run), ashen_edge (6 coins, replaces the weapon in the active slot with one modifier rolled
+  once at purchase from the catalogue `roll_pool`, once per run) and ember_staff (6 coins, a
+  magic weapon with damage 3, range 4 and a 24-tick cadence that replaces the active-slot
+  weapon without rolling, once per run, listed last) are each available in a window, and the
+  balance, bonuses and body item carry across a floor change. One run-scoped purchased-weapon
+  ledger, never cleared by a floor transition, records both weapon purchases, so a replaced
+  weapon is not offered again and no purchase rerolls. A new run starts at zero and unarmored.
 * Enemy decisions are partitioned across `participants` and each partition writes its own
   result slots; results merge in ascending entity ID without locks. One participant evaluates
   inline.
@@ -301,7 +304,13 @@ once per run and installs it on the player, and its once-per-run `ashen_edge` of
 the active-slot weapon with an item carrying the definition's own modifiers plus one modifier
 rolled at purchase from the catalogue `roll_pool`, and installs that list on the item, so a
 weapon declaring both fields keeps its authored build and a repeated reference stays a
-separate instance; other acquisition and equipping are not playable. No generated expedition reward or drop grants a modifier or trigger. The
+separate instance; other acquisition and equipping are not playable. The magic weapon
+`ember_staff` (damage 3, range 4, 24 ticks) completes the weapon set: content accepts the
+`magic` kind, the cast is the ranged ray plus one arc to the nearest other live enemy within
+two Manhattan tiles of the primary (walls ignored, caster excluded, ties by ascending ID), and
+the roots resolve in the ordered pair [primary, arc] from one gathered build. Its shop
+purchase installs the definition's own modifiers and rolls nothing, because it declares no
+pool. No generated expedition reward or drop grants a modifier or trigger. The
 core owner's recorded controlled-catalogue probe exercises real Simulation integration
 without adding neutral operations to ordinary gameplay.
 
@@ -373,7 +382,8 @@ The native suite covers, in one executable:
 * the rolled weapon: both documented seed/item-ID vectors are locked (seed 1 item 3 ->
   `blade_focus`, seed 4 item 3 -> `whetted_edge`); a purchase replaces the active slot only,
   keeps the inactive weapon and the selected index, publishes item 3 and its one modifier,
-  and withdraws the offer because the run holds the definition; a controlled catalogue whose
+  and withdraws the offer because the one run-scoped purchased-weapon ledger records it; a
+  controlled catalogue whose
   `ashen_edge` declares a base modifier and a pool proves the kept base plus the roll
   ((4 + 2 + 1) * 3/2 = 10) and the intentional double instance of a repeated reference
   (4 + 2 + 1 + 1 = 8, two distinct instance IDs); a closed shop, a short
@@ -382,6 +392,19 @@ The native suite covers, in one executable:
   profile) add before the 3/2 multiplier (4 + 2 + 1 + 1 + 1 = 9, then 13) while the
   discarded blade contributes nothing; the item and instance IDs survive the floor change
   and a new run restores item 1 and 2 with the offer;
+* the magic weapon: content accepts kind `magic` and the shipped record is damage 3, range 4,
+  24 ticks with no pool; a controlled arena proves the primary ray plus one arc through a
+  wall at two Manhattan tiles with 3 + `keen_edge` 2 on both roots, a wand control that stops
+  at the primary, nearest-first selection with an ascending-ID tie-break even when the arc
+  has the lower ID, and the ordered pair [primary, arc]; each root is its own effects
+  resolution, so with `hit_echo` both 6-HP targets fall, the arc boss defeat pays 5 coins
+  (7 total) and opens the exit; a cast with no primary leaves the cadence at 0, a resolved
+  cast sets exactly 24, a missing arc still spends it, and the inactive slot never casts;
+  the shipped shop lists `ember_staff` last at 6 and buys it into the chosen active slot as
+  item 3 with no modifier instance, vanguard buys it into its single slot, and every
+  rejection (closed window, short balance, empty slot, no player, absent definition)
+  allocates nothing; the ledger keeps both weapon offers withdrawn after `advance_floor`
+  even when the item was replaced, and a new run restores the blade, the wand and the offer;
 * the body armor: closed, unaffordable, unknown and playerless purchases spend nothing; one
   accepted purchase auto-equips item 3, its installed modifier adds its documented point to
   both weapon slots (5 becomes 6 for blade plus `keen_edge`), it carries across the floor
@@ -395,6 +418,12 @@ The native suite covers, in one executable:
   `vanguard` publishes `cleave` (5 damage, radius 1, 240 ticks) and an adjacent use removes
   exactly 5 from the boss despite a stored `vigor` level while diagonal and distance-2 enemies
   stay untouched;
+* the 1,000-action replay compares the canonical state byte for byte and writes the
+  cross-platform trace on request. The current format carries the run-scoped weapon ledger:
+  946,337 bytes, SHA-256 864eef8c078e01092727f6fa562adfad7b4cc8c71b91fd2702217f33a7b1406c.
+  The earlier pre-magic trace (924,933 bytes, SHA-256
+  40012113d7ccd6332b0d817b015679415cf41a97e0198210df1e7eb45f17de04) stays published as dated
+  evidence of the older format and is not claimed to match;
 * permanent progression: no profile without a path, the fixture never opening one, an earned
   victory surviving a restart and applying from the first hit, run keys unique across runs,
   and a failed commit keeping the run and retrying the same grant;
@@ -444,7 +473,9 @@ page is pending host work:
   `ability`, `ticksUntilAbility`, `exitAvailable`, `coins`, `shopOffers` and `boss` on every
   actor; v2 deltas carry only the fields that changed and send `view: null` when none did.
   `decode_command` accepts `attack`, `selectWeapon`, `advanceFloor`, `buyOffer`, `useAbility`
-  and `returnToSelection` alongside the v1 intents.
+  and `returnToSelection` alongside the v1 intents. A magic weapon appears in `weapons` with
+  `kind: "ranged"` plus the additive optional `magic: true`, so an unchanged strict client
+  stays compatible and only a client that reads the flag renders Magic.
 * protocol v1 still reports every non-selection phase as `"running"` and omits the new fields.
   That is deliberate, not pending work: v1 is accepted only on the fixture host, which has no
   loadout, exit or terminal phase. `engine/HOST.md`, `docs/protocol-v2.md` and
@@ -459,14 +490,14 @@ loop, `host_tests.cpp` through the WebSocket host), with no dependency on either
 ## Not implemented here
 
 * A profile victory awards the permanent `vigor` upgrade and the `vanguard` character unlock.
-  Its run-local shop offers healing, a weapon damage bonus, the one body armor piece and one
-  weapon with a rolled modifier.
+  Its run-local shop offers healing, a weapon damage bonus, the one body armor piece and two
+  weapons: one with a rolled modifier and one magic.
   Further unlocked characters and the larger catalogue remain for another milestone.
 * Enemy AI is a greedy step with one perpendicular fallback, not a path search.
 * One body armor piece (`spiked_vest`) and two active abilities (`sunder` and `cleave`) are
   implemented end to end. The rest of the armor catalogue (the design target is 50 pieces), further abilities
-  and ability slots remain for another milestone. Apart from the `hit_echo`, `spiked_vest`
-  and `ashen_edge` shop offers, acquisition is not implemented: no expedition reward or drop
+  and ability slots remain for another milestone. Apart from the `hit_echo`, `spiked_vest`,
+  `ashen_edge` and `ember_staff` shop offers, acquisition is not implemented: no expedition reward or drop
   grants a modifier or trigger, so a shipped definition runs only where an actor, weapon,
   passive or the equipped body item references it.
 * The fixture scenario deliberately keeps enemy AI and combat off.

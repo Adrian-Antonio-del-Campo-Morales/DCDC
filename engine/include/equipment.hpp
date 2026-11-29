@@ -33,8 +33,9 @@ bool switch_weapon(Loadout& loadout, unsigned slot);
 // discarded item leaves with its installed modifier instances. Return false and preserve the
 // loadout when the slot is empty or out of range.
 bool replace_weapon(Loadout& loadout, unsigned slot, Item item);
-// True when any weapon slot holds this catalogue definition. It is the once-per-run authority
-// for an offer that replaces the active slot.
+// True when any weapon slot holds this catalogue definition. The shop does not use it as an
+// offer authority: a run-scoped purchase ledger decides that, because it must also refuse a
+// rebuy after the bought item was replaced.
 bool loadout_has_weapon(const Loadout& loadout, const std::string& definition);
 // The deterministic purchase roll: splitmix64(seed ^ 0x4C4F4F54 ^ item_id) % pool_size.
 // The same run seed and item ID always select the same pool entry. Requires pool_size > 0.
