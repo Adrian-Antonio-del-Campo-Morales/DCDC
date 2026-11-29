@@ -92,6 +92,17 @@ bool bought_offer(const Run& run, const std::string& offer) {
            run.purchased_offers.end();
 }
 
+// True when the live player already owns a trigger of this definition. The installed instance,
+// not a parallel purchase flag, is the authority for an offer that may be bought once per run.
+bool player_has_trigger(const Run& run, const std::string& definition) {
+    const auto player = run.world.entities.find(run.player_id);
+    if (player == run.world.entities.end()) return false;
+    return std::any_of(player->second.triggers.begin(), player->second.triggers.end(),
+                       [&definition](const TriggerInstance& trigger) {
+                           return trigger.definition == definition;
+                       });
+}
+
 // Install the character's starting weapons once. A weapon's modifier instances keep their
 // run-local instance IDs, so switching slots only changes which instances apply to a hit.
 void initialize_loadout(Run& run, const ActorDefinition& character, const Catalogue& catalogue) {
@@ -175,7 +186,8 @@ void advance_floor(Run& run, const Catalogue& catalogue, Floor next) {
     run.player_attack_cooldown = 0;
     run.floor_cleared = false;
     // Coins, damage bonuses and health are carried; the previous floor's shop record is not,
-    // because each shop sells its offers once and the next window is a new shop.
+    // because each shop sells its offers once and the next window is a new shop. The run-level
+    // echo is not re-offered, because its installed instance travels with the carried player.
     run.purchased_offers.clear();
     // Effect instance IDs and the passive modifier instances carry over with the player.
     add_spawns(run.world, catalogue, run.next_entity_id, run.next_effect_id);
@@ -195,6 +207,14 @@ void describe_shop(const Run& run, const Catalogue& catalogue, std::vector<ShopO
         offers.push_back(ShopOfferView{kOfferBandage, kBandagePrice});
     }
     if (!bought_offer(run, kOfferSharpen)) offers.push_back(ShopOfferView{kOfferSharpen, kSharpenPrice});
+    // "hit_echo" is a run-long acquisition, so the player's installed instance decides
+    // availability: the catalogue must define it, the run must have a live player and that
+    // player must not own one yet. Without a player the offer is hidden, not merely refused.
+    if (find_trigger(catalogue, kOfferHitEcho) != nullptr && !bought_offer(run, kOfferHitEcho) &&
+        run.world.entities.find(run.player_id) != run.world.entities.end() &&
+        !player_has_trigger(run, kOfferHitEcho)) {
+        offers.push_back(ShopOfferView{kOfferHitEcho, kHitEchoPrice});
+    }
 }
 
 bool buy_offer(Run& run, const Catalogue& catalogue, const std::string& offer) {
@@ -213,6 +233,14 @@ bool buy_offer(Run& run, const Catalogue& catalogue, const std::string& offer) {
         const auto definition = catalogue.actors.find(player->second.definition);
         if (definition == catalogue.actors.end()) return false;
         player->second.hp = std::min(definition->second.initial_hp, player->second.hp + kBandageHeal);
+    } else if (offer == kOfferHitEcho) {
+        // Install the shipped echo on the live player through the production installer. The run's
+        // only allocator issues its instance ID, so the effect is active from the next hit and
+        // travels with the entity when the floor changes.
+        const auto player = run.world.entities.find(run.player_id);
+        if (player == run.world.entities.end()) return false; // no player: reject, spend nothing
+        install_triggers(catalogue, run.player_id, {kOfferHitEcho}, run.next_effect_id,
+                         player->second.triggers);
     } else {
         // "sharpen" adds one damage to every player weapon hit for the rest of the run.
         run.weapon_damage_bonus += kSharpenDamageBonus;

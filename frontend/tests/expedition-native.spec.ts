@@ -23,6 +23,11 @@
 // budget that scales with the longer route rather than with retries. Because it starts with
 // `--profile`, the same host restarts on the profile its victory wrote and the next run's first
 // boss hit must remove exactly one more health: the one vigor level a five-floor victory grants.
+//
+// The fifth route covers the run-long `hit_echo` acquisition: the first boss's own five coins buy
+// the clearly labelled offer, the offer is withdrawn for the rest of the run, the purchase and the
+// installed effect survive both a reconnect and the floor change, and the next blade hit removes
+// exactly one more health than the run's own control.
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -795,6 +800,89 @@ test.describe("expedition against the real engine", () => {
     const played = await play(page, wire);
     expect(played.phase, `the shop run ended as ${played.phase}`).toBe("victory");
     expect(played.firstBossHit, `sharpen changed the hit from ${plainHit} to ${played.firstBossHit}`)
+      .toBe(plainHit + 1);
+    expect(played.bossAlive, "the floor-two boss must be dead").toBe(false);
+    expect(errors).toEqual([]);
+  });
+
+  test("buys the floor-one shop's hit echo and carries it to floor two", async ({ page }) => {
+    test.setTimeout(240_000);
+    await startHost();
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(String(error)));
+    await recordWire(page);
+
+    await openExpedition(page);
+    await chooseWanderer(page);
+
+    const wire = new Wire();
+    await wire.pull(page);
+
+    // The first blade hit on the floor-one boss is this run's own control for the echo's point.
+    const plainHit = await firstBossHit(page, wire);
+    const boss = wire.boss();
+    if (!boss) throw new Error("the floor-one boss left before the shop could open");
+    await swing(page, wire, boss.id, { dx: 1, dy: 0 });
+
+    // The boss death opens the exit and the shop in the same publication. This route buys only
+    // the echo, so the boss's five coins are exactly its price.
+    await expect(hud(page, "exit")).toHaveText(/Open/);
+    const echo = page.locator('button[data-offer="hit_echo"]');
+    await expect(echo).toBeVisible();
+    await expect(echo).toBeEnabled();
+    // The label is the player-facing contract: what the effect does and what it costs.
+    await expect(echo).toContainText("1 extra damage");
+    await expect(echo).toHaveAttribute("aria-label", /Hit echo for 5 coins: .*1 extra damage/);
+
+    await expect.poll(async () => { await wire.pull(page); return wire.offers(); })
+      .toContain("hit_echo");
+    const coinsAtShop = wire.coins();
+    expect(coinsAtShop, "the floor-one boss must pay the echo's price").toBeGreaterThanOrEqual(5);
+    const afterEcho = coinsAtShop - 5;
+
+    await echo.click();
+    await expect.poll(async () => { await wire.pull(page); return wire.view?.coins; })
+      .toBe(afterEcho);
+    // Once bought for the run, the offer is withdrawn in the same publication and cannot return.
+    await expect.poll(async () => { await wire.pull(page); return wire.offers(); })
+      .not.toContain("hit_echo");
+    await expect(echo).toHaveCount(0);
+    await expect(hud(page, "coins")).toHaveText(String(afterEcho));
+
+    // Reconnect inside the shop window: the same run and floor come back with the spent balance
+    // and without the bought offer. The effect is state of the run, not of the socket.
+    const runBefore = wire.view?.runId;
+    const floorBefore = wire.view?.floorId;
+    const sessionBefore = wire.view?.session;
+    await dropGameSocket(page);
+    await expect.poll(async () => {
+      await wire.pull(page);
+      return wire.view !== null && wire.view.session !== sessionBefore;
+    }, { timeout: 20_000 }).toBe(true);
+    await expect(hud(page, "status")).toHaveText("Connected");
+    expect(wire.view?.runId, "the reconnect keeps the run").toBe(runBefore);
+    expect(wire.view?.floorId, "the reconnect keeps the floor").toBe(floorBefore);
+    expect(wire.coins(), "the reconnect keeps the spent balance").toBe(afterEcho);
+    expect(wire.offers(), "the reconnect does not resurrect a bought run-long offer")
+      .not.toContain("hit_echo");
+    await expect(page.locator('button[data-offer="hit_echo"]')).toHaveCount(0);
+    await expect(hud(page, "exit")).toHaveText(/Open/);
+
+    // Leave floor one: the echo is carried by the player, not by the shop window.
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline && wire.view?.floorId === 1) {
+      await page.keyboard.press("Enter");
+      await sleep(150);
+      await wire.pull(page);
+    }
+    expect(wire.view?.floorId, "the exit leads to floor two").toBe(2);
+    expect(wire.offers(), "the shop is empty outside its window").toEqual([]);
+
+    // The installed echo adds its one point to the next blade hit on the floor-two boss, with no
+    // second offer and no shop purchase in between. The walk has to kill that boss anyway.
+    const played = await play(page, wire);
+    expect(played.phase, `the echo run ended as ${played.phase}`).toBe("victory");
+    expect(played.firstBossHit, `the echo changed the hit from ${plainHit} to ${played.firstBossHit}`)
       .toBe(plainHit + 1);
     expect(played.bossAlive, "the floor-two boss must be dead").toBe(false);
     expect(errors).toEqual([]);

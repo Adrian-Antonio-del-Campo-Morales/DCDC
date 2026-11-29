@@ -51,8 +51,10 @@ inline constexpr unsigned kBossCoins = 5;
 // The inter-floor shop sells these fixed offers at these fixed prices.
 inline constexpr const char* kOfferBandage = "bandage";
 inline constexpr const char* kOfferSharpen = "sharpen";
+inline constexpr const char* kOfferHitEcho = "hit_echo";
 inline constexpr unsigned kBandagePrice = 4;
 inline constexpr unsigned kSharpenPrice = 5;
+inline constexpr unsigned kHitEchoPrice = 5;
 inline constexpr int kBandageHeal = 3;
 inline constexpr int kSharpenDamageBonus = 1;
 // The shop is open exactly while the exit is: the window after the first boss falls.
@@ -60,9 +62,9 @@ inline bool shop_open(const Run& run) { return exit_unlocked(run); }
 // Award the coins for one defeated entity. The caller awards each defeat exactly once, as the
 // defeated entity leaves the world.
 void award_defeat_coins(Run& run, bool boss);
-// Append the offers available right now. The shop is empty outside its window, "bandage" is
-// offered only while the player is missing health, and a bought offer is withdrawn. The list
-// reflects availability only: affordability never hides an offer.
+// Append the offers available right now. "bandage" is offered while the player is missing
+// health, "sharpen" until bought in this window, and "hit_echo" until the run owns one. The
+// list reflects availability only: affordability never hides an offer; a bought offer is gone.
 void describe_shop(const Run& run, const Catalogue& catalogue, std::vector<ShopOfferView>& offers);
 // Resolve one purchase against the current window and balance. Return true only when the
 // purchase was accepted; an invalid, unavailable or unaffordable offer changes nothing.

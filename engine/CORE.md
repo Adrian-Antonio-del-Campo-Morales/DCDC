@@ -121,8 +121,8 @@ ticks until the next attack.
 * `exit_available`: true once the floor boss is dead; `AdvanceFloor` is accepted while the
   run is still running (the second boss ends it in victory);
 * `coins`: the run's balance; zero in selection and at the start of every run;
-* `shop_offers`: `{id, price}` offers available now, empty outside a running floor whose boss
-  is defeated.
+* `shop_offers`: `{id, price}` offers available now (bandage, sharpen and the once-per-run
+  hit_echo), empty outside a running floor whose boss is defeated.
 
 Each `ActorView` carries `boss`, so the interface can distinguish the floor boss without
 knowing content IDs. `Phase` is `selection`, `running`, `victory` or `defeat`.
@@ -234,9 +234,9 @@ of the tick and ends the run in `Phase::defeat`; later steps accept only `Return
   spawns; `advance_floor` keeps health, loadout and ID allocation.
 * Defeated enemies pay coins when they leave in finalize: 2 for a regular enemy and 5 for a
   boss, once each. A running floor's boss death opens the exit and the shop; bandage (4
-  coins, 3 HP up to the starting maximum) and sharpen (5 coins, +1 damage for the run) are
-  each available once in a window, and the balance and bonuses carry across a floor change. A
-  new run starts both again at zero.
+  coins, 3 HP up to the starting maximum), sharpen (5 coins, +1 damage for the run) and
+  hit_echo (5 coins, +1 damage on every weapon hit, once per run) are each available in a
+  window, and the balance and bonuses carry across a floor change. A new run starts at zero.
 * Enemy decisions are partitioned across `participants` and each partition writes its own
   result slots; results merge in ascending entity ID without locks. One participant evaluates
   inline.
@@ -250,8 +250,9 @@ holder's attacks; the native suite runs the same attack with and without it and 
 target's health. The optional top-level examples are `blade_focus` (a `3/2` multiplier),
 `hit_echo` (one fixed damage on `hit_dealt`) and `death_backlash` (two damage to the killer
 on `defeat_taken`). None is attached to the reference actors, weapons or passives, whose
-original definitions and starting loadout remain intact. Acquisition and equipping are not
-playable: the generated expedition awards no modifiers or triggers. The core owner's recorded
+original definitions and starting loadout remain intact. The inter-floor shop sells the echo
+once per run and installs it on the player; other acquisition and equipping are not playable,
+and the generated expedition awards no modifiers or triggers. The core owner's recorded
 controlled-catalogue probe exercises real Simulation integration without adding neutral
 operations to ordinary gameplay.
 

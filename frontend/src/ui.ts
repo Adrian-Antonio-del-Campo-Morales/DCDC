@@ -91,6 +91,7 @@ function section(doc: Document, title: string): { element: HTMLElement; body: HT
 const SHOP_EFFECTS: Readonly<Record<string, string>> = {
   bandage: "Heal 3 HP, up to your starting maximum",
   sharpen: "+1 damage to every weapon hit for the rest of the run",
+  hit_echo: "Deals 1 extra damage to the target of every weapon hit for the rest of the run",
 };
 
 function describeOffer(offer: ShopOffer): string {

@@ -1196,25 +1196,26 @@ void test_shop_sells_bandage_and_sharpen_once() {
     CHECK(opened.exit_available);
     CHECK_EQ(opened.coins, 5u);
     CHECK(opened.player_health < 10); // the warden hit the player while it died
-    CHECK(offers_are(opened, {{"bandage", 4}, {"sharpen", 5}}));
+    CHECK(offers_are(opened, {{"bandage", 4}, {"sharpen", 5}, {"hit_echo", 5}}));
 
     // Bandage costs four and heals three, never above the starting maximum.
     simulation->step({dcdc::BuyOffer{"bandage"}});
     const dcdc::GameView healed = simulation->view();
     CHECK_EQ(healed.coins, 1u);
     CHECK_EQ(healed.player_health, std::min(10, opened.player_health + 3));
-    // The bought offer is withdrawn; sharpen stays offered although one coin cannot buy it.
-    CHECK(offers_are(healed, {{"sharpen", 5}}));
+    // The bought offer is withdrawn; sharpen and echo stay offered although one coin cannot buy them.
+    CHECK(offers_are(healed, {{"sharpen", 5}, {"hit_echo", 5}}));
     CHECK(offer_price(healed, "bandage") == std::nullopt);
 
     // Unaffordable, already-bought and unknown offers change nothing.
     simulation->step({dcdc::BuyOffer{"sharpen"}});
     simulation->step({dcdc::BuyOffer{"bandage"}});
     simulation->step({dcdc::BuyOffer{"elixir"}});
+    simulation->step({dcdc::BuyOffer{"hit_echo"}});
     const dcdc::GameView refused = simulation->view();
     CHECK_EQ(refused.coins, 1u);
     CHECK_EQ(refused.player_health, healed.player_health);
-    CHECK(offers_are(refused, {{"sharpen", 5}}));
+    CHECK(offers_are(refused, {{"sharpen", 5}, {"hit_echo", 5}}));
 }
 
 void test_sharpen_adds_one_damage_for_the_rest_of_the_run() {
@@ -1234,17 +1235,98 @@ void test_sharpen_adds_one_damage_for_the_rest_of_the_run() {
     simulation->step({dcdc::BuyOffer{"sharpen"}});
     const dcdc::GameView bought = simulation->view();
     CHECK_EQ(bought.coins, 0u);
-    // Sharpen is withdrawn; the missing-health bandage remains listed but unaffordable.
-    CHECK(offers_are(bought, {{"bandage", 4}}));
+    // Sharpen is withdrawn; the missing-health bandage and the run-wide echo remain listed
+    // but unaffordable.
+    CHECK(offers_are(bought, {{"bandage", 4}, {"hit_echo", 5}}));
     // Each offer is bought once per shop: a repeat is a no-op, even if coins were there.
     simulation->step({dcdc::BuyOffer{"sharpen"}});
     CHECK_EQ(simulation->view().coins, 0u);
-    CHECK(offers_are(simulation->view(), {{"bandage", 4}}));
+    CHECK(offers_are(simulation->view(), {{"bandage", 4}, {"hit_echo", 5}}));
 
     simulation->step({dcdc::AdvanceFloor{}});
     simulation->step({dcdc::AttackAt{1, 0}});
     // One point more than the control: the bonus is per hit and survives the floor change.
     CHECK_EQ(boss_hp(simulation->view()), 10);
+}
+
+// The shipped echo is part of the real shop: one purchase per run, installed on the live player
+// through the production installer, carried across the floor change and active on both slots.
+void test_hit_echo_is_bought_once_per_run_and_carries_across_floors() {
+    const auto simulation = arena_simulation(boss_arena());
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    // Closed window: the offer does not exist and a purchase spends nothing.
+    CHECK(offer_price(simulation->view(), "hit_echo") == std::nullopt);
+    simulation->step({dcdc::BuyOffer{"hit_echo"}});
+    CHECK_EQ(simulation->view().coins, 0u);
+
+    clear_boss_floor(*simulation);
+    const dcdc::GameView opened = simulation->view();
+    CHECK_EQ(opened.coins, 5u);
+    CHECK(offers_are(opened, {{"bandage", 4}, {"sharpen", 5}, {"hit_echo", 5}}));
+
+    simulation->step({dcdc::BuyOffer{"hit_echo"}});
+    const dcdc::GameView bought = simulation->view();
+    CHECK_EQ(bought.coins, 0u); // price five, exactly the boss purse
+    CHECK(offers_are(bought, {{"bandage", 4}, {"sharpen", 5}}));
+    // A repeat purchase is invalid and spends nothing.
+    simulation->step({dcdc::BuyOffer{"hit_echo"}});
+    CHECK_EQ(simulation->view().coins, 0u);
+    CHECK(offers_are(simulation->view(), {{"bandage", 4}, {"sharpen", 5}}));
+
+    simulation->step({dcdc::AdvanceFloor{}});
+    // The bought echo is never sold twice: the next window does not list it.
+    CHECK(offer_price(simulation->view(), "hit_echo") == std::nullopt);
+    // Blade 3 + keen_edge 2 + one echo 1 removes six, so exactly one instance is installed.
+    simulation->step({dcdc::AttackAt{1, 0}});
+    CHECK_EQ(boss_hp(simulation->view()), 10);
+
+    // The same carried instance applies to the ranged slot: wand 2 + keen_edge 2 + echo 1.
+    simulation->step({dcdc::SelectWeapon{1}});
+    advance(*simulation, 12);
+    simulation->step({dcdc::AttackAt{1, 0}});
+    CHECK_EQ(boss_hp(simulation->view()), 5);
+}
+
+// A new run starts without the echo and offers it again in its own first window.
+void test_hit_echo_resets_with_a_new_run() {
+    const auto simulation = arena_simulation(boss_arena());
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    clear_boss_floor(*simulation);
+    simulation->step({dcdc::BuyOffer{"hit_echo"}});
+    CHECK_EQ(simulation->view().coins, 0u);
+    simulation->step({dcdc::AdvanceFloor{}});
+    // Finish the run first: returning to selection is only valid in a terminal phase.
+    clear_boss_floor(*simulation);
+    CHECK(simulation->view().phase == dcdc::Phase::victory);
+
+    simulation->step({dcdc::ReturnToSelection{}});
+    CHECK(simulation->view().phase == dcdc::Phase::selection);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    // The fresh player owns no echo: blade 3 + keen_edge 2 removes five, not six.
+    simulation->step({dcdc::AttackAt{1, 0}});
+    CHECK_EQ(boss_hp(simulation->view()), 11);
+    // And the new run's first window sells it again.
+    clear_boss_floor(*simulation);
+    CHECK(offer_price(simulation->view(), "hit_echo") == 5u);
+}
+
+// Without a live player the echo is hidden from the window and a purchase spends nothing.
+void test_hit_echo_hides_without_a_live_player() {
+    const dcdc::Catalogue catalogue = dcdc::load_catalogue(g_content_directory);
+    const dcdc::ActorDefinition& wanderer = catalogue.actors.at("wanderer");
+    const std::vector<std::string> rows{"#####", "#...#", "#####"};
+    dcdc::Run run = dcdc::start_run(1, 3, wanderer, catalogue,
+                                   make_arena(rows, {1, 1}, {3, 1},
+                                              {dcdc::Spawn{"warden", dcdc::Tile{2, 1}, true}}), 5);
+    run.world.entities.erase(run.player_id);
+    run.floor_cleared = true;
+    run.coins = 5;
+
+    std::vector<dcdc::ShopOfferView> offers;
+    dcdc::describe_shop(run, catalogue, offers);
+    for (const dcdc::ShopOfferView& offer : offers) CHECK(offer.id != std::string("hit_echo"));
+    CHECK(!dcdc::buy_offer(run, catalogue, "hit_echo"));
+    CHECK_EQ(run.coins, 5u);
 }
 
 void test_full_health_hides_bandage_but_keeps_sharpen() {
@@ -1276,6 +1358,11 @@ void test_full_health_hides_bandage_but_keeps_sharpen() {
     CHECK_EQ(view.coins, 5u);
     CHECK(offers_are(view, {{"sharpen", 5}}));
     CHECK(offer_price(view, "bandage") == std::nullopt);
+    // This fixture catalogue defines no trigger, so the echo is neither offered nor sold.
+    CHECK(offer_price(view, "hit_echo") == std::nullopt);
+    simulation->step({dcdc::BuyOffer{"hit_echo"}});
+    CHECK_EQ(simulation->view().coins, 5u);
+    CHECK_EQ(simulation->view().player_health, 10);
 
     // The hidden offer cannot be bought.
     simulation->step({dcdc::BuyOffer{"bandage"}});
@@ -1738,7 +1825,7 @@ void test_three_and_four_floor_runs_end_on_their_final_boss() {
 }
 
 // The five-floor lifecycle without a profile: a real shop window after each of floors one to
-// four, every purchase withdrawn from its own window, carried health, coins, loadout, active
+// four, each sharpen withdrawn from its own window, carried health, coins, loadout, active
 // slot and entity IDs, and exactly one terminal victory.
 void test_five_floor_arena_lifecycle() {
     const auto simulation = arena_simulation(five_floor_arena(), "", 1, 1, 5);
@@ -1762,14 +1849,14 @@ void test_five_floor_arena_lifecycle() {
         CHECK_EQ(view.floor_id.value_or(0), floor);
         CHECK(view.exit_available);
         CHECK_EQ(view.coins, coins_before + 5);
-        // Full health hides the bandage, so the window is the sharpen alone.
-        CHECK(offers_are(view, {{"sharpen", 5}}));
+        // Full health hides the bandage, so the window is sharpen and the run-wide echo.
+        CHECK(offers_are(view, {{"sharpen", 5}, {"hit_echo", 5}}));
 
         // The real shop: five coins buy the sharpen and withdraw it from this window only.
         simulation->step({dcdc::BuyOffer{"sharpen"}});
         view = simulation->view();
         CHECK_EQ(view.coins, coins_before);
-        CHECK(view.shop_offers.empty());
+        CHECK(offers_are(view, {{"hit_echo", 5}}));
         ++sharpen_bought;
         simulation->step({dcdc::BuyOffer{"sharpen"}}); // a spent offer cannot be bought twice
         CHECK_EQ(simulation->view().coins, coins_before);
@@ -2001,6 +2088,9 @@ int main(int argc, char** argv) {
         test_boss_pays_five_and_coins_carry_across_floors();
         test_shop_sells_bandage_and_sharpen_once();
         test_sharpen_adds_one_damage_for_the_rest_of_the_run();
+        test_hit_echo_is_bought_once_per_run_and_carries_across_floors();
+        test_hit_echo_resets_with_a_new_run();
+        test_hit_echo_hides_without_a_live_player();
         test_full_health_hides_bandage_but_keeps_sharpen();
         test_a_lost_run_pays_no_coins();
         test_player_death_is_defeat();

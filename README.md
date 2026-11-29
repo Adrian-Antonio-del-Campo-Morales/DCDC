@@ -14,7 +14,7 @@ npm --prefix frontend ci
 npm --prefix frontend run host:native -- --scenario expedition --seed 2 --content data
 ```
 
-In another terminal run `npm --prefix frontend run dev` and open the local URL printed by Vite. Choose a character and follow the controls shown beside the canvas. Defeated enemies earn coins. After clearing the first boss, you can spend them on healing or an attack upgrade before pressing Enter to advance. Defeating the second boss ends the expedition. Reconnecting restores the current run. **Play again** returns to character selection.
+In another terminal run `npm --prefix frontend run dev` and open the local URL printed by Vite. Choose a character and follow the controls shown beside the canvas. Defeated enemies earn coins. After clearing the first boss, you can spend them on healing, an attack upgrade or a hit echo before pressing Enter to advance. Defeating the second boss ends the expedition. Reconnecting restores the current run. **Play again** returns to character selection.
 
 To keep permanent progression, append `--profile <path>` to the host command; the SQLite file and its schema are created on first use. An expedition victory earns one `vigor` upgrade level; once the profile write succeeds, it applies from the first attack of a run started afterwards. If the profile cannot be written when the reward is due, the run still ends in victory, the host prints `dcdc profile: ...`, and the pending grant is retried about once a second while the host keeps stepping; it is lost if the process exits before it commits. Without `--profile`, runs are unchanged and deterministic, and `--scenario fixture` rejects the flag.
 

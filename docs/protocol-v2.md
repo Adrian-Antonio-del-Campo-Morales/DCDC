@@ -160,8 +160,9 @@ the floor count changes nothing on this wire.
 | --- | --- | --- | --- |
 | `bandage` | 4 | Heal 3 HP, up to the run's starting maximum | the player is missing HP |
 | `sharpen` | 5 | +1 damage to every weapon hit for the rest of the run | always, until bought |
+| `hit_echo` | 5 | Deals 1 extra damage to the target of every weapon hit for the rest of the run | always, until bought once in the run |
 
-Each offer can be bought once per shop window, and a bought offer leaves `shopOffers`.
+Each offer can be bought once per shop window, and a bought offer leaves `shopOffers`. `hit_echo` is the exception: it is bought once per run, so later windows do not list it.
 `shopOffers` lists what is available, not what is affordable: a client may disable a button it
 cannot pay for from the published balance, but availability and price come from the engine and
 the client never prices an offer itself. A `buyOffer` for an unknown id, for an id outside the

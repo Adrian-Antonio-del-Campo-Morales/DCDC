@@ -47,7 +47,7 @@ A resolved hit records its operation and matches the attacker's `hit_dealt` and 
 The shipped catalogue includes optional examples: `blade_focus` (`3/2`), `hit_echo`
 (one fixed damage on `hit_dealt`) and `death_backlash` (two damage to the killer on
 `defeat_taken`). The reference actors, weapons, passives and starting loadout do not attach
-these effects. Acquisition and equipping through gameplay remain unimplemented. Controlled
+these effects. The inter-floor shop sells `hit_echo` once per run for five coins and installs its instance on the live player at purchase; equipping and every other acquisition path remain unimplemented. Controlled
 catalogues exercise the real Simulation integration; normal expedition compatibility does
 not depend on identity multipliers or zero-damage triggers.
 
