@@ -58,8 +58,10 @@ struct WeaponView {
     int damage = 0;
     int range = 0;
     unsigned cooldown_ticks = 0;
-    // The modifier IDs rolled onto this item instance, in instance order. Empty for a plain
-    // weapon. The engine owns the installed instances; no client derives the final damage.
+    // Every modifier reference ID installed on this item instance, in instance order: the
+    // definition's own references first, then the one rolled at purchase, and a repeated
+    // reference stays a distinct instance. Empty for a plain weapon. The engine owns the
+    // installed instances; no client derives the final damage.
     std::vector<std::string> modifiers;
 };
 // The single equipped body item. `item_id` is the run-local stable item identity and

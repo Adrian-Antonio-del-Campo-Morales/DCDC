@@ -35,10 +35,12 @@ export type GameActor = {
 /** One loadout slot. `cooldownTicks` is that weapon's cadence in ticks, fixed by content.
  *
  * `itemId` is the run-local item identity (the starting weapons take 1 and 2). `modifiers` are
- * the rolled modifier content IDs installed on that item, in instance order, possibly empty.
- * Both are additive in this slice: an older v2 baseline omits them, so a missing `itemId` is an
- * unknown identity and a missing `modifiers` means the roll is unknown, not empty. `damage`
- * stays the catalogue base; the client never derives the roll or the final damage.
+ * every modifier reference ID installed on that item, in instance order, possibly empty: the
+ * weapon's own references first, then the one rolled at purchase, and a repeated reference is
+ * a distinct instance. Both are additive in this slice: an older v2 baseline omits them, so a
+ * missing `itemId` is an unknown identity and a missing `modifiers` means the list is unknown,
+ * not empty. `damage` stays the catalogue base; the client never derives the modifiers or the
+ * final damage.
  */
 export type Weapon = {
   slot: number;

@@ -388,8 +388,9 @@ export function activeWeaponOf(view: GameView): Weapon | null {
   return view.weapons.find((weapon) => weapon.slot === view.activeWeaponSlot) ?? null;
 }
 
-/** The rolled modifier IDs the engine published for an item, or undefined when this baseline
- * predates the field and the roll is therefore unknown rather than empty.
+/** Every modifier reference ID the engine published for an item: its own references followed
+ * by the one rolled at purchase, a repeated reference kept as a distinct instance. Undefined
+ * when this baseline predates the field and the list is therefore unknown rather than empty.
  */
 export function weaponModifiersOf(weapon: Weapon): readonly string[] | undefined {
   return weapon.modifiers;

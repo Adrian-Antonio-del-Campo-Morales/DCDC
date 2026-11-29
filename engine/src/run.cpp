@@ -299,10 +299,14 @@ bool buy_offer(Run& run, const Catalogue& catalogue, const std::string& offer) {
         item.definition = weapon->id;
         const std::size_t rolled =
             roll_modifier_index(run.seed, item.id, weapon->roll_pool.size());
-        item.modifiers = {weapon->roll_pool[rolled]};
+        // The definition's own modifiers are kept and the chosen roll is appended, so a weapon
+        // that declares both fields instantiates the same build however it is acquired. Repeated
+        // references stay independent instances: base and roll may name the same modifier.
+        item.modifiers = weapon->modifiers;
+        item.modifiers.push_back(weapon->roll_pool[rolled]);
         const Id item_id = item.id;
         // Replacing the slot drops the previous weapon with its installed instances; the new
-        // item installs its one rolled modifier once, owned by the item ID.
+        // item installs the combined list once, owned by the item ID.
         if (!replace_weapon(run.loadout, slot, std::move(item))) return false;
         Item& installed = *run.loadout.weapons[slot];
         install_modifiers(catalogue, item_id, installed.modifiers, run.next_effect_id,

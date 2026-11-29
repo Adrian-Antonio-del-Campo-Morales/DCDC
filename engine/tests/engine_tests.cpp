@@ -1804,6 +1804,115 @@ void test_ashen_edge_flat_sources_apply_before_the_rolled_multiplier() {
     remove_profile();
 }
 
+// A controlled catalogue whose only purchasable weapon declares both the definition's own
+// `modifiers` and a `roll_pool`; data/README.md documents both fields on one weapon.
+std::string modifier_catalogue(const std::string& base) {
+    const std::string weapon =
+        "{\"id\":\"ashen_edge\",\"kind\":\"melee\",\"damage\":4,\"range\":1,\"cooldown_ticks\":12,"
+        "\"modifiers\":[\"" + base + "\"],\"roll_pool\":[\"whetted_edge\"]}";
+    return "{\"version\":1,"
+           "\"modifiers\":["
+           "{\"id\":\"blade_focus\",\"kind\":\"multiplier\",\"numerator\":3,\"denominator\":2},"
+           "{\"id\":\"whetted_edge\",\"kind\":\"flat\",\"flat\":1}],"
+           "\"weapons\":["
+           "{\"id\":\"blade\",\"kind\":\"melee\",\"damage\":3,\"range\":1,\"cooldown_ticks\":12},"
+           "{\"id\":\"wand\",\"kind\":\"ranged\",\"damage\":2,\"range\":5,\"cooldown_ticks\":18}," +
+           weapon +
+           "],"
+           "\"passives\":[{\"id\":\"keen_edge\",\"damage_bonus\":2}],"
+           "\"actors\":["
+           "{\"id\":\"wanderer\",\"kind\":\"player\",\"initial_hp\":10,"
+           "\"weapons\":[\"blade\",\"wand\"],\"passives\":[\"keen_edge\"]},"
+           "{\"id\":\"sentinel\",\"kind\":\"enemy\",\"initial_hp\":5,\"attack_damage\":1,"
+           "\"attack_range\":1,\"attack_cooldown_ticks\":60},"
+           "{\"id\":\"warden\",\"kind\":\"enemy\",\"initial_hp\":16,\"attack_damage\":2,"
+           "\"attack_range\":1,\"attack_cooldown_ticks\":45}]}";
+}
+
+// A purchase keeps the definition's own modifiers and appends the one rolled entry, each
+// installed exactly once with fresh monotonic instance IDs that a floor change preserves.
+// Base blade_focus with a rolled whetted_edge measures (4 + keen_edge 2 + whetted 1) * 3/2 = 10;
+// a definition naming whetted_edge in both lists measures the intentional stack 4 + 2 + 1 + 1 = 8
+// with two distinct instances, so repeated references stay legal and separate.
+void test_ashen_edge_keeps_its_definition_modifiers() {
+    struct Case {
+        const char* directory;
+        const char* base;
+        std::vector<std::string> modifiers;
+        int remaining_boss_hp;
+    };
+    const std::vector<Case> cases{
+        {"dcdc_modifier_roll_content", "blade_focus", {"blade_focus", "whetted_edge"}, 6},
+        {"dcdc_modifier_stack_content", "whetted_edge", {"whetted_edge", "whetted_edge"}, 8},
+    };
+
+    for (const Case& entry : cases) {
+        const std::string directory = entry.directory;
+        std::remove((directory + "/catalogue.json").c_str());
+        remove_directory(directory);
+        if (!make_directory(directory)) {
+            std::cerr << "engine_tests.cpp: cannot create " << directory << " for the modifier check\n";
+            ++g_failures;
+            continue;
+        }
+        write_text(directory + "/catalogue.json", modifier_catalogue(entry.base));
+
+        // The accepted purchase allocates one item and one instance per installed modifier.
+        const dcdc::Catalogue catalogue = dcdc::load_catalogue(directory);
+        const std::vector<dcdc::Floor> floors = armor_arena();
+        dcdc::Run run = dcdc::start_run(1, 1, catalogue.actors.at("wanderer"), catalogue,
+                                        floors.front(), 2);
+        run.floor_cleared = true;
+        run.coins = 6;
+        CHECK(dcdc::buy_offer(run, catalogue, "ashen_edge"));
+        CHECK_EQ(run.coins, 0u);
+        CHECK_EQ(run.next_item_id, 4u);
+        CHECK_EQ(run.loadout.weapons[0]->id, 3u);
+        CHECK(run.loadout.weapons[0]->modifiers == entry.modifiers);
+        CHECK_EQ(run.loadout.weapons[0]->modifier_instances.size(), entry.modifiers.size());
+        std::vector<dcdc::Id> instances;
+        for (std::size_t index = 0; index < run.loadout.weapons[0]->modifier_instances.size(); ++index) {
+            const dcdc::ModifierInstance& instance = run.loadout.weapons[0]->modifier_instances[index];
+            CHECK_EQ(instance.definition, entry.modifiers[index]);
+            CHECK_EQ(instance.owner, run.loadout.weapons[0]->id);
+            instances.push_back(instance.instance_id);
+        }
+        CHECK_EQ(instances.size(), entry.modifiers.size()); // every instance exactly once
+        const std::set<dcdc::Id> unique(instances.begin(), instances.end());
+        CHECK_EQ(unique.size(), instances.size());
+        for (std::size_t index = 1; index < instances.size(); ++index) {
+            CHECK(instances[index] > instances[index - 1]); // monotonic, never reused
+        }
+        CHECK_EQ(run.next_effect_id, instances.back() + 1);
+
+        dcdc::advance_floor(run, catalogue, floors.back());
+        CHECK(run.loadout.weapons[0]->modifiers == entry.modifiers);
+        CHECK_EQ(run.loadout.weapons[0]->modifier_instances.front().instance_id, instances.front());
+
+        // The published record keeps the catalogue base and both modifiers; the measured hit
+        // proves the whole build reaches the shipped damage path.
+        const auto simulation = arena_simulation(armor_arena(), directory, 1);
+        simulation->step({dcdc::SelectCharacter{"wanderer"}});
+        clear_boss_floor(*simulation);
+        CHECK(offer_price(simulation->view(), "ashen_edge") == 6u);
+        simulation->step({dcdc::BuyOffer{"ashen_edge"}});
+        const dcdc::GameView bought = simulation->view();
+        CHECK_EQ(bought.weapons.size(), static_cast<std::size_t>(2));
+        if (bought.weapons.size() == 2) {
+            CHECK_EQ(bought.weapons[0].definition, std::string("ashen_edge"));
+            CHECK_EQ(bought.weapons[0].damage, 4); // the catalogue base, unchanged
+            CHECK(bought.weapons[0].modifiers == entry.modifiers);
+            CHECK(bought.weapons[1].modifiers.empty());
+        }
+        simulation->step({dcdc::AdvanceFloor{}});
+        simulation->step({dcdc::AttackAt{1, 0}});
+        CHECK_EQ(boss_hp(simulation->view()), entry.remaining_boss_hp);
+
+        std::remove((directory + "/catalogue.json").c_str());
+        remove_directory(directory);
+    }
+}
+
 // Every rejection leaves the balance, both allocators and the loadout untouched. A catalogue
 // weapon without a roll pool cannot honour the offer and is not even listed.
 void test_ashen_edge_rejections_allocate_nothing() {
@@ -4145,6 +4254,7 @@ int main(int argc, char** argv) {
         test_weapon_roll_vectors_are_locked();
         test_ashen_edge_replaces_only_the_active_slot();
         test_ashen_edge_flat_sources_apply_before_the_rolled_multiplier();
+        test_ashen_edge_keeps_its_definition_modifiers();
         test_ashen_edge_rejections_allocate_nothing();
         test_ashen_edge_resets_with_a_new_run();
         test_ability_targets_are_live_and_ordered();

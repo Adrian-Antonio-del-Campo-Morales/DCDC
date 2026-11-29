@@ -298,9 +298,10 @@ instead of 5. The passive, upgrade, floor and profile behavior is otherwise unch
 on `defeat_taken`). None is attached to the reference actors, weapons or passives, whose
 original definitions and starting loadout remain intact. The inter-floor shop sells the echo
 once per run and installs it on the player, and its once-per-run `ashen_edge` offer replaces
-the active-slot weapon with an item carrying one modifier rolled at purchase from the
-catalogue `roll_pool` and installs that modifier on the item; other acquisition and equipping
-are not playable. No generated expedition reward or drop grants a modifier or trigger. The
+the active-slot weapon with an item carrying the definition's own modifiers plus one modifier
+rolled at purchase from the catalogue `roll_pool`, and installs that list on the item, so a
+weapon declaring both fields keeps its authored build and a repeated reference stays a
+separate instance; other acquisition and equipping are not playable. No generated expedition reward or drop grants a modifier or trigger. The
 core owner's recorded controlled-catalogue probe exercises real Simulation integration
 without adding neutral operations to ordinary gameplay.
 
@@ -372,7 +373,10 @@ The native suite covers, in one executable:
 * the rolled weapon: both documented seed/item-ID vectors are locked (seed 1 item 3 ->
   `blade_focus`, seed 4 item 3 -> `whetted_edge`); a purchase replaces the active slot only,
   keeps the inactive weapon and the selected index, publishes item 3 and its one modifier,
-  and withdraws the offer because the run holds the definition; a closed shop, a short
+  and withdraws the offer because the run holds the definition; a controlled catalogue whose
+  `ashen_edge` declares a base modifier and a pool proves the kept base plus the roll
+  ((4 + 2 + 1) * 3/2 = 10) and the intentional double instance of a repeated reference
+  (4 + 2 + 1 + 1 = 8, two distinct instance IDs); a closed shop, a short
   balance, an empty active slot, no live player, a `roll_pool`-less catalogue and a repeat
   all allocate no item or effect ID and spend nothing; flat sources (passive, sharpen, armor,
   profile) add before the 3/2 multiplier (4 + 2 + 1 + 1 + 1 = 9, then 13) while the
