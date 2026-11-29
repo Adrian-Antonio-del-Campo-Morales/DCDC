@@ -468,11 +468,11 @@ function describeScreen(view: GameSnapshot | null, status: string): Story | null
       return { title: "DCDC", detail: "Choose a character to enter the dungeon.", restart: false };
     case "victory":
       // True for the default two-floor run and for a configured --floors run alike.
-      return { title: "Victory", detail: "The dungeon is cleared. The wanderer leaves the dungeon.", restart: true };
+      return { title: "Victory", detail: "The dungeon is cleared. You leave the dungeon.", restart: true };
     case "defeat":
       return {
         title: "Defeat",
-        detail: `The wanderer fell on floor ${view.floorId ?? 1}. The dungeon keeps its secrets.`,
+        detail: `You fell on floor ${view.floorId ?? 1}. The dungeon keeps its secrets.`,
         restart: true,
       };
     default:
