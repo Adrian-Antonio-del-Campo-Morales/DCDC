@@ -11,6 +11,18 @@ inline constexpr Id kMinimumFloors = 2;
 inline constexpr Id kMaximumFloors = 5;
 // Reject a floor count outside the supported range, naming the field and the value.
 void validate_floor_count(Id floors);
+// The five-floor expedition carries one extra final encounter: when its last floor's boss
+// falls, a distinct final boss enters that same floor. Shorter expeditions have none, so their
+// configured final boss still wins the run directly.
+inline constexpr Id kFinalEncounterFloor = 5;
+// The floor's one loot drop. It is placed deterministically when the run starts and has no
+// item identity until the player collects it, so publishing it allocates nothing.
+struct LootDrop {
+    std::string definition;
+    std::string rarity;
+    std::vector<std::string> characters;
+    Tile tile;
+};
 // Active run owns floor-local state and the player build carried between floors.
 struct Run {
     Id id, floor_id, player_id, next_entity_id;
@@ -26,6 +38,13 @@ struct Run {
     unsigned player_ability_cooldown = 0;
     // Set when this floor's boss is defeated; the player decides when to use the exit.
     bool floor_cleared = false;
+    // The one drop placed on the first floor, cleared when the player advances. A run without
+    // the shipped loot armour in its catalogue has none, so controlled catalogues are unchanged.
+    std::optional<LootDrop> loot;
+    // Run-local entity ID of the five-floor expedition's final boss once it has entered the
+    // last floor, zero before that. It marks that encounter's own boss, so victory stays gated
+    // on its death while the floor boss before it only summons it.
+    Id final_boss_id = 0;
     // Profile-wide identity used by reward grant keys; empty when no profile is configured.
     std::string reward_key;
     // Coins earned in this run. They carry across floors and reset when a new run starts.
@@ -59,6 +78,10 @@ inline bool exit_unlocked(const Run& run) {
 inline constexpr unsigned kEnemyCoins = 2;
 inline constexpr unsigned kBossCoins = 5;
 // The inter-floor shop sells these fixed offers at these fixed prices.
+// The one shipped loot drop: a rare body item restricted to the wanderer. It is not a shop
+// offer; the floor places it and the player collects it with the pickUpLoot command.
+inline constexpr const char* kLootArmor = "duelist_coat";
+inline constexpr std::uint64_t kLootDropTag = 0x44524F50ULL; // "DROP", the placement draw
 inline constexpr const char* kOfferBandage = "bandage";
 inline constexpr const char* kOfferSharpen = "sharpen";
 inline constexpr const char* kOfferHitEcho = "hit_echo";
@@ -88,6 +111,14 @@ inline bool shop_open(const Run& run) { return exit_unlocked(run); }
 // Award the coins for one defeated entity. The caller awards each defeat exactly once, as the
 // defeated entity leaves the world.
 void award_defeat_coins(Run& run, bool boss);
+// Place the floor's one seeded drop on a reachable free tile other than the entry and boss tile.
+// A catalogue without the shipped loot armour, or a floor with no such tile, places nothing.
+void place_loot(Run& run, const Catalogue& catalogue);
+// Collect the drop when the live player stands on it. Return false, leaving both the drop and the
+// loadout untouched, when there is nothing to collect, the character is not allowed to wear it,
+// or the body slot already holds that definition. A success allocates one run-local item ID,
+// installs the catalogue modifiers once (owned by that item) and equips or replaces the body item.
+bool collect_loot(Run& run, const Catalogue& catalogue);
 // Append the offers available right now. "bandage" is offered while the player is missing
 // health, "sharpen" until bought in this window, and "hit_echo" until the run owns one. The
 // list reflects availability only: affordability never hides an offer; a bought offer is gone.
@@ -101,6 +132,12 @@ Run start_run(Id id, std::uint64_t seed, const ActorDefinition& character,
               const Catalogue& catalogue, Floor floor, Id floors = kExpeditionFloors);
 // Install the next validated floor and retain player health, build, and ID allocation.
 void advance_floor(Run& run, const Catalogue& catalogue, Floor next);
+// Summon the five-floor expedition's final boss on the current floor. It arrives at the
+// floor's own boss tile when that tile is free, otherwise at the farthest free tile reachable
+// from the player with a row-major tie-break, so the location is reachable and deterministic.
+// Return false when the catalogue does not define the actor or nothing can be placed; the
+// caller then keeps the previous rule and ends the run on the floor boss.
+bool spawn_final_boss(Run& run, const Catalogue& catalogue);
 // Copy the committed run into a browser-visible view for the specified tick.
 GameView describe_run(const Run& run, const Catalogue& catalogue, Id tick,
                       const std::vector<std::string>& characters, Phase phase);

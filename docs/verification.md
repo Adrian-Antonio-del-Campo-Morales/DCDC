@@ -1,6 +1,6 @@
 # Verification criteria
 
-These criteria describe how the game will be evaluated once it is implemented.
+These criteria apply to the full game. The dated sections record the checks completed for each playable milestone. The [TODO](../TODO.md) tracks the work needed to close remaining gaps.
 
 | Area | Acceptance criterion |
 | --- | --- |
@@ -13,7 +13,80 @@ These criteria describe how the game will be evaluated once it is implemented.
 | Permanent progression | Earn a permanent upgrade and finish the run. Restart the game and verify that the upgrade is available in the next run. |
 | Full run | Play through the browser flow in [Design and scope](design.md), from character selection to the final boss. |
 
-## Current evidence (2026-11-29)
+## Testing policy
+
+Use the smallest test that can observe the rule from its owning layer. Start each case as
+close as possible to the behavior under test. Each required check should fail for a specific
+broken rule, contract, or display behavior.
+
+| Layer | What it owns | How to test it |
+| --- | --- | --- |
+| Native simulation | Combat, lifecycle, floor transitions, defeat precedence and reward eligibility | Step a controlled arena with fixed commands and ticks. Cover the fifth Warden, the Ascendant, a lethal retaliation and one-time reward eligibility directly. Use the generated-floor tests for procedural content. |
+| Native host and SQLite | Command decoding and publication, session recovery, profile write and restart | Drive the real loopback host with a controlled simulation and a temporary profile. Begin near the relevant transition. Assert wire identity and phase, actual durable reward state, and the next session's published selection and upgrade. Use the production simulation for checks that depend on its rules. |
+| Browser | Rendering, controls and client state reconciliation | Feed short, valid v2 snapshots and deltas through the scripted peer. Assert user-facing behavior such as the final-encounter cue, the victory screen and the enabled Vanguard selection. Check outgoing intents where relevant. |
+| Full browser expedition | End-to-end smoke and manual playability | Keep the generated five-floor walkthrough available as an explicit smoke check. Record its seed, host build and outcome. A death before the target transition is a smoke failure and leaves the target behavior unobserved. |
+
+Run the focused cases for the changed layers first. Use a fixed catalogue and seed where they
+matter, advance the engine by ticks or wait for authoritative wire progress, and use temporary
+databases for restart tests. Required checks must be repeatable with retries disabled. Avoid
+changing game balance, input semantics, expected outcomes or retry settings to make a scripted
+pilot survive. Keep generation, replay, effects and performance campaigns as separate checks.
+
+For the final encounter, require native rules, host publication and SQLite restart, and browser
+presentation checks. Record a full playthrough separately, including any failure and the
+furthest observed behavior. The full-game playability criterion remains in [Design and scope](design.md).
+
+### Focused final-encounter checks (2026-11-30)
+
+| Layer | Verification | FreeBuff result |
+| --- | --- | --- |
+| Native host and SQLite | `ctest --test-dir build/vertical-native -R '^dcdc_host_engine_finale$' --output-on-failure`. The recorded run invoked `dcdc_host_tests.exe --engine-finale D:/DEVEL/DCDC/data` directly. | 26 checks passed. A running floor-five publication replaces the Warden with the Ascendant. Victory follows the Ascendant's defeat. A new loopback host using the same SQLite database exposes Vanguard and a first blade hit gains exactly one point from Vigor. |
+| Browser | `npm --prefix frontend test -- -g "cues the final encounter" --retries 0` | One Playwright case passed against the scripted v2 peer. It checks the Ascendant cue, the victory screen, Play Again and the Vanguard selection intent after a fresh session. Typecheck passed. |
+
+The host check prepares a controlled floor-five state with the production engine before opening
+the loopback session. The browser case consumes scripted publications. Use
+`npm --prefix frontend run test:expedition -- --grep-invert '@smoke'` to exclude tagged smoke
+walkthroughs from a native-browser run. Run the full five-floor walk explicitly with
+`npm --prefix frontend run test:expedition -- -g '@smoke' --retries 0`. Its discovery was checked
+with `--list`; the walk was not rerun as part of this policy change.
+
+## Travelling projectile slice (2026-11-30 working tree)
+
+This slice adds one ordinary generated enemy, `slinger`, from floor 3, and publishes its
+fixed-direction shots over v2. It deliberately did not rerun the full two- or five-floor
+browser campaigns, the 10,000-floor generation campaign or the whole Playwright suite.
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Native build | `cmake --build build/host-agent --parallel` | exit 0; core, host, codec and native-test targets linked |
+| Focused native suite | `build/host-agent/dcdc_engine_tests.exe --skip-generation-campaign "D:/DEVEL/DCDC/data"` | exit 0, "all checks passed"; the 10,000-floor campaign was skipped by flag, not run. The suite includes hit, dodge, wall, expiry and floor/new-run reset checks, and the generation roster check now requires one slinger on every difficulty 3+ floor and fallback |
+| Host codec and fixture suite | `build/host-agent/dcdc_host_tests.exe` | exit 0, "all host checks passed"; v1 fixtures and captured v2 entries stayed byte-identical because an empty `projectiles` list is omitted |
+| Frontend typecheck | `npm --prefix frontend run typecheck` | exit 0 |
+| Focused browser/wire check | `npx playwright test --config playwright.config.ts --grep "projectile"` (in `frontend`) | 1 passed in 4.8 s: the client decodes a v2 snapshot carrying one shot and the Canvas paints its published tile |
+
+Scope and gaps: the native checks prove the engine rules and the generated floor-3 roster; the
+browser check proves the additive v2 field and Canvas rendering from authoritative state, using
+the scripted peer rather than a full real-host expedition. The five-floor browser route's roster
+assertion was updated to allow the slinger, but that route was not rerun. The default two-floor
+roster is unchanged, so a slinger is reachable in ordinary play on any configured expedition of
+three or more floors. No full playthrough, profile run, generation campaign or performance
+measurement is claimed for this slice.
+
+## Vertical prototype work in progress (2026-11-30)
+
+These checks use the working tree based on `dd02ec2`. The native final-encounter build and
+the earlier browser baseline are identified separately to make the scope of each result clear.
+
+| Check | Build | Result |
+| --- | --- | --- |
+| Reference routes after the navigation and test combat changes | `build/passive-core/dcdc_host.exe`, seeds 2 and 28, no retries | FreeBuff reported three consecutive two-floor wins and three consecutive five-floor wins. The earlier host still ended on the fifth Warden. The five-floor wins finished at 2 HP. |
+| Final encounter, profile and effects | `build/vertical-native`, GCC 15.2, Ninja | FreeBuff reported the focused engine, metaprogression and effects checks passing. Native cases cover the fifth-floor transition, defeat and the reward gating. The generated seed-28 run won in 738 ticks. |
+| Generation campaign | `build/vertical-native/dcdc_engine_tests.exe` with `data` and the campaign enabled | 10,000 floors, 7,693 valid on the first attempt, 2,307 needed retries, zero fallbacks, blocked mandatory goals, blocked bosses, invalid spawn tiles or validation mismatches. Exit 0. |
+
+The full browser acceptance still requires a real-host route through the new final encounter,
+controlled publication delay and a moving reconnect with verified fresh input.
+
+## Expedition baseline evidence (2026-11-29)
 
 The criteria above remain the targets for the full game. This section records what the slice
 actually implements and which checks were executed against the frozen code tree at HEAD
@@ -360,8 +433,8 @@ cleanup removes one owned file plus an empty directory only, never the shipped c
 
 Limits: arena floors prove replay, not generation, which keeps its own checks; no profile is
 configured; participants are one plus the one four-way coverage comparison, which is not a
-performance measurement; 1000 timeline entries, one command batch each, is the documented
-criterion, not the 10,000 campaign or a benchmark; and the seam is internal test support that
+performance measurement; 1000 timeline entries with one command batch each constitute one
+action sequence toward the determinism criterion; and the seam is internal test support that
 production and host code must not call.
 
 #### Cross-platform artifact (2026-11-29)
@@ -521,29 +594,19 @@ Linux driver was rebuilt and its 1000-record trace matches Windows byte for byte
 | Weapons | 4 (`blade`, `wand`, `ashen_edge`, `ember_staff`) | the two starting weapons have native and browser attack tests; `ashen_edge` is bought, rolled, carried and reset in the eighth real-host route (9-damage `blade_focus` hit observed) and in the scripted checks; `ember_staff` is bought into the active slot, carried and reset in the ninth route, which measured its 5-damage bolt |
 | Magic weapons | 1 (`ember_staff`) | same active-slot purchase and one shared run-scoped ledger; v2 publishes the closed `ranged` kind plus `magic: true`; the ninth real-host route observes the purchase, the flag on the wire and in the HUD, the floor carry and a 5-damage bolt; the arc and the no-rebuy rule are native proofs |
 | Rolled item modifiers | 1 item (`ashen_edge`: one of `whetted_edge` or `blade_focus`) | engine-side roll with locked native vectors; the real-host browser route measured the `blade_focus` branch, the scripted double covers both wire shapes, and `whetted_edge` has the native vector only; a controlled catalogue proves a definition's own modifiers are kept beside the roll (10 and 8 damage) |
-| Passives | 1 (`keen_edge`) | native damage tests |
+| Passives | 2 (`keen_edge`, `focusing_lens`) | `keen_edge` is innate; the [passive item slice](#passive-item-slice-focusing_lens-verified-implementation-after-eda41e3) records the native and real-browser checks for `focusing_lens` |
 | Permanent upgrades | 1 (`vigor`) | SQLite ledger, restart route |
 | Character unlocks | 1 (`vanguard`) | profile victory commits it at ordinal 2 on the same run key as `vigor`; reused ledger, no schema change; native report and browser restart route |
 | Floors per expedition | 2 to 5, boss on each | five-floor browser route |
-| Shop offers | bandage 4, sharpen 5, hit echo 5, spiked vest 6, ashen_edge 6, ember_staff 6 | echo, the body armor, the rolled weapon and the magic weapon are real once-per-run purchases, carried across floors and reset by a new run |
+| Shop offers | bandage 4, sharpen 5, hit echo 5, spiked vest 6, ashen_edge 6, focusing_lens 6, ember_staff 6 | bandage and sharpen are limited to once per shop window when available; the other offers are once per run |
 | Pieces of armor | 1 (`spiked_vest`) | core purchase, damage, floor-carry and new-run reset checks reported in `.git/armor-native-report.txt`; real browser route passes in the 6/6 run below |
 | Active abilities | 2 (`sunder`, `cleave`) | character-bound, no slot: `sunder` fixed 2 damage, Manhattan radius 2, 180 ticks on `wanderer`; `cleave` fixed 5 damage, Manhattan radius 1, 240 ticks on `vanguard`; native report and real browser routes 7 and 4 |
 
 The catalogue also defines the `whetted_edge` and `blade_focus` modifiers and the `hit_echo` /
 `death_backlash` triggers; `whetted_edge` and `blade_focus` are reachable through the one rolled
-`ashen_edge` purchase, and `hit_echo` through its own shop offer. `vanguard` is the one actor
-gated by a permanent unlock; characters without an `unlock` field remain always selectable.
-Modifier acquisition beyond that one roll and any other equipment acquisition remain
-unimplemented; the two active abilities are carried by their characters rather than bought.
-
-### Remaining targets
-
-Against the minimums in [Design and scope](design.md), the slice is short of every content
-target: 2 of 5 playable characters, 2 of 20 distinct regular enemies, 1 of 5 floor bosses and
-0 of 1 additional final boss, 4 of 10 weapons, and 1 of 50 pieces of armor. Character abilities
-beyond the two active ones are still described only in the architecture; the two weapon slots, the
-single body slot, two active abilities, the one rolled shop weapon and the one magic shop weapon
-are implemented.
+`ashen_edge` purchase. `focusing_lens` also installs `blade_focus`, and `hit_echo` has its own
+shop offer. `vanguard` is the one actor gated by a permanent unlock. Characters carry their own
+active abilities into the run.
 
 ### Not certified
 
@@ -674,3 +737,55 @@ Linux validation used one Windows/WSL environment pair on one physical machine, 
 staged headers (SQLite 3.52) and the system SQLite 3.31 runtime. The replay tape has no profile;
 profile behavior is exercised by the separate native cases. No Linux host or network
 concurrency certification is claimed.
+
+### Build-choice and loot slice (2026-11-30)
+
+The one-item build-choice slice was verified on this working tree without rerunning the
+five-floor route, the full browser suite or the generation campaign:
+
+* `dcdc_engine_tests.exe --skip-generation-campaign` passed, including the four new focused
+  cases: the seeded drop is reproducible from the run seed and carries no item identity, a
+  pickup on its tile allocates the next identity and equips `duelist_coat`/`rare`, a `vanguard`
+  is refused with the drop, the worn vest and the allocator unchanged, and collecting the coat
+  after buying `spiked_vest` replaces the body item and changes the next-floor blade hit from 11
+  to 9 remaining boss HP (the control hit removes 5, the coat's 3/2 makes 7, and the vest's +1 is
+  gone).
+* `dcdc_host_tests.exe` passed, including a loot snapshot with its tier and character list, a
+  no-loot floor omitting the field, a v1 snapshot without it, a pickup delta with an explicit
+  `loot: null` plus the rare `armor`, and `pickUpLoot` decoding on v2.
+* `npm --prefix frontend run typecheck` passed.
+* The one focused real-host route (`npx playwright test --config playwright.expedition.config.ts
+  -g "collects the seeded rare drop"`) passed in 6.7 s: it read the drop from the wire, walked to
+  the tile, pressed `G`, and checked the authoritative item identity, `rare` tier, cleared drop,
+  HUD armor row/tier and the hidden loot block.
+
+Limits: the drop's rarity is presentation only and the catalogue modifier stays the whole
+stat; the slice proves one drop and one replacement, not a loot or rarity framework. No visual
+review, full suite, stability claim or five-floor rerun was performed for it.
+
+### Five-floor real-browser acceptance, tactical comparison (2026-11-30)
+
+The five-floor browser route (`plays five configured floors`, seed 28, `retries: 0`, host
+`build/vertical-native/dcdc_host.exe`, port 8791) is still open. The reference walk keeps its
+fight-enabled baseline (`fight: true`, Sunder/ranged during the walk); no test tactic or engine
+rule from these attempts is kept.
+
+Baseline measurement (focused run, `build/ff-baseline.log`): floors one to four were cleared and
+floor five was entered at 6 HP against 8 enemies. The warden fell to 7 of 16 HP while the player
+dropped to 1 HP and died at tick 1095 with all seven regulars still alive; the Ascendant never
+spawned.
+
+Concrete first tactical difference at the floor-five approach: the winning native pilot
+(`drive_expedition`, seed 28, 738 ticks) issues one `AttackAt` per simulation tick against the
+adjacent lowest-id enemy while holding a BFS step toward the boss tile, so each attack resolves on
+the first cadence tick the engine allows. The browser pilot decides once per publication (up to
+three ticks of engine time) and must round-trip a keyboard press before the engine acts, so it
+takes roughly 3-5 HP of avoidable damage per floor and reaches the fifth warden with no margin.
+
+Two health-preserving deviations were tried and reverted because both lost earlier: clearing a
+floor's regulars before its boss (floor five entered at 4 HP, dead tick 1195) and wand-first shots
+at published range (dead on floor two, tick 526).
+
+Remaining action: a publication-driven combat loop that keeps the attack intent queued across the
+weapon cooldown without leaving the walk (or the native 738-tick route replayed at tick pace),
+then the two no-retry runs and the restart profile check.

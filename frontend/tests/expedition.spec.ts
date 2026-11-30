@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 
 import type { Page } from "@playwright/test";
 import {
-  GameClientState, applyGameDelta, bossOf, decodeGameMessage,
+  FINAL_ENCOUNTER_DEFINITION, GameClientState, applyGameDelta, bossOf, decodeGameMessage,
   type GameClientMessage, type GameDelta, type GameSnapshot,
 } from "../src/game";
 import {
@@ -723,6 +723,82 @@ test("keeps health and weapon across a reconnect and drops the held key", async 
 
   await page.keyboard.press("ArrowLeft");
   await expect(hud(page, "tile")).toHaveText("1, 1");
+});
+
+// The fifth-floor final encounter as the browser presents it: one distinct ascendant replaces the
+// warden while the run keeps running, the HUD names the encounter from the published definition,
+// and no victory screen appears until the engine publishes the victory phase. The restarted
+// client then receives a selection carrying the unlocked vanguard and choosing it is an outgoing
+// intent. This is the presentation layer only: the engine rules and the profile store own the
+// encounter itself and are proven elsewhere.
+test("cues the final encounter and starts the unlocked vanguard from a fresh session", async ({ page, peer }) => {
+  await openGame(page, peer);
+  await selectWanderer(page);
+
+  await test.step("starts the scripted run on the fifth floor", async () => {
+    peer.sim.floorId = 5;
+    peer.sim.rows = ["#####", "#...#", "#...#", "#...#", "#####"];
+    peer.sim.entities = [
+      { id: 1, kind: "player", boss: false, definition: "wanderer", x: 1, y: 1, hp: 10 },
+      { id: 4, kind: "enemy", boss: true, definition: "warden", x: 2, y: 1, hp: 16 },
+    ];
+    peer.sim.exitAvailable = false;
+    peer.sendSnapshot();
+    await expect(hud(page, "floor")).toHaveText("5");
+    await expect(hud(page, "boss")).toHaveText("Warden · 16 HP");
+    await expect(hud(page, "boss")).toHaveAttribute("data-final-encounter", "false");
+  });
+
+  await test.step("replaces the warden with the ascendant while the run keeps running", async () => {
+    peer.sendDelta(
+      [{ id: 5, kind: "enemy", boss: true, definition: FINAL_ENCOUNTER_DEFINITION, x: 2, y: 1, hp: 14 }],
+      [4],
+    );
+    // The cue comes from the published definition and health, never from a client guess.
+    await expect(hud(page, "boss")).toHaveText("Final encounter — Warden Ascendant · 14 HP");
+    await expect(hud(page, "boss")).toHaveAttribute("data-final-encounter", "true");
+    // The warden's death ends nothing: the run, the sealed exit and the absent screen are the
+    // engine's own publication, so the client must not react as if the expedition were won.
+    await expect(hud(page, "phase")).toHaveText("Running");
+    await expect(hud(page, "exit")).toHaveText("Sealed");
+    await expect(page.locator("#screen")).toBeHidden();
+    expect(peer.view().phase).toBe("running");
+  });
+
+  await test.step("shows the victory screen only when the victory phase is published", async () => {
+    peer.sim.phase = "victory";
+    peer.sim.upsert([], [5]);
+    peer.sendSnapshot();
+    await expect(hud(page, "phase")).toHaveText("Victory");
+    await expect(page.locator("#screen")).toBeVisible();
+    await expect(hud(page, "screen-title")).toHaveText("Victory");
+    expect(peer.view().phase).toBe("victory");
+  });
+
+  await test.step("offers the published vanguard selection after Play again and a fresh session", async () => {
+    await page.getByRole("button", { name: "Play again" }).click();
+    await expect(hud(page, "phase")).toHaveText("Selection");
+
+    // The next session publishes the selection the profile now holds: both characters.
+    peer.sim.characters.push("vanguard");
+    const sessionBefore = peer.currentSession;
+    await peer.terminate();
+    await expect.poll(() => peer.currentSession, { timeout: 15_000 }).toBeGreaterThan(sessionBefore);
+    await expect(hud(page, "status")).toHaveText("Connected", { timeout: 15_000 });
+    await expect(hud(page, "phase")).toHaveText("Selection");
+
+    const vanguard = page.locator('#screen button[data-character="vanguard"]');
+    await expect(vanguard).toBeVisible();
+    await expect(vanguard).toBeEnabled();
+    await expect(vanguard).toHaveText("Vanguard");
+
+    peer.clearReceived();
+    await vanguard.click();
+    await expect.poll(
+      () => peer.commands().filter((command) => command.intent.kind === "selectCharacter").length,
+    ).toBe(1);
+    expect(peer.commands()[0]?.intent).toEqual({ kind: "selectCharacter", definition: "vanguard" });
+  });
 });
 
 test.describe("expedition contract", () => {

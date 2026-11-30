@@ -4,6 +4,7 @@
 #include "enemies.hpp"
 #include "metaprogression.hpp"
 #include "movement.hpp"
+#include "projectiles.hpp"
 #include "run.hpp"
 #include "simulation.hpp"
 #include "test_arena.hpp"
@@ -141,6 +142,10 @@ public:
                 // 5, so an AdvanceFloor earlier in the same batch does not close the shop for a
                 // later purchase, and a boss killed in this batch opens it from the next tick.
                 buy_offer(*run_, catalogue_, purchase->offer);
+            } else if (std::holds_alternative<PickUpLoot>(command)) {
+                // The engine decides reach, the character restriction and duplicates; a refused
+                // pickup is a consumed no-op that leaves the drop in the world.
+                collect_loot(*run_, catalogue_);
             }
         }
 
@@ -251,6 +256,13 @@ private:
             return;
         }
         resolve_player_ability(run);
+        if (!effect_error_.empty()) {
+            abort_effects();
+            return;
+        }
+        // Travelling shots advance before the enemy attacks resolve their intents, including
+        // the shot an enemy fires this tick. A shot started now still spends its telegraph.
+        resolve_projectiles(run);
         if (!effect_error_.empty()) {
             abort_effects();
             return;
@@ -456,19 +468,71 @@ private:
         run.player_ability_cooldown = ability->cooldown_ticks;
     }
 
+    // Advance every live shot in ascending projectile ID. Travel, walls and expiry belong to the
+    // projectile helper; only the impact reaches health, and it does so through the same effects
+    // resolver as every other hit. The shot's captured modifier instances form its damage build.
+    void resolve_projectiles(Run& run) {
+        if (run.world.projectiles.empty()) return;
+        for (auto entry = run.world.projectiles.begin(); entry != run.world.projectiles.end();) {
+            Projectile& projectile = entry->second;
+            const ProjectileStep step = advance_projectile(run.world, projectile, run.player_id);
+            if (step.hit) {
+                DamageBuild build;
+                build.modifiers = projectile.modifiers;
+                const Hit hit{projectile.owner, step.target, projectile.damage,
+                              projectile.definition};
+                if (!apply_hit(run, hit, build)) return;
+            }
+            if (step.remove) {
+                entry = run.world.projectiles.erase(entry);
+            } else {
+                ++entry;
+            }
+        }
+    }
+
+    // Create one shot on the shooter's tile. The direction is fixed from the post-movement
+    // positions, so stepping off the line before impact is a real dodge. IDs come from the run's
+    // entity allocator, keep the map ordered and are never reused.
+    void spawn_projectile(Run& run, const Entity& shooter, const Entity& target) {
+        if (!shooter.projectile) return;
+        const int dx = sign_of(target.position.x - shooter.position.x);
+        const int dy = sign_of(target.position.y - shooter.position.y);
+        if ((dx == 0) == (dy == 0)) return; // diagonal or same tile: no cardinal shot
+
+        Projectile projectile;
+        projectile.id = run.next_entity_id++;
+        projectile.owner = shooter.id;
+        projectile.definition = shooter.definition;
+        projectile.position = shooter.position;
+        projectile.dx = dx;
+        projectile.dy = dy;
+        projectile.damage = shooter.attack_damage;
+        projectile.telegraph_ticks = shooter.projectile->telegraph_ticks;
+        projectile.lifetime_ticks = shooter.projectile->lifetime_ticks;
+        projectile.modifiers = shooter.modifiers;
+        run.world.projectiles.emplace(projectile.id, std::move(projectile));
+    }
+
     void resolve_enemy_attacks(Run& run, const std::vector<EnemyIntent>& moves) {
         const auto player = run.world.entities.find(run.player_id);
         if (player == run.world.entities.end() || player->second.hp <= 0) return;
 
         for (const EnemyIntent& move : moves) {
-            if (!move.attack) continue;
+            if (!move.attack && !move.fire) continue;
             const auto enemy = run.world.entities.find(move.actor);
             if (enemy == run.world.entities.end() || enemy->second.hp <= 0) continue;
             if (enemy->second.cooldown_remaining > 0) continue;
 
             // The player may have moved since the decision, so the whole ray is re-checked:
-            // the strike stands only while it is cardinal, in range and clear right now.
+            // the strike or shot stands only while it is cardinal, in range and clear now.
             if (!enemy_can_strike(run.world, move.actor, run.player_id)) continue;
+
+            if (move.fire) {
+                spawn_projectile(run, enemy->second, player->second);
+                enemy->second.cooldown_remaining = enemy->second.attack_cooldown;
+                continue;
+            }
 
             DamageBuild build;
             build.modifiers = enemy->second.modifiers;
@@ -494,11 +558,14 @@ private:
     void abort_effects() {
         std::cerr << "dcdc effects: " << effect_error_ << "\n";
         phase_ = Phase::defeat;
+        // A terminal run publishes no live shots; the next run builds a fresh world.
+        if (run_) run_->world.projectiles.clear();
         held_.reset();
     }
 
     void finalize(Run& run) {
         bool boss_defeated = false;
+        bool final_boss_defeated = false;
         bool player_died = false;
         for (auto entry = run.world.entities.begin(); entry != run.world.entities.end();) {
             if (entry->second.hp > 0) {
@@ -511,21 +578,48 @@ private:
                 // One award per defeated entity: it leaves the world in this same pass, so a
                 // defeat can never pay out twice.
                 award_defeat_coins(run, entry->second.boss);
-                if (entry->second.boss) boss_defeated = true;
+                if (entry->second.boss) {
+                    // The extra encounter's own boss ends the run. The floor boss before it only
+                    // summons that encounter on the configured five-floor expedition.
+                    if (run.final_boss_id != 0 && entry->first == run.final_boss_id) {
+                        final_boss_defeated = true;
+                    } else {
+                        boss_defeated = true;
+                    }
+                }
             }
             entry = run.world.entities.erase(entry);
         }
 
+        // Defeat takes precedence: a player and boss that die in one resolving effect chain
+        // still end the run as a defeat, the extra encounter included.
         if (player_died) {
             phase_ = Phase::defeat;
+            run.world.projectiles.clear();
             held_.reset();
             return;
         }
+        if (final_boss_defeated) {
+            phase_ = Phase::victory;
+            run.world.projectiles.clear();
+            held_.reset();
+            queue_victory_reward(run);
+            return;
+        }
         if (boss_defeated) {
+            // The five-floor expedition summons one distinct final boss on its last floor when
+            // that floor's boss falls. Victory, its boss coins and its profile grants stay gated
+            // on the final boss's death; two-, three- and four-floor runs keep winning here, and
+            // an unavailable encounter falls back to the same rule.
+            if (run.floor_id >= run.floor_count && run.floor_count >= kFinalEncounterFloor &&
+                spawn_final_boss(run, catalogue_)) {
+                return;
+            }
             // The final configured floor's boss ends the run; every earlier floor opens its
             // exit and shop, so the count (not a global constant) decides.
             if (run.floor_id >= run.floor_count) {
                 phase_ = Phase::victory;
+                run.world.projectiles.clear();
                 held_.reset();
                 queue_victory_reward(run);
                 return;

@@ -2,6 +2,7 @@
 #include "simulation.hpp"
 
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -62,6 +63,15 @@ struct TriggerInstance {
 };
 
 // Immutable definitions shared by every run. Keys are stable JSON content IDs.
+// Optional enemy ranged behavior: instead of a direct strike on a clear cardinal ray, the
+// enemy fires one travelling bolt. The bolt keeps the enemy's `attack_damage`, aims along the
+// ray, spends `telegraph_ticks` visible before it moves, then advances one tile per tick and
+// is removed after `lifetime_ticks` moves or on the first solid tile. The enemy's
+// `attack_range` still bounds the firing ray.
+struct ProjectileDefinition {
+    unsigned telegraph_ticks = 0;
+    unsigned lifetime_ticks = 0;
+};
 struct ActorDefinition {
     std::string id;
     ActorKind kind;
@@ -70,6 +80,8 @@ struct ActorDefinition {
     int attack_damage = 0;
     int attack_range = 0;
     unsigned attack_cooldown_ticks = 0;
+    // Enemy-only. Present means the enemy fires a projectile instead of striking directly.
+    std::optional<ProjectileDefinition> projectile;
     // Player starting loadout (at most two slots) and permanent passive effects.
     std::vector<std::string> weapons;
     std::vector<std::string> passives;
@@ -106,6 +118,13 @@ struct PassiveDefinition {
 // passive. There is no defense, health or second armor slot.
 struct ArmorDefinition {
     std::string id;
+    // Presentation tier published with the item. The shipped catalogue uses the two tiers
+    // `common` and `rare`; validation rejects anything else so the client never guesses.
+    std::string rarity = "common";
+    // Player definitions allowed to wear this piece. Empty means every character. The engine
+    // enforces this when the floor's loot drop is collected, and the requirement is published
+    // with the drop so the browser can show why a character cannot take it.
+    std::vector<std::string> characters;
     std::vector<std::string> modifiers;
 };
 // One active character ability. It is independent of the equipped weapon: its damage is a fixed

@@ -15,17 +15,30 @@ namespace {
 // Stock actors the generator places; the catalogue owns their stats and behavior.
 constexpr char kRegularEnemy[] = "sentinel";
 constexpr char kArcherEnemy[] = "archer";
+// The one travelling-shot enemy. It appears in ordinary generated expedition play from the
+// third floor, so the default two-floor route and its sentinel-only roster are unchanged.
+constexpr char kSlingerEnemy[] = "slinger";
 constexpr char kBossEnemy[] = "warden";
 
 // Regular spawns keep the sentinel on difficulties 1 and 2, so a default two-floor
-// expedition is unchanged; from difficulty 3 every odd spawn index becomes the archer.
+// expedition is unchanged; from difficulty 3 index 2 is the slinger and every odd index the
+// direct-strike archer. Both ranged paths stay reachable in the same generated floors.
 const char* regular_enemy(unsigned difficulty, unsigned index) {
-    return difficulty >= 3 && index % 2 == 1 ? kArcherEnemy : kRegularEnemy;
+    if (difficulty < 3) return kRegularEnemy;
+    if (index == 2) return kSlingerEnemy;
+    return index % 2 == 1 ? kArcherEnemy : kRegularEnemy;
 }
 
 bool has_regular_archer(const Floor& floor) {
     for (const Spawn& spawn : floor.spawns) {
         if (!spawn.boss && spawn.definition == kArcherEnemy) return true;
+    }
+    return false;
+}
+
+bool has_regular_slinger(const Floor& floor) {
+    for (const Spawn& spawn : floor.spawns) {
+        if (!spawn.boss && spawn.definition == kSlingerEnemy) return true;
     }
     return false;
 }
@@ -39,6 +52,18 @@ void guarantee_regular_archer(Floor& floor, unsigned difficulty) {
     for (Spawn& spawn : floor.spawns) {
         if (spawn.boss) continue;
         spawn.definition = kArcherEnemy;
+        return;
+    }
+}
+
+// The same postcondition for the travelling shot: when a generated floor placed too few
+// regulars to reach index 2, convert a non-archer regular in place. Every tile and RNG draw
+// stays fixed, and the archer guarantee above still leaves its own spawn untouched.
+void guarantee_regular_slinger(Floor& floor, unsigned difficulty) {
+    if (difficulty < 3 || has_regular_slinger(floor)) return;
+    for (Spawn& spawn : floor.spawns) {
+        if (spawn.boss || spawn.definition == kArcherEnemy) continue;
+        spawn.definition = kSlingerEnemy;
         return;
     }
 }
@@ -343,6 +368,7 @@ std::optional<Floor> build_generated_floor(std::uint64_t seed, unsigned difficul
     if (!boss_tile) return std::nullopt;
     floor.spawns.push_back(Spawn{kBossEnemy, *boss_tile, true});
     guarantee_regular_archer(floor, difficulty);
+    guarantee_regular_slinger(floor, difficulty);
     return floor;
 }
 
@@ -396,8 +422,9 @@ Floor build_fallback_floor(std::uint64_t seed, unsigned difficulty) {
     }
 
     // The same roster postcondition as a generated layout. The open interior keeps a candidate
-    // archer valid, so the defensive loop below drops a sentinel before it drops the archer.
+    // archer and slinger valid, so the defensive loop below drops a sentinel before either.
     guarantee_regular_archer(floor, difficulty);
+    guarantee_regular_slinger(floor, difficulty);
     // Defensive: the alternative must satisfy the same acceptance rule as generated layouts.
     // The boss spawn is kept; normal spawns are dropped until the layout validates.
     while (floor.spawns.size() > 1 && !(spawns_are_valid(floor) && is_playable(floor))) {

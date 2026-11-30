@@ -27,6 +27,12 @@ struct Loadout {
 bool equip_armor(Loadout& loadout, Item item);
 // Return the equipped body item, or nullptr when the run is unarmored.
 const Item* equipped_armor(const Loadout& loadout);
+// Install a body item even when the slot is occupied, discarding the previous piece. The floor's
+// loot pickup uses this; the shop keeps its one-purchase rule through equip_armor.
+bool equip_or_replace_armor(Loadout& loadout, Item item);
+// Deterministic index into a fixed candidate list: splitmix64(seed ^ tag) % count. One purpose
+// tag keeps independent draws (a purchase roll and the floor's drop) reproducible and separate.
+std::size_t roll_index(std::uint64_t seed, Id tag, std::size_t count);
 // Select an occupied weapon slot. Return false and preserve the loadout on invalid input.
 bool switch_weapon(Loadout& loadout, unsigned slot);
 // Replace the item in an occupied weapon slot, keeping the selected slot unchanged. The

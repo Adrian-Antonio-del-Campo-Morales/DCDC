@@ -50,6 +50,7 @@ run id afterwards; the host compares it with the run it currently holds.
 | `selectWeapon` | `{"kind":"selectWeapon","slot":1}` | a loadout slot of the player; out-of-range slots are ignored by the engine |
 | `buyOffer` | `{"kind":"buyOffer","offer":"bandage"}` | any non-empty offer id; one that is not in `shopOffers`, or that the run cannot afford, is ignored by the engine |
 | `useAbility` | `{"kind":"useAbility"}` | the run is still `running`, the character declares an ability and `ticksUntilAbility` is 0; otherwise the intent is consumed with no effect |
+| `pickUpLoot` | `{"kind":"pickUpLoot"}` | the run is `running` and the player stands on the published `loot` tile; otherwise, for a character outside the catalogue restriction, or after the drop was collected, the intent is consumed with no effect |
 | `returnToSelection` | `{"kind":"returnToSelection"}` | victory or defeat; publish a selection snapshot, allocate a new run ID on the next selection |
 | `advanceFloor` | `{"kind":"advanceFloor"}` | the run is still `running` and the floor boss is defeated (`exitAvailable`) |
 
@@ -57,7 +58,7 @@ The host rejects a malformed envelope (missing or non-integer `session`/`seq`, m
 unknown intent kind, diagonal or non-unit movement, non-cardinal attack, a negative slot or one
 above 31, or a `buyOffer` without a non-empty string `offer`) with `invalidMessage`.
 An intent the engine ignores is still consumed and acknowledged: acceptance means "delivered to
-the tick", never "had an effect". `useAbility` is v2-only: a v1 session answers it with
+the tick", never "had an effect". `useAbility` and `pickUpLoot` are v2-only: a v1 session answers either with
 `invalidMessage` and leaves it out of the batch, exactly like `buyOffer`.
 
 ## Server to client
@@ -89,6 +90,14 @@ A complete baseline. `contracts/expedition-v2.json` `selection`, `running`, `flo
 }
 ```
 
+A view with a live travelling shot adds the complete `projectiles` array:
+
+```json
+"projectiles": [
+  { "id": 7, "owner": 4, "x": 8, "y": 3, "dx": -1, "dy": 0, "telegraphTicks": 21, "lifetimeTicks": 8 }
+]
+```
+
 | Field | Meaning |
 | --- | --- |
 | `session` | Connection session, positive and increasing; a reconnection opens a new one |
@@ -110,8 +119,10 @@ A complete baseline. `contracts/expedition-v2.json` `selection`, `running`, `flo
 | `exitAvailable` | True once the floor boss is defeated; `advanceFloor` is then accepted while the run is still `running` |
 | `coins` | Coins this run has earned: `0` at the start, carried between floors, reset by a new run |
 | `shopOffers` | `[{"id":"bandage","price":4}]` the shop sells right now; `[]` outside the shop window, and independent of what the run can afford. The passive offer is `{"id":"focusing_lens","price":6}`; the weapon offers are `{"id":"ashen_edge","price":6}` and `{"id":"ember_staff","price":6}`. When present they close the list in the order `ashen_edge`, `focusing_lens`, `ember_staff`: each weapon offer replaces the weapon in the active slot, `ashen_edge` with one modifier rolled from its catalogue pool and `ember_staff` with no roll, while the passive appends one item and installs its 3/2 modifier once, owned by that item. Each offer disappears from the list once the run has bought it, even if a weapon was later replaced on a later floor |
-| `armor` | The equipped body item `{"itemId":3,"definition":"spiked_vest"}`, or `null` while the run is unarmored. `itemId` is the run-local stable item identity (the starting weapons take items 1 and 2) and `definition` is the catalogue id. In a snapshot, a missing key (an older v2 baseline) means unarmored; in a delta, an omitted key retains the baseline value and an explicit `null` clears it. Render the published `itemId` and never assume 3 |
+| `armor` | The equipped body item `{"itemId":3,"definition":"spiked_vest","rarity":"common"}`, or `null` while the run is unarmored. `itemId` is the run-local stable item identity (the starting weapons take items 1 and 2) and `definition` is the catalogue id. `rarity` is the catalogue presentation tier (`common` or `rare`), published with the item; an older v2 baseline may omit it and the client must render no tier rather than guess one. In a snapshot, a missing key (an older v2 baseline) means unarmored; in a delta, an omitted key retains the baseline value and an explicit `null` clears it. Render the published `itemId` and never assume 3 |
+| `loot` | The floor's one uncollected drop `{"definition":"duelist_coat","rarity":"rare","characters":["wanderer"],"x":5,"y":2}`, omitted from the snapshot when the floor has no drop. It carries no `itemId`: collecting it allocates the next run-local item ID and publishes `armor` in the same delta. `rarity` is presentation content and `characters` is the catalogue restriction (an empty list means any character); the client states the requirement but never decides it. A snapshot without the key means no drop (an older v2 baseline too); a delta omits it while unchanged and clears it with an explicit `null` on the accepted pickup |
 | `acquiredPassives` | The passive items the run acquired, each `{"itemId":3,"definition":"focusing_lens"}`, in acquisition order and always an array. `itemId` is the run-local stable item identity and `definition` is the catalogue id; only acquired items are listed, so a character's innate passives never appear. A snapshot always carries the array (`[]` when empty). In a delta, an omitted key retains the baseline list and an explicit `[]` clears it; a missing key in an older v2 baseline reads as an empty list. Label these as acquired passives and never derive their effects; the engine owns the installed modifiers |
+| `projectiles` | Live travelling shots in ascending `id` order, each `{"id":7,"owner":4,"x":8,"y":3,"dx":-1,"dy":0,"telegraphTicks":21,"lifetimeTicks":8}`. `x`/`y` are the engine's authoritative tile, `dx`/`dy` is the fixed cardinal direction chosen at fire time, `telegraphTicks` is the visible wind-up still to spend and `lifetimeTicks` is the finite number of moves left. The array is complete whenever published: a delta carries it when any shot or tile changed, and an explicit `[]` clears the last shot when it lands, hits a wall or expires. A snapshot omits the field while no shot exists; a v1 host and an older v2 baseline never carry it and both read as no shots. Draw the published tile only: the client never integrates motion or decides a hit |
 
 ### Delta
 
@@ -135,12 +146,12 @@ A delta carries the actors that changed and only the view fields that changed. `
   A dead enemy, a boss included, leaves through `remove`.
 * `view` is `null` when only actors changed. It carries `weapons`, `activeWeaponSlot`,
   `playerHealth`, `ticksUntilAttack`, `ability`, `ticksUntilAbility`, `exitAvailable`, `coins`,
-  `shopOffers` and `armor`, and only the ones that changed; an omitted field keeps its previous
-  value. `ability` only changes with a new player in this slice, but the codec can still clear
-  it with an explicit `null`. `armor` changes once,
-  from `null` to the equipped item, and is omitted while unchanged, because this slice has no
-  unequip; the codec can still express an explicit `null` clear if a later path removes the
-  item. Nothing else travels in `view`:
+  `shopOffers`, `armor`, `loot`, `acquiredPassives` and `projectiles`, and only the ones that changed;
+  an omitted field keeps its previous value. `ability` only changes with a new player in this slice, but the codec can still clear
+  it with an explicit `null`. `armor` changes on an accepted purchase or pickup and is omitted
+  while unchanged; the codec can still express an explicit `null` clear if a later path removes
+  the item. `loot` appears in the delta that publishes the drop, if the client joined after it,
+  and is cleared with an explicit `null` when a pickup removes it. Nothing else travels in `view`:
   a change of `phase`,
   `floor`, `playerId`, `characters` or `entities` forces a snapshot, so a delta never carries
   them, and actors move only through `upsert`/`remove`.
@@ -165,7 +176,10 @@ and `coins` is published on every snapshot and, for the run that changed it, in 
 The shop window is open on a running floor whose boss is defeated, the same moment
 `exitAvailable` turns true. It is empty everywhere else: selection, an uncleared floor, and the
 terminal phases all publish `shopOffers: []`. On every floor before the last the window ends with `advanceFloor`.
-The last floor never shows a window: its boss ends the run on the victory tick, so that
+The last floor never shows a window. On a five-floor expedition with the shipped catalogue,
+defeating the fifth Warden swaps it for a new actor with `definition: "warden_ascendant"` and
+`boss: true` while the run stays `running`. The player wins by defeating that actor. On shorter
+expeditions the last Warden ends the run on the victory tick, so that
 snapshot has `exitAvailable: false` with `shopOffers: []`, exactly as the captured victory
 example does. The default run has two floors and the host's `--floors` option selects 2 to 5;
 the floor count changes nothing on this wire.
@@ -183,7 +197,7 @@ of this table, so `ember_staff` is always last, `focusing_lens` immediately prec
 | `focusing_lens` | 6 | Appends one passive item with its own run-local identity and installs the catalogue `blade_focus` modifier (3/2) once, owned by that item, so the next and later weapon hits are multiplied once; there is no passive slot and no replacement | while the shop window is open, the catalogue defines `focusing_lens`, the run has a live player and the run does not already own it; listed between `ashen_edge` and `ember_staff`; once per run |
 | `ember_staff` | 6 | Replaces the weapon in the active slot with the magic staff (kind `magic`, damage 3, range 4, 24-tick cadence, no roll): its definition's own modifiers are installed and nothing is rolled, so the published record adds `magic: true` beside `kind: "ranged"` | while the shop window is open, the catalogue defines `ember_staff`, the run has a live player and the run has not bought it; listed last; once per run |
 
-Each offer can be bought once per shop window, and a bought offer leaves `shopOffers`. `hit_echo`, `spiked_vest`, `ashen_edge`, `focusing_lens` and `ember_staff` are the run-long exceptions: each is bought once per run, so later windows do not list it. The armor offer disappears because the single body slot is occupied, and `armor` then reports the equipped item on every snapshot and, on the purchase, in the delta view. Each weapon offer disappears because one run-scoped purchased-weapon ledger records the purchase and is never cleared by a floor transition: a weapon replaced on a later floor is not offered again, and no purchase rerolls. The purchase publishes the complete `weapons` array with the new item and, for `ashen_edge`, its roll. The run starts unarmored; the starting loadout carries no body item. `focusing_lens` costs six coins and is the one passive offer: it appends a passive item with a run-local identity, installs its catalogue modifier (the existing `blade_focus` 3/2) once on the player, and never reappears because the owned definition hides the offer; there is no passive slot and no replacement, and the list travels in every snapshot and in a delta when it changes. Victory and defeat snapshots still report the equipped item, exactly like a running floor; only `shopOffers` is empty in a terminal phase. A new run restarts the run-local item allocator, so its weapons take items 1 and 2 again.
+Each offer can be bought once per shop window, and a bought offer leaves `shopOffers`. `hit_echo`, `spiked_vest`, `ashen_edge`, `focusing_lens` and `ember_staff` are the run-long exceptions: each is bought once per run, so later windows do not list it. The armor offer disappears because the single body slot is occupied, and `armor` then reports the equipped item on every snapshot and, on the purchase, in the delta view. Each weapon offer disappears because one run-scoped purchased-weapon ledger records the purchase and is never cleared by a floor transition: a weapon replaced on a later floor is not offered again, and no purchase rerolls. The purchase publishes the complete `weapons` array with the new item and, for `ashen_edge`, its roll. The run starts unarmored; the starting loadout carries no body item. `focusing_lens` costs six coins and is the one passive offer: it appends a passive item with a run-local identity, installs its catalogue modifier (the existing `blade_focus` 3/2) once on the player, and never reappears because the owned definition hides the offer; there is no passive slot and no replacement, and the list travels in every snapshot and in a delta when it changes. Victory and defeat snapshots still report the equipped item, exactly like a running floor; only `shopOffers` is empty in a terminal phase. A new run restarts the run-local item allocator, so its weapons take items 1 and 2 again. Floor one's seeded drop is not a shop offer and never appears in `shopOffers`; collecting it replaces `armor` and allocates the next item ID, exactly like a purchase.
 `shopOffers` lists what is available, not what is affordable: a client may disable a button it
 cannot pay for from the published balance, but availability and price come from the engine and
 the client never prices an offer itself. A `buyOffer` for an unknown id, for an id outside the
@@ -192,9 +206,10 @@ acknowledged, exactly like any other engine-side no-op, and the next publication
 unchanged balance. Nothing is spent optimistically.
 
 Protocol v1 has no economy, no equipment metadata and no abilities. Its snapshots and deltas
-carry neither the economy fields, `armor`, `acquiredPassives`, `ability` nor `ticksUntilAbility`, and a `buyOffer`
-or `useAbility` on a v1 session is answered with `invalidMessage` and left out of the batch, so
-the v1 contract is unchanged in both directions. A client reading an older v2 entry that lacks `coins`, `shopOffers` or `armor` must
+carry neither the economy fields, `armor`, `loot`, `acquiredPassives`, `projectiles`, `ability` nor
+`ticksUntilAbility`, and a `buyOffer`, `useAbility` or `pickUpLoot` on a v1 session is answered
+with `invalidMessage` and left out of the batch, so the v1 contract is unchanged in both
+directions. A client reading an older v2 entry that lacks `coins`, `shopOffers` or `armor` must
 treat them as absent rather than guess a balance or an equipped item; a missing `armor` in a
 snapshot means unarmored, while an omitted `armor` in a delta keeps the baseline item.
 

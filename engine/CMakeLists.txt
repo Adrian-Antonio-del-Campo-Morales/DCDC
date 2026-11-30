@@ -95,6 +95,13 @@ if (TARGET dcdc_core)
              COMMAND dcdc_host_tests --engine-expedition "${DCDC_DATA_DIR}")
     set_tests_properties(dcdc_host_engine_expedition PROPERTIES TIMEOUT 180)
 
+    # The final encounter through the real host and its SQLite restart, on a controlled
+    # five-floor arena with a temporary profile. It begins with the fifth Warden one hit from
+    # falling, so the transition and the durable reward are observed without a full expedition.
+    add_test(NAME dcdc_host_engine_finale
+             COMMAND dcdc_host_tests --engine-finale "${DCDC_DATA_DIR}")
+    set_tests_properties(dcdc_host_engine_finale PROPERTIES TIMEOUT 120)
+
     # The captured v2 fixtures are checked by replaying them with this executable. Each run is two
     # live expeditions with retries, hence the generous timeout; a missing executable reports the
     # skip code the test declares instead of failing the suite.

@@ -7,6 +7,9 @@
 
 #include "connection.hpp"
 #include "host_control.hpp"
+#include "metaprogression.hpp"
+#include "run.hpp"
+#include "test_arena.hpp"
 #include "test_navigation.hpp"
 
 #include <libwebsockets.h>
@@ -18,6 +21,7 @@
 #include <condition_variable>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -807,12 +811,13 @@ Json hello_message(int version) {
     return Json{{"type", "hello"}, {"version", version}};
 }
 
-Json select_message(dcdc::Id session, dcdc::Id sequence) {
+Json select_message(dcdc::Id session, dcdc::Id sequence,
+                    const std::string& definition = "wanderer") {
     return Json{{"type", "command"},
                 {"session", session},
                 {"runId", nullptr},
                 {"seq", sequence},
-                {"intent", {{"kind", "selectCharacter"}, {"definition", "wanderer"}}}};
+                {"intent", {{"kind", "selectCharacter"}, {"definition", definition}}}};
 }
 
 Json movement_message(dcdc::Id session, dcdc::Id run_id, dcdc::Id sequence, int dx, int dy) {
@@ -1426,6 +1431,41 @@ void run_v2_codec_tests(const Json& fixture) {
     check(parse(dcdc::encode_delta_v2(armor_delivery, expedition_armor_bought(19), 7)) ==
               fixture["armorBought"],
           "the armor purchase travels as the balance, the withdrawn offer and the equipped item");
+
+    // The optional drop travels only while it exists; a pickup clears it with an explicit null in
+    // the same delta that publishes the equipped item and its catalogue rarity.
+    dcdc::GameView loot_view = expedition_floor_one(22);
+    loot_view.loot = dcdc::LootView{"duelist_coat", "rare", {"wanderer"}, 5, 3};
+    const Json loot_snapshot = parse(dcdc::encode_snapshot_v2(v2_session(0, 0), loot_view, 1));
+    check(loot_snapshot.contains("loot") && loot_snapshot["loot"]["definition"] == "duelist_coat" &&
+              loot_snapshot["loot"]["rarity"] == "rare" &&
+              loot_snapshot["loot"]["characters"].size() == 1 &&
+              loot_snapshot["loot"]["characters"][0] == "wanderer" &&
+              loot_snapshot["loot"]["x"] == 5 && loot_snapshot["loot"]["y"] == 3,
+          "a snapshot publishes the drop with its tier and character restriction");
+    check(!parse(dcdc::encode_snapshot_v2(v2_session(0, 0), expedition_floor_one(22), 1))
+               .contains("loot"),
+          "a floor without a drop publishes no loot field");
+    const Json v1_loot = parse(dcdc::encode_snapshot(v2_session(1, 0), loot_view, 2));
+    check(v1_loot.is_object() && !v1_loot.contains("loot"),
+          "the v1 snapshot never carries the expedition drop");
+
+    dcdc::HostSession loot_delivery = v2_session(11, 11);
+    loot_delivery.last_sent = loot_view;
+    dcdc::GameView looted = loot_view;
+    looted.loot.reset();
+    looted.armor = dcdc::ArmorView{3, "duelist_coat", "rare"};
+    const Json looted_delta = parse(dcdc::encode_delta_v2(loot_delivery, looted, 12));
+    check(looted_delta["view"].is_object() && looted_delta["view"].contains("loot") &&
+              looted_delta["view"]["loot"].is_null() &&
+              looted_delta["view"]["armor"]["rarity"] == "rare",
+          "a pickup clears the drop and publishes the rare equipped item");
+
+    const auto pickup = dcdc::decode_command(
+        "{\"type\":\"command\",\"session\":1,\"runId\":1,\"seq\":8,"
+        "\"intent\":{\"kind\":\"pickUpLoot\"}}");
+    check(pickup.has_value() && std::holds_alternative<dcdc::PickUpLoot>(pickup->command),
+          "a v2 session accepts the pickUpLoot intent");
 
     dcdc::HostSession weapon_delivery = v2_session(5, 5);
     weapon_delivery.last_sent = expedition_boss_down(13);
@@ -2152,7 +2192,8 @@ std::optional<dcdc::test::Step> floor_step(const Json& rows, int from_x, int fro
 // step along the route to the boss. Returns that view, or no value when the run ends another way
 // or the route runs out.
 std::optional<Json> fight_until(TestClient& client, dcdc::Id session, dcdc::Id& sequence,
-                                const std::function<bool(const Json&)>& done) {
+                                const std::function<bool(const Json&)>& done,
+                                const std::function<void(const Json&)>& observe = {}) {
     constexpr int kMaxTurns = 1400;
     // The client has to sample faster than the movement cadence (6 ticks): a looser loop lets
     // chasers land free hits between turns, which the run cannot afford on the second floor.
@@ -2164,6 +2205,7 @@ std::optional<Json> fight_until(TestClient& client, dcdc::Id session, dcdc::Id& 
         const auto state = client.receive_matching(
             [](const Json& message) { return message["type"] == "snapshot"; }, 3000);
         if (!state) return std::nullopt;
+        if (observe) observe(*state);
         if (done(*state)) return *state;
         if ((*state)["phase"] != "running" || !(*state)["floor"].is_object()) {
             return std::nullopt;
@@ -2458,6 +2500,292 @@ int run_engine_expedition_checks(const std::string& content_directory) {
     client.close();
     return g_failures - failures_before;
 }
+
+// ---------------------------------------------------------------------------------------
+// Final encounter through the real host and its SQLite restart
+// ---------------------------------------------------------------------------------------
+
+// Four one-hit sentinel bosses and a fifth floor whose Warden stands next to the entry. The
+// check's host session begins there with that Warden one blade hit from falling, so the
+// transition is observed without a full expedition.
+std::vector<dcdc::Floor> finale_arena() {
+    const std::vector<std::string> rows{"#####", "#...#", "#####"};
+    std::vector<dcdc::Floor> floors;
+    for (int floor = 1; floor <= 4; ++floor) {
+        dcdc::Floor arena;
+        arena.grid.rows = rows;
+        arena.entry = {1, 1};
+        arena.boss = {3, 1};
+        arena.spawns = {dcdc::Spawn{"sentinel", dcdc::Tile{2, 1}, true}};
+        floors.push_back(arena);
+    }
+    dcdc::Floor final_floor;
+    final_floor.grid.rows = rows;
+    final_floor.entry = {1, 1};
+    final_floor.boss = {3, 1};
+    final_floor.spawns = {dcdc::Spawn{"warden", dcdc::Tile{2, 1}, true}};
+    floors.push_back(final_floor);
+    return floors;
+}
+
+// The reopened profile session: a Vanguard next to a full-health Warden, so one blade hit
+// measures the committed Vigor point against the catalogue blade's base damage.
+std::vector<dcdc::Floor> vanguard_arena() {
+    const std::vector<std::string> rows{"#####", "#...#", "#####"};
+    dcdc::Floor first;
+    first.grid.rows = rows;
+    first.entry = {1, 1};
+    first.boss = {3, 1};
+    first.spawns = {dcdc::Spawn{"warden", dcdc::Tile{2, 1}, true}};
+    dcdc::Floor second = first;
+    second.spawns = {dcdc::Spawn{"sentinel", dcdc::Tile{2, 1}, true}};
+    return {first, second};
+}
+
+void remove_profile_files(const std::string& path) {
+    std::remove(path.c_str());
+    std::remove((path + "-journal").c_str());
+    std::remove((path + "-wal").c_str());
+    std::remove((path + "-shm").c_str());
+}
+
+const Json* published_actor(const Json& view, const std::string& definition) {
+    if (!view.contains("entities") || !view["entities"].is_array()) return nullptr;
+    for (const Json& actor : view["entities"]) {
+        if (actor["definition"] == definition) return &actor;
+    }
+    return nullptr;
+}
+
+const Json* published_boss(const Json& view) {
+    if (!view.contains("entities") || !view["entities"].is_array()) return nullptr;
+    for (const Json& actor : view["entities"]) {
+        if (actor["boss"] == true) return &actor;
+    }
+    return nullptr;
+}
+
+// The real loopback host: the fifth Warden falls on the first swing, the Ascendant replaces it
+// while the run keeps running, and only the Ascendant's death publishes victory.
+std::optional<Json> run_finale_host(dcdc::Simulation& simulation) {
+    dcdc::HostOptions options;
+    options.port = pick_free_port();
+    options.scenario = dcdc::Scenario::expedition;
+    RunningHost host(simulation, options);
+
+    TestClient client;
+    check(client.connect(host.port()),
+          "the real host accepts the finale client on ws://127.0.0.1:" +
+              std::to_string(host.port()) + "/");
+    client.send(hello_v2());
+    const auto initial = client.receive_matching(
+        [](const Json& message) {
+            return message["type"] == "snapshot" && message["phase"] == "running";
+        },
+        4000);
+    if (!initial) {
+        check(false, "the host publishes the running floor five");
+        return std::nullopt;
+    }
+    const Json* warden = published_actor(*initial, "warden");
+    check((*initial)["floorId"] == 5 && (*initial)["runId"] == 1,
+          "the host session keeps run 1 on floor five");
+    check(warden != nullptr && (*warden)["boss"] == true && (*warden)["hp"] == 1,
+          "the host publishes the fifth Warden one hit from falling");
+    if (warden == nullptr) return std::nullopt;
+
+    const long long warden_id = (*warden)["id"].get<long long>();
+    client.send(attack_message(1, 1, 1, 1, 0));
+    std::optional<Json> transition;
+    for (int attempt = 0; attempt < 20 && !transition; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        client.send(resync_message(1));
+        const auto state = client.receive_matching(
+            [](const Json& message) { return message["type"] == "snapshot"; }, 2000);
+        if (!state) continue;
+        if ((*state)["phase"] == "running" &&
+            published_actor(*state, "warden_ascendant") != nullptr) {
+            transition = state;
+        }
+    }
+    check(transition.has_value(),
+          "the Warden's death keeps the run running and publishes the Ascendant");
+    if (!transition) return std::nullopt;
+
+    const Json& arrival = *transition;
+    const Json* ascendant = published_actor(arrival, "warden_ascendant");
+    check(arrival["phase"] == "running" && arrival["exitAvailable"] == false,
+          "the replacement stays on floor five in the running phase with the exit shut");
+    check(actor_at(arrival["entities"], static_cast<dcdc::Id>(warden_id)) == nullptr,
+          "the replaced Warden leaves the published view");
+    check(ascendant != nullptr && (*ascendant)["boss"] == true &&
+              (*ascendant)["id"].get<long long>() > warden_id,
+          "the Ascendant is a distinct boss entity above the Warden's id");
+    check(ascendant != nullptr && (*ascendant)["hp"] == 14,
+          "the Ascendant publishes its own catalogue health");
+
+    bool premature_victory = false;
+    for (int sample = 0; sample < 3; ++sample) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        client.send(resync_message(1));
+        const auto state = client.receive_matching(
+            [](const Json& message) { return message["type"] == "snapshot"; }, 2000);
+        if (!state) break;
+        if ((*state)["phase"] != "running") premature_victory = true;
+    }
+    check(!premature_victory, "no publication reports victory while the Ascendant lives");
+
+    dcdc::Id sequence = 2;
+    bool victory_with_ascendant = false;
+    const auto won = fight_until(
+        client, 1, sequence,
+        [](const Json& view) { return view["phase"] == "victory"; },
+        [&](const Json& view) {
+            if (view["phase"] == "victory" &&
+                published_actor(view, "warden_ascendant") != nullptr) {
+                victory_with_ascendant = true;
+            }
+        });
+    check(won.has_value(), "the Ascendant's death publishes victory through the host");
+    check(!victory_with_ascendant,
+          "victory is published only after the Ascendant leaves the view");
+    if (!won) return std::nullopt;
+    check((*won)["runId"] == 1 && (*won)["floorId"] == 5 &&
+              (*won)["exitAvailable"] == false && published_boss(*won) == nullptr,
+          "victory keeps run 1 on floor five with no boss and no exit");
+    return won;
+}
+
+// The reopened host on the same SQLite file: the unlock publishes the Vanguard, and the
+// committed Vigor level removes exactly one more health from the Warden than the blade's base.
+void run_vanguard_restart(dcdc::Simulation& simulation) {
+    dcdc::HostOptions options;
+    options.port = pick_free_port();
+    options.scenario = dcdc::Scenario::expedition;
+    RunningHost host(simulation, options);
+
+    TestClient client;
+    check(client.connect(host.port()), "a fresh host session reopens on the same profile");
+    client.send(hello_v2());
+    const auto selection = client.receive_matching(
+        [](const Json& message) {
+            return message["type"] == "snapshot" && message["phase"] == "selection";
+        },
+        4000);
+    bool vanguard_listed = false;
+    if (selection) {
+        for (const Json& character : (*selection)["characters"]) {
+            if (character == "vanguard") vanguard_listed = true;
+        }
+    }
+    check(vanguard_listed, "the reopened selection publishes the unlocked vanguard");
+    client.send(select_message(1, 1, "vanguard"));
+    const auto running = client.receive_matching(
+        [](const Json& message) {
+            return message["type"] == "snapshot" && message["phase"] == "running";
+        },
+        4000);
+    check(running.has_value() && (*running)["playerHealth"] == 14,
+          "the reopened host starts the vanguard at its catalogue health");
+    if (!running) return;
+    const Json* boss = published_boss(*running);
+    check((*running)["weapons"].size() == 1 &&
+              (*running)["weapons"][0]["definition"] == "blade" &&
+              (*running)["weapons"][0]["damage"] == 3,
+          "the vanguard publishes the single blade at its base damage");
+    check(boss != nullptr && (*boss)["definition"] == "warden" && (*boss)["hp"] == 16,
+          "the reopened floor publishes the Warden at full health");
+    if (boss == nullptr) return;
+
+    client.send(attack_message(1, 1, 2, 1, 0));
+    std::optional<Json> struck;
+    for (int attempt = 0; attempt < 20 && !struck; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        client.send(resync_message(1));
+        const auto state = client.receive_matching(
+            [](const Json& message) { return message["type"] == "snapshot"; }, 2000);
+        if (!state) continue;
+        const Json* after = published_boss(*state);
+        if (after != nullptr && (*after)["hp"] == 12) struck = state;
+    }
+    check(struck.has_value(),
+          "the committed vigor adds exactly one to the vanguard's blade (16 -> 12)");
+}
+
+int run_engine_finale_checks(const std::string& content_directory) {
+    std::cout << "final encounter host and SQLite over loopback (" << content_directory << ")\n";
+    const int failures_before = g_failures;
+    const std::string profile_path =
+        "dcdc_host_finale_" + std::to_string(Clock::now().time_since_epoch().count()) + ".sqlite";
+    remove_profile_files(profile_path);
+
+    dcdc::SimulationConfig config;
+    config.content_directory = content_directory;
+    config.seed = 21;
+    config.scenario = dcdc::Scenario::expedition;
+    config.floors = 5;
+    config.profile_path = profile_path;
+
+    std::unique_ptr<dcdc::Simulation> simulation;
+    try {
+        simulation = dcdc::make_arena_simulation(config, finale_arena());
+    } catch (const std::exception& error) {
+        check(false, std::string("the finale arena loads: ") + error.what());
+        remove_profile_files(profile_path);
+        return g_failures - failures_before;
+    }
+
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    check(simulation->view().run_key == std::string("run-1"),
+          "the temporary profile allocates run-1 to the first run");
+    for (int floor = 1; floor <= 4; ++floor) {
+        simulation->step({dcdc::AttackAt{1, 0}});
+        check(simulation->view().exit_available,
+              "floor " + std::to_string(floor) + " opens its exit after its one-hit boss");
+        simulation->step({dcdc::AdvanceFloor{}});
+    }
+    for (int hit = 0; hit < 3; ++hit) {
+        simulation->step({dcdc::AttackAt{1, 0}});
+        for (int tick = 0; tick < 11; ++tick) simulation->step({});
+    }
+    const dcdc::GameView prepared = simulation->view();
+    const dcdc::ActorView* prepared_boss = nullptr;
+    for (const dcdc::ActorView& actor : prepared.entities) {
+        if (actor.boss) prepared_boss = &actor;
+    }
+    check(prepared.phase == dcdc::Phase::running &&
+              prepared.floor_id.value_or(0) == dcdc::Id{5} &&
+              prepared_boss != nullptr && prepared_boss->definition == "warden" &&
+              prepared_boss->hp == 1,
+          "the host session begins with the fifth Warden one hit from falling");
+
+    const std::optional<Json> won = run_finale_host(*simulation);
+    if (!won) {
+        remove_profile_files(profile_path);
+        return g_failures - failures_before;
+    }
+
+    const dcdc::Profile earned = dcdc::load_profile(profile_path);
+    check(earned.upgrades.count("vigor") == 1 && earned.upgrades.at("vigor") == 1,
+          "the victory commits exactly one durable vigor level");
+    check(earned.unlocks.count("vanguard") == 1,
+          "the victory commits the vanguard unlock on the same database");
+
+    dcdc::SimulationConfig review_config = config;
+    review_config.floors = 2;
+    std::unique_ptr<dcdc::Simulation> review;
+    try {
+        review = dcdc::make_arena_simulation(review_config, vanguard_arena());
+    } catch (const std::exception& error) {
+        check(false, std::string("the reopened arena loads: ") + error.what());
+        remove_profile_files(profile_path);
+        return g_failures - failures_before;
+    }
+    run_vanguard_restart(*review);
+
+    remove_profile_files(profile_path);
+    return g_failures - failures_before;
+}
 #endif
 
 } // namespace
@@ -2474,6 +2802,10 @@ int main(int argc, char* argv[]) {
         }
         if (mode == "--engine-expedition") {
             const int failures = run_engine_expedition_checks(argv[2]);
+            return failures == 0 ? 0 : 1;
+        }
+        if (mode == "--engine-finale") {
+            const int failures = run_engine_finale_checks(argv[2]);
             return failures == 0 ? 0 : 1;
         }
     }

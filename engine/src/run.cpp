@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -11,6 +12,11 @@
 
 namespace dcdc {
 namespace {
+
+// The distinct final boss the five-floor expedition summons when its floor boss falls. It is
+// an ordinary catalogue enemy with its own definition, so activation stays content data and a
+// browser can tell it apart by `definition` without a new wire field.
+constexpr char kFinalBossEnemy[] = "warden_ascendant";
 
 std::string describe_tile(Tile tile) {
     return "(" + std::to_string(tile.x) + ", " + std::to_string(tile.y) + ")";
@@ -121,6 +127,136 @@ bool player_has_trigger(const Run& run, const std::string& definition) {
                        });
 }
 
+// Deterministic arrival tile for the final boss. The floor's own boss tile is the preferred
+// choice: generation reserves it as a mandatory, validated-reachable tile and keeps spawns off
+// it. The fallback runs only when the player or another survivor stands there, and then takes
+// the farthest tile the player can still walk to with a row-major tie-break.
+std::optional<Tile> final_boss_tile(const World& world, Tile origin) {
+    auto occupied = [&world](Tile tile) {
+        for (const auto& entry : world.entities) {
+            if (entry.second.hp > 0 && same_tile(entry.second.position, tile)) return true;
+        }
+        return false;
+    };
+    auto free_tile = [&world, &occupied](Tile tile) {
+        return !is_solid(world.floor.grid, tile) && !occupied(tile);
+    };
+
+    if (free_tile(world.floor.boss)) return world.floor.boss;
+
+    int width = 0;
+    for (const std::string& row : world.floor.grid.rows) {
+        width = std::max(width, static_cast<int>(row.size()));
+    }
+    const int height = static_cast<int>(world.floor.grid.rows.size());
+    if (width <= 0 || height <= 0) return std::nullopt;
+
+    auto index_of = [width](Tile tile) {
+        return static_cast<std::size_t>(tile.y) * static_cast<std::size_t>(width) +
+               static_cast<std::size_t>(tile.x);
+    };
+    std::vector<char> reached(
+        static_cast<std::size_t>(width) * static_cast<std::size_t>(height), 0);
+    std::vector<Tile> pending;
+    if (origin.x >= 0 && origin.y >= 0 && origin.x < width && origin.y < height &&
+        !is_solid(world.floor.grid, origin)) {
+        reached[index_of(origin)] = 1;
+        pending.push_back(origin);
+    }
+    while (!pending.empty()) {
+        const Tile current = pending.back();
+        pending.pop_back();
+        const Tile neighbours[4] = {Tile{current.x + 1, current.y}, Tile{current.x - 1, current.y},
+                                    Tile{current.x, current.y + 1}, Tile{current.x, current.y - 1}};
+        for (const Tile& next : neighbours) {
+            if (next.x < 0 || next.y < 0 || next.x >= width || next.y >= height) continue;
+            if (is_solid(world.floor.grid, next)) continue;
+            if (reached[index_of(next)] != 0) continue;
+            reached[index_of(next)] = 1;
+            pending.push_back(next);
+        }
+    }
+
+    std::optional<Tile> farthest;
+    int best_distance = -1;
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const Tile tile{x, y};
+            if (reached[index_of(tile)] == 0) continue;
+            if (!free_tile(tile)) continue;
+            const int distance = tile_distance(origin, tile);
+            if (distance > best_distance) {
+                best_distance = distance;
+                farthest = tile;
+            }
+        }
+    }
+    return farthest;
+}
+
+bool character_may_wear(const ArmorDefinition& armor, const std::string& character) {
+    return armor.characters.empty() ||
+           std::find(armor.characters.begin(), armor.characters.end(), character) !=
+               armor.characters.end();
+}
+
+// Reachable, unoccupied tiles other than the entry and the boss tile, in row-major order so a
+// seeded index is reproducible. Actors are ignored: a tile under an enemy becomes reachable once
+// that enemy is killed, and the drop never shares a tile with a spawn because spawns are placed
+// before the candidates are collected.
+std::vector<Tile> loot_candidates(const World& world) {
+    std::vector<Tile> candidates;
+    const int height = static_cast<int>(world.floor.grid.rows.size());
+    int width = 0;
+    for (const std::string& row : world.floor.grid.rows) {
+        width = std::max(width, static_cast<int>(row.size()));
+    }
+    if (width <= 0 || height <= 0) return candidates;
+
+    auto index_of = [width](Tile tile) {
+        return static_cast<std::size_t>(tile.y) * static_cast<std::size_t>(width) +
+               static_cast<std::size_t>(tile.x);
+    };
+    std::vector<char> reached(
+        static_cast<std::size_t>(width) * static_cast<std::size_t>(height), 0);
+    std::vector<Tile> pending;
+    if (!is_solid(world.floor.grid, world.floor.entry)) {
+        reached[index_of(world.floor.entry)] = 1;
+        pending.push_back(world.floor.entry);
+    }
+    while (!pending.empty()) {
+        const Tile current = pending.back();
+        pending.pop_back();
+        const Tile neighbours[4] = {Tile{current.x + 1, current.y}, Tile{current.x - 1, current.y},
+                                    Tile{current.x, current.y + 1}, Tile{current.x, current.y - 1}};
+        for (const Tile& next : neighbours) {
+            if (next.x < 0 || next.y < 0 || next.x >= width || next.y >= height) continue;
+            if (is_solid(world.floor.grid, next)) continue;
+            if (reached[index_of(next)] != 0) continue;
+            reached[index_of(next)] = 1;
+            pending.push_back(next);
+        }
+    }
+
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const Tile tile{x, y};
+            if (reached[index_of(tile)] == 0) continue;
+            if (same_tile(tile, world.floor.entry) || same_tile(tile, world.floor.boss)) continue;
+            bool occupied = false;
+            for (const auto& entry : world.entities) {
+                if (same_tile(entry.second.position, tile)) {
+                    occupied = true;
+                    break;
+                }
+            }
+            if (occupied) continue;
+            candidates.push_back(tile);
+        }
+    }
+    return candidates;
+}
+
 // Install the character's starting weapons once. A weapon's modifier instances keep their
 // run-local instance IDs, so switching slots only changes which instances apply to a hit.
 void initialize_loadout(Run& run, const ActorDefinition& character, const Catalogue& catalogue) {
@@ -216,6 +352,7 @@ Run start_run(Id id, std::uint64_t seed, const ActorDefinition& character,
                           run.passive_modifiers);
     }
     add_spawns(run.world, catalogue, run.next_entity_id, run.next_effect_id);
+    place_loot(run, catalogue);
     return run;
 }
 
@@ -233,11 +370,16 @@ void advance_floor(Run& run, const Catalogue& catalogue, Floor next) {
 
     run.world.entities.clear();
     run.world.entities.emplace(carried.id, carried);
+    // Travelling shots belong to the floor they were fired on; none follow the player.
+    run.world.projectiles.clear();
     run.world.floor = std::move(next);
     ++run.floor_id;
     run.player_attack_cooldown = 0;
     run.player_ability_cooldown = 0;
     run.floor_cleared = false;
+    // The drop belongs to the floor it was placed on; an uncollected one does not follow the
+    // player to the next floor.
+    run.loot.reset();
     // Coins, damage bonuses and health are carried; the previous floor's shop record is not,
     // because each shop sells its offers once and the next window is a new shop. The run-level
     // echo is not re-offered, because its installed instance travels with the carried player.
@@ -249,6 +391,70 @@ void advance_floor(Run& run, const Catalogue& catalogue, Floor next) {
 }
 
 void award_defeat_coins(Run& run, bool boss) { run.coins += boss ? kBossCoins : kEnemyCoins; }
+
+void place_loot(Run& run, const Catalogue& catalogue) {
+    const ArmorDefinition* armor = find_armor(catalogue, kLootArmor);
+    if (armor == nullptr) return;
+    const std::vector<Tile> candidates = loot_candidates(run.world);
+    if (candidates.empty()) return;
+    // The run seed and one purpose tag decide the tile, so the same run reproduces the drop and
+    // the draw stays independent of the shop's roll stream.
+    const std::size_t index = roll_index(run.seed, kLootDropTag, candidates.size());
+    run.loot = LootDrop{armor->id, armor->rarity, armor->characters, candidates[index]};
+}
+
+bool collect_loot(Run& run, const Catalogue& catalogue) {
+    if (!run.loot) return false;
+    const auto player = run.world.entities.find(run.player_id);
+    if (player == run.world.entities.end() || player->second.hp <= 0) return false;
+    if (!same_tile(player->second.position, run.loot->tile)) return false;
+
+    const ArmorDefinition* armor = find_armor(catalogue, run.loot->definition);
+    if (armor == nullptr) return false;
+    // The engine enforces the catalogue restriction: a forbidden pickup leaves the drop in place
+    // and never touches the equipped item.
+    if (!character_may_wear(*armor, player->second.definition)) return false;
+    // Duplicate rejection: the same definition already occupies the body slot. A different item
+    // may replace it, which is the loot path's one meaningful equipment choice.
+    const Item* worn = equipped_armor(run.loadout);
+    if (worn != nullptr && worn->definition == armor->id) return false;
+
+    Item item;
+    item.id = run.next_item_id;
+    item.definition = armor->id;
+    item.modifiers = armor->modifiers;
+    install_modifiers(catalogue, item.id, item.modifiers, run.next_effect_id,
+                      item.modifier_instances);
+    equip_or_replace_armor(run.loadout, std::move(item));
+    ++run.next_item_id;
+    run.loot.reset();
+    return true;
+}
+
+bool spawn_final_boss(Run& run, const Catalogue& catalogue) {
+    if (run.final_boss_id != 0) return false;
+    const auto definition = catalogue.actors.find(kFinalBossEnemy);
+    if (definition == catalogue.actors.end() || definition->second.kind != ActorKind::enemy) {
+        return false;
+    }
+    const auto player = run.world.entities.find(run.player_id);
+    if (player == run.world.entities.end()) return false;
+    const std::optional<Tile> tile = final_boss_tile(run.world, player->second.position);
+    if (!tile) return false;
+
+    // Same creation path as a floor spawn: catalogue stats, boss flag and the definition's
+    // own installed triggers and modifiers, with run-local instance IDs allocated once.
+    Entity entity = spawn_entity(run.next_entity_id, definition->second, *tile);
+    entity.boss = true;
+    install_triggers(catalogue, entity.id, definition->second.triggers, run.next_effect_id,
+                     entity.triggers);
+    install_modifiers(catalogue, entity.id, definition->second.modifiers, run.next_effect_id,
+                      entity.modifiers);
+    run.final_boss_id = entity.id;
+    ++run.next_entity_id;
+    run.world.entities.emplace(entity.id, std::move(entity));
+    return true;
+}
 
 void describe_shop(const Run& run, const Catalogue& catalogue, std::vector<ShopOfferView>& offers) {
     offers.clear();
@@ -433,13 +639,34 @@ GameView describe_run(const Run& run, const Catalogue& catalogue, Id tick,
         ArmorView equipped;
         equipped.item_id = armor->id;
         equipped.definition = armor->definition;
+        if (const ArmorDefinition* definition = find_armor(catalogue, armor->definition)) {
+            equipped.rarity = definition->rarity;
+        }
         view.armor = equipped;
+    }
+    if (run.loot) {
+        LootView published;
+        published.definition = run.loot->definition;
+        published.rarity = run.loot->rarity;
+        published.characters = run.loot->characters;
+        published.x = run.loot->tile.x;
+        published.y = run.loot->tile.y;
+        view.loot = published;
     }
     view.coins = run.coins;
     // Acquired passives are published in every phase and keep the run-local item identity, so
     // the client labels the items it owns instead of inferring effects from a definition.
     for (const Item& passive : run.loadout.passives) {
         view.acquired_passives.push_back(AcquiredPassiveView{passive.id, passive.definition});
+    }
+    // Live shots are published from the authoritative world; no client derives their motion.
+    for (const auto& entry : run.world.projectiles) {
+        const Projectile& projectile = entry.second;
+        view.projectiles.push_back(ProjectileView{projectile.id, projectile.owner,
+                                                  projectile.position.x, projectile.position.y,
+                                                  projectile.dx, projectile.dy,
+                                                  projectile.telegraph_ticks,
+                                                  projectile.lifetime_ticks});
     }
     if (phase == Phase::running) describe_shop(run, catalogue, view.shop_offers);
     return view;

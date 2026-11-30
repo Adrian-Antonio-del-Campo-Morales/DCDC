@@ -12,6 +12,7 @@ Entity spawn_entity(Id id, const ActorDefinition& definition, Tile tile) {
     entity.attack_damage = definition.attack_damage;
     entity.attack_range = definition.attack_range;
     entity.attack_cooldown = definition.attack_cooldown_ticks;
+    entity.projectile = definition.projectile;
     return entity;
 }
 

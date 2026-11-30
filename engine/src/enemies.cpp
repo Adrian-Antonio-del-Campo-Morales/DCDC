@@ -43,9 +43,14 @@ EnemyIntent decide_enemy(const World& tick_start, Id actor, Id player, Id tick) 
     const auto target = tick_start.entities.find(player);
     if (target == tick_start.entities.end()) return intent;
 
-    // Strike when the ray is clear and the cadence is ready; hold the ray while it is not.
+    // Strike (or fire one travelling shot) when the ray is clear and the cadence is ready;
+    // hold the ray while it is not.
     if (enemy_can_strike(tick_start, actor, player)) {
-        intent.attack = enemy->second.cooldown_remaining == 0;
+        if (enemy->second.projectile) {
+            intent.fire = enemy->second.cooldown_remaining == 0;
+        } else {
+            intent.attack = enemy->second.cooldown_remaining == 0;
+        }
         return intent;
     }
     if (tick % kEnemyMovementCadence != 0) return intent;

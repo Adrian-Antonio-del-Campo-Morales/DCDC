@@ -50,7 +50,7 @@ hanging (see "Known limitations"). The wire itself is documented in `docs/protoc
 | --- | --- | --- |
 | `--content <dir>` | `DCDC_CONTENT_DIR`, then `data` | Catalogue directory (`catalogue.json`) |
 | `--scenario <name>` | `expedition` | `expedition`: the procedural game, protocol v2. `fixture`: the first-slice sandbox, protocol v1 and v2 |
-| `--floors <2..5>` | `2` | Expedition length: each floor's boss opens the exit and shop, the last floor's boss wins the run. Rejected with `--scenario fixture` |
+| `--floors <2..5>` | `2` | Expedition length. Bosses open the exit and shop before the last floor. A five-floor expedition includes the Warden Ascendant encounter. Rejected with `--scenario fixture` |
 | `--seed <number>` | `1` | Floor generation and run seed |
 | `--port <port>` | `8765` | Loopback WebSocket port |
 | `--participants <1\|2\|4>` | `1` | Enemy-intent partitions handed to the engine |
@@ -69,8 +69,9 @@ the grant and retry behavior.
 
 `--floors` makes the expedition 2 to 5 floors long; any other value is rejected, and so is
 `--floors` with `--scenario fixture`, which has one fixed floor. The floor count belongs to the
-run, so `exitAvailable` and the shop open after the boss of every floor before the last, and the
-last boss ends the run in victory with no exit and no shop. Health, both weapons, the active
+run, so `exitAvailable` and the shop open after the boss of every floor before the last. On
+floor five, with the shipped catalogue, the Warden's defeat summons the Warden Ascendant on
+the same floor. Its defeat wins the run. Health, both weapons, the active
 slot, the equipped body item and its installed modifier instances, coins, the run-local sharpen
 bonus and entity and effect-instance IDs carry across every transition. A five-floor victory grants the same single `vigor` upgrade once, at ordinal 1.
 
@@ -206,7 +207,12 @@ purchase travels as the new balance and the withdrawn offer, the armor purchase 
 `view.armor` as the item appears, a disconnect that follows reads it from the full snapshot,
 deltas that omit the economy keep the baseline's values, an explicit `view.armor: null` can
 clear it, an older v2 baseline without the field stays valid as unarmored, and v1 snapshots
-and deltas never carry the economy fields or armor.
+and deltas never carry the economy fields or armor. The loot codec is checked beside it: a view
+with a drop publishes its definition, rarity, character list and tile, a floor without one omits
+`loot` entirely (so the captured fixtures stay byte-identical), the v1 snapshot never carries it,
+an accepted pickup is a delta with an explicit `view.loot: null` and the rare `view.armor`, and
+`pickUpLoot` decodes on v2. The focused browser route in `frontend/tests/expedition-native.spec.ts`
+covers the same drop end to end.
 
 Transport faults are provoked by the client: duplicate and foreign identities, raw malformed
 payloads, abrupt reconnection, and a client that stops reading for two seconds while the run

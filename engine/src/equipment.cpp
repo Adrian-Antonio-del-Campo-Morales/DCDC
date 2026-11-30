@@ -45,14 +45,23 @@ std::size_t roll_modifier_index(std::uint64_t seed, Id item_id, std::size_t pool
     if (pool_size == 0) return 0;
     // 0x4C4F4F54 is the fixed "LOOT" purpose tag; the salt keeps this stream independent of
     // floor generation while staying reproducible for one run seed and item ID.
-    const std::uint64_t mixed = splitmix64(seed ^ 0x4C4F4F54ULL ^ item_id);
-    return static_cast<std::size_t>(mixed % pool_size);
+    return roll_index(seed, 0x4C4F4F54ULL ^ item_id, pool_size);
+}
+
+std::size_t roll_index(std::uint64_t seed, Id tag, std::size_t count) {
+    if (count == 0) return 0;
+    return static_cast<std::size_t>(splitmix64(seed ^ tag) % count);
 }
 
 const Item* active_weapon(const Loadout& loadout) { return weapon_at(loadout, loadout.active_slot); }
 
 bool equip_armor(Loadout& loadout, Item item) {
     if (loadout.armor) return false;
+    loadout.armor = std::move(item);
+    return true;
+}
+
+bool equip_or_replace_armor(Loadout& loadout, Item item) {
     loadout.armor = std::move(item);
     return true;
 }

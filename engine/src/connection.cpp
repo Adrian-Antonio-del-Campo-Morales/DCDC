@@ -226,6 +226,23 @@ Json armor_json(const std::optional<ArmorView>& armor) {
     Json value;
     value["itemId"] = armor->item_id;
     value["definition"] = armor->definition;
+    // Additive: the shared codec fixtures written before rarity existed stay byte-identical,
+    // while a real engine view publishes the catalogue tier so the HUD never guesses it.
+    if (!armor->rarity.empty()) value["rarity"] = armor->rarity;
+    return value;
+}
+
+// The floor's one uncollected drop. It is absent from a snapshot while there is no drop, so a
+// client reads a missing key as none; a delta always publishes the field when it changed,
+// including an explicit null when the drop is collected.
+Json loot_json(const std::optional<LootView>& loot) {
+    if (!loot) return Json(nullptr);
+    Json value;
+    value["definition"] = loot->definition;
+    value["rarity"] = loot->rarity;
+    value["characters"] = loot->characters;
+    value["x"] = loot->x;
+    value["y"] = loot->y;
     return value;
 }
 
@@ -255,10 +272,54 @@ bool same_acquired_passives(const std::vector<AcquiredPassiveView>& left,
     return true;
 }
 
+// Live travelling shots. The array is authoritative whenever it is carried; positions are
+// engine-owned tiles and `telegraphTicks` is the visible wind-up still to spend.
+Json projectile_json(const ProjectileView& projectile) {
+    Json value;
+    value["id"] = projectile.id;
+    value["owner"] = projectile.owner;
+    value["x"] = projectile.x;
+    value["y"] = projectile.y;
+    value["dx"] = projectile.dx;
+    value["dy"] = projectile.dy;
+    value["telegraphTicks"] = projectile.telegraph_ticks;
+    value["lifetimeTicks"] = projectile.lifetime_ticks;
+    return value;
+}
+
+Json projectiles_json(const std::vector<ProjectileView>& projectiles) {
+    Json array = Json::array();
+    for (const ProjectileView& projectile : projectiles) array.push_back(projectile_json(projectile));
+    return array;
+}
+
+bool same_projectiles(const std::vector<ProjectileView>& left,
+                      const std::vector<ProjectileView>& right) {
+    if (left.size() != right.size()) return false;
+    for (std::size_t index = 0; index < left.size(); ++index) {
+        if (left[index].id != right[index].id || left[index].owner != right[index].owner ||
+            left[index].x != right[index].x || left[index].y != right[index].y ||
+            left[index].dx != right[index].dx || left[index].dy != right[index].dy ||
+            left[index].telegraph_ticks != right[index].telegraph_ticks ||
+            left[index].lifetime_ticks != right[index].lifetime_ticks) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool same_armor(const std::optional<ArmorView>& left, const std::optional<ArmorView>& right) {
     if (left.has_value() != right.has_value()) return false;
     if (!left) return true;
-    return left->item_id == right->item_id && left->definition == right->definition;
+    return left->item_id == right->item_id && left->definition == right->definition &&
+           left->rarity == right->rarity;
+}
+
+bool same_loot(const std::optional<LootView>& left, const std::optional<LootView>& right) {
+    if (left.has_value() != right.has_value()) return false;
+    if (!left) return true;
+    return left->definition == right->definition && left->rarity == right->rarity &&
+           left->characters == right->characters && left->x == right->x && left->y == right->y;
 }
 
 // The character ability is published with its catalogue values; the client never derives them.
@@ -342,9 +403,15 @@ Json snapshot_message(const HostSession& session, const GameView& current, Id re
     message["coins"] = current.coins;
     message["shopOffers"] = shop_offers_json(current.shop_offers);
     message["armor"] = armor_json(current.armor);
+    // Optional: an expedition floor without a drop publishes no loot key at all, which keeps the
+    // older codec fixtures byte-identical and reads as "no drop" on the client.
+    if (current.loot) message["loot"] = loot_json(current.loot);
     message["acquiredPassives"] = acquired_passives_json(current.acquired_passives);
     message["ability"] = ability_json(current.ability);
     message["ticksUntilAbility"] = current.ticks_until_ability;
+    // Optional and omitted while no shot travels, so every earlier v2 fixture stays byte-identical.
+    // A missing key means no live projectile, exactly like the additive older-baseline fields.
+    if (!current.projectiles.empty()) message["projectiles"] = projectiles_json(current.projectiles);
     return message;
 }
 
@@ -407,6 +474,11 @@ Json delta_message(const HostSession& session, const GameView& current, Id revis
     if (!same_armor(base.armor, current.armor)) {
         view["armor"] = armor_json(current.armor);
     }
+    // The drop travels only when it changed; a pickup clears it with an explicit null while the
+    // same delta publishes the equipped item.
+    if (!same_loot(base.loot, current.loot)) {
+        view["loot"] = loot_json(current.loot);
+    }
     // The acquired list is one whole array: a change republishes it, including an empty array
     // that clears the baseline, while an unchanged list is omitted.
     if (!same_acquired_passives(base.acquired_passives, current.acquired_passives)) {
@@ -416,6 +488,11 @@ Json delta_message(const HostSession& session, const GameView& current, Id revis
     // with an explicit null; an omitted field retains the baseline value.
     if (!same_ability(base.ability, current.ability)) {
         view["ability"] = ability_json(current.ability);
+    }
+    // A live shot changes every tick, so it travels as the whole authoritative list; an empty
+    // array clears the baseline when the last shot lands, hits a wall or expires.
+    if (!same_projectiles(base.projectiles, current.projectiles)) {
+        view["projectiles"] = projectiles_json(current.projectiles);
     }
     message["view"] = view.empty() ? Json(nullptr) : view;
     return message;
@@ -511,6 +588,10 @@ std::optional<QueuedCommand> decode_command_message(const Json& message) {
     }
     if (intent_kind == "useAbility") {
         queued.command = UseAbility{};
+        return queued;
+    }
+    if (intent_kind == "pickUpLoot") {
+        queued.command = PickUpLoot{};
         return queued;
     }
     if (intent_kind == "buyOffer") {
@@ -1030,7 +1111,8 @@ void LocalHost::handle_command(Id connection, QueuedCommand command) {
     // unknown kind and the v1 contract stays unchanged.
     if (state.version < kProtocolV2 &&
         (std::holds_alternative<BuyOffer>(command.command) ||
-         std::holds_alternative<UseAbility>(command.command))) {
+         std::holds_alternative<UseAbility>(command.command) ||
+         std::holds_alternative<PickUpLoot>(command.command))) {
         send_error(connection, "invalidMessage");
         return;
     }

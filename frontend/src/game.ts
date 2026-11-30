@@ -2,7 +2,7 @@ import type { Decoded } from "./connection";
 import { applyDelta as mergeSharedDelta } from "./protocol-v2";
 import type {
   Ability, AcquiredPassive, Armor, ClientMessage, Delta, Floor, GameActor, GameEnvelope, GamePhase,
-  GameView, Intent, ShopOffer, Snapshot, Weapon,
+  GameView, Intent, Loot, Projectile, ShopOffer, Snapshot, Weapon,
 } from "./protocol-v2";
 
 
@@ -20,7 +20,8 @@ import type {
 
 export { PROTOCOL_VERSION } from "./protocol-v2";
 export type {
-  Ability, AcquiredPassive, Armor, Floor, GameActor, GamePhase, GameView, ShopOffer, Weapon,
+  Ability, AcquiredPassive, Armor, Floor, GameActor, GamePhase, GameView, Loot, Projectile,
+  ShopOffer, Weapon,
 } from "./protocol-v2";
 
 export type GameSnapshot = Snapshot;
@@ -33,6 +34,7 @@ const LABELS: Readonly<Record<string, string>> = {
   wanderer: "Wanderer",
   sentinel: "Sentinel",
   warden: "Warden",
+  warden_ascendant: "Warden Ascendant",
   "iron-sword": "Iron sword",
   "short-bow": "Short bow",
   bandage: "Bandage",
@@ -40,6 +42,7 @@ const LABELS: Readonly<Record<string, string>> = {
   spiked_vest: "Spiked vest",
   focusing_lens: "Focusing lens",
   ember_staff: "Ember staff",
+  duelist_coat: "Duelist coat",
   sunder: "Sunder",
 };
 
@@ -160,9 +163,25 @@ function decodeShopOffer(value: unknown, path: string): ShopOffer {
 
 function decodeArmor(value: unknown, path: string): Armor {
   const armor = asObject(value, path);
+  const rarity = armor.rarity === undefined || armor.rarity === null
+    ? undefined
+    : asText(armor.rarity, `${path}.rarity`);
   return {
     itemId: asInteger(armor.itemId, `${path}.itemId`, 1),
     definition: asText(armor.definition, `${path}.definition`),
+    ...(rarity === undefined ? {} : { rarity }),
+  };
+}
+
+function decodeLoot(value: unknown, path: string): Loot {
+  const loot = asObject(value, path);
+  return {
+    definition: asText(loot.definition, `${path}.definition`),
+    rarity: asText(loot.rarity, `${path}.rarity`),
+    characters: asArray(loot.characters, `${path}.characters`)
+      .map((entry, index) => asText(entry, `${path}.characters[${index}]`)),
+    x: asInteger(loot.x, `${path}.x`, 0),
+    y: asInteger(loot.y, `${path}.y`, 0),
   };
 }
 
@@ -191,6 +210,33 @@ function decodeAbility(value: unknown, path: string): Ability {
     radius: asInteger(ability.radius, `${path}.radius`, 0),
     cooldownTicks: asInteger(ability.cooldownTicks, `${path}.cooldownTicks`, 0),
   };
+}
+
+/** One live travelling shot. The tile and direction are engine-owned; both small integers are
+ * validated so a malformed message never reaches the renderer.
+ */
+function decodeProjectile(value: unknown, path: string): Projectile {
+  const projectile = asObject(value, path);
+  const direction = (entry: unknown, entryPath: string): number => {
+    const value = asInteger(entry, entryPath, -1);
+    if (value > 1) fail(entryPath, "-1, 0 or 1");
+    return value;
+  };
+  return {
+    id: asInteger(projectile.id, `${path}.id`, 1),
+    owner: asInteger(projectile.owner, `${path}.owner`, 1),
+    x: asInteger(projectile.x, `${path}.x`, 0),
+    y: asInteger(projectile.y, `${path}.y`, 0),
+    dx: direction(projectile.dx, `${path}.dx`),
+    dy: direction(projectile.dy, `${path}.dy`),
+    telegraphTicks: asInteger(projectile.telegraphTicks, `${path}.telegraphTicks`, 0),
+    lifetimeTicks: asInteger(projectile.lifetimeTicks, `${path}.lifetimeTicks`, 0),
+  };
+}
+
+function decodeProjectiles(value: unknown, path: string): Projectile[] {
+  return asArray(value, path)
+    .map((entry, index) => decodeProjectile(entry, `${path}[${index}]`));
 }
 
 /** The economy fields are optional on input: a v1 host publishes neither, so both stay
@@ -252,6 +298,11 @@ function decodeView(message: JsonObject): GameView {
     armor: message.armor === undefined || message.armor === null
       ? null
       : decodeArmor(message.armor, "armor"),
+    // A snapshot without a drop is a floor with nothing to pick up, exactly like an older v2
+    // baseline; a delta keeps the baseline unless it publishes the field.
+    loot: message.loot === undefined || message.loot === null
+      ? null
+      : decodeLoot(message.loot, "loot"),
     // A v1 host and an older v2 snapshot publish no `ability`; both mean no ability and a ready
     // cooldown, which is exactly what the next use request is gated on.
     ability: message.ability === undefined || message.ability === null
@@ -264,6 +315,10 @@ function decodeView(message: JsonObject): GameView {
     acquiredPassives: message.acquiredPassives === undefined || message.acquiredPassives === null
       ? []
       : decodeAcquiredPassives(message.acquiredPassives, "acquiredPassives"),
+    // Missing on v1 and older v2 baselines, both of which have no travelling shots.
+    projectiles: message.projectiles === undefined || message.projectiles === null
+      ? []
+      : decodeProjectiles(message.projectiles, "projectiles"),
   };
 }
 
@@ -306,6 +361,9 @@ function decodeViewDelta(value: unknown): Partial<GameView> {
   }
   const offers = decodeOffers(view.shopOffers, "delta.view.shopOffers");
   if (offers !== undefined) partial.shopOffers = offers;
+  if (view.loot !== undefined) {
+    partial.loot = view.loot === null ? null : decodeLoot(view.loot, "delta.view.loot");
+  }
   if (view.armor !== undefined) {
     // Only an absent key retains the equipped item; an explicit null clears the slot, so the
     // null must survive decoding instead of being folded into "absent".
@@ -325,6 +383,13 @@ function decodeViewDelta(value: unknown): Partial<GameView> {
     partial.acquiredPassives = view.acquiredPassives === null
       ? []
       : decodeAcquiredPassives(view.acquiredPassives, "delta.view.acquiredPassives");
+  }
+  if (view.projectiles !== undefined) {
+    // Same whole-list rule: an omitted key keeps the baseline shots and an empty array clears
+    // them after the last impact, wall collision or expiry.
+    partial.projectiles = view.projectiles === null
+      ? []
+      : decodeProjectiles(view.projectiles, "delta.view.projectiles");
   }
   return partial;
 }
@@ -422,6 +487,17 @@ export function bossOf(view: GameView): GameActor | null {
   return view.entities.find((actor) => actor.boss) ?? null;
 }
 
+/** The distinct boss the five-floor expedition summons after its last floor boss falls. The
+ * engine publishes it with the ordinary `boss` flag, so the shipped definition is the only
+ * extra signal; null before it arrives and for every ordinary floor boss.
+ */
+export const FINAL_ENCOUNTER_DEFINITION = "warden_ascendant";
+
+export function finalEncounterOf(view: GameView): GameActor | null {
+  const boss = bossOf(view);
+  return boss !== null && boss.definition === FINAL_ENCOUNTER_DEFINITION ? boss : null;
+}
+
 export function activeWeaponOf(view: GameView): Weapon | null {
   return view.weapons.find((weapon) => weapon.slot === view.activeWeaponSlot) ?? null;
 }
@@ -439,6 +515,18 @@ export function weaponModifiersOf(weapon: Weapon): readonly string[] | undefined
  */
 export function equippedArmorOf(view: GameView): Armor | null {
   return view.armor ?? null;
+}
+
+/** The floor's uncollected loot drop, or null. An absent field (v1 or an older v2 baseline) and
+ * an explicit null both mean there is nothing to pick up.
+ */
+export function lootOf(view: GameView): Loot | null {
+  return view.loot ?? null;
+}
+
+/** Live travelling shots in the order the engine published them; no shots while absent. */
+export function projectilesOf(view: GameView): readonly Projectile[] {
+  return view.projectiles ?? [];
 }
 
 /** The run's active ability, or null. An absent field (v1 or an older v2 baseline), an explicit

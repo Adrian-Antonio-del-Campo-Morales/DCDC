@@ -68,13 +68,46 @@ export type ShopOffer = { id: string; price: number };
 /** The run's single equipped body item. `itemId` is the run-local item identity, allocated by
  * the engine at purchase and never derived by the client; `definition` is the catalogue id.
  */
-export type Armor = { itemId: number; definition: string };
+export type Armor = {
+  itemId: number;
+  definition: string;
+  /** Catalogue presentation tier (`common` or `rare`). Additive: older payloads omit it. */
+  rarity?: string;
+};
+
+/** The floor's one uncollected loot drop. It has no run-local item identity until it is
+ * collected, at which point `armor` carries the item. `characters` is the catalogue restriction
+ * (empty means every character); the client states the requirement but never decides it.
+ */
+export type Loot = {
+  definition: string;
+  rarity: string;
+  characters: string[];
+  x: number;
+  y: number;
+};
 
 /** One passive item the run acquired. `itemId` is the run-local item identity, allocated by the
  * engine at purchase and never derived by the client; `definition` is the catalogue id. Only
  * acquired items are listed: a character's innate passives are not republished here.
  */
 export type AcquiredPassive = { itemId: number; definition: string };
+
+/** One travelling enemy shot. `x`/`y` are the engine's authoritative tile; `dx`/`dy` is the
+ * fixed cardinal direction chosen at fire time. `telegraphTicks` is the visible wind-up still
+ * to spend, and `lifetimeTicks` is the finite number of moves left. The client draws the shot
+ * where it is published and never integrates or advances it.
+ */
+export type Projectile = {
+  id: number;
+  owner: number;
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+  telegraphTicks: number;
+  lifetimeTicks: number;
+};
 
 /** The run's one active ability. `definition`, `damage`, `radius` (Manhattan tiles) and
  * `cooldownTicks` are catalogue values published by the engine; the client never computes,
@@ -106,6 +139,10 @@ export type GameView = {
    * the baseline item; an explicit null in a delta clears the slot.
    */
   armor?: Armor | null;
+  /** The floor's uncollected drop. Absent means no drop; a delta omits it when unchanged and
+   * publishes an explicit null when the pickup removed it.
+   */
+  loot?: Loot | null;
   /** Active ability, or null when the player has none. Absent on a v1 host or an older v2
    * baseline and null when the run's character declares no ability. A delta omits the field
    * when it did not change, so an omitted `ability` retains the baseline; an explicit null in a
@@ -120,6 +157,12 @@ export type GameView = {
   acquiredPassives?: AcquiredPassive[];
   /** Ticks left before the ability is usable again; `0` means ready. Absent reads as 0. */
   ticksUntilAbility?: number;
+  /** Live travelling shots in ascending id order. A v1 host and an older v2 baseline omit the
+   * field, which reads as no shots. In a delta an omitted field retains the baseline list and a
+   * published array is complete, so an empty array clears the last shot. The client renders
+   * these authoritative positions on Canvas.
+   */
+  projectiles?: Projectile[];
 };
 
 /** Fields every server message repeats, so a stale message is recognisable on its own. */
@@ -162,6 +205,7 @@ export type Intent =
   | { kind: "attack"; dx: number; dy: number }
   | { kind: "selectWeapon"; slot: number }
   | { kind: "buyOffer"; offer: string }
+  | { kind: "pickUpLoot" }
   | { kind: "useAbility" }
   | { kind: "advanceFloor" }
   | { kind: "returnToSelection" };

@@ -65,6 +65,7 @@ public:
         read_abilities(catalogue);
         read_upgrades(catalogue);
         read_actors(catalogue);
+        validate_armor_characters(catalogue);
 
         return catalogue;
     }
@@ -373,16 +374,39 @@ private:
             const std::string where = "armor[" + std::to_string(index) + "]";
             const Json& item = armor->at(index);
             if (!item.is_object()) fail(where, "expected an armor object");
-            reject_unknown_fields(item, where, {"id", "modifiers"});
+            reject_unknown_fields(item, where, {"id", "modifiers", "rarity", "characters"});
 
             ArmorDefinition definition;
             definition.id = read_identifier(item, where);
+            // Optional presentation tier. Only the two shipped tiers are accepted, and the
+            // default keeps catalogues written before rarity was published valid.
+            definition.rarity = read_optional_identifier(item, "rarity", where);
+            if (definition.rarity.empty()) definition.rarity = "common";
+            if (definition.rarity != "common" && definition.rarity != "rare") {
+                fail(where + ".rarity", "expected 'common' or 'rare'");
+            }
+            // Optional character restriction; resolved against the actors after they are read.
+            definition.characters = read_string_array(item, "characters", where, 2, false);
             definition.modifiers = read_modifier_references(item, where, catalogue);
 
             if (catalogue.armor.find(definition.id) != catalogue.armor.end()) {
                 fail(where + ".id", "duplicate armor definition '" + definition.id + "'");
             }
             catalogue.armor.emplace(definition.id, definition);
+        }
+    }
+
+    // A body item may restrict itself to named player characters. The restriction is load-time
+    // content: an unknown or non-player reference is a catalogue error, not a silent no-op.
+    void validate_armor_characters(const Catalogue& catalogue) const {
+        for (const auto& entry : catalogue.armor) {
+            for (const std::string& character : entry.second.characters) {
+                const auto actor = catalogue.actors.find(character);
+                if (actor == catalogue.actors.end() || actor->second.kind != ActorKind::player) {
+                    fail("armor", "armor '" + entry.first + "' restricts unknown player character '" +
+                                      character + "'");
+                }
+            }
         }
     }
 
@@ -454,7 +478,7 @@ private:
             } else {
                 reject_unknown_fields(item, where,
                                       {"id", "kind", "initial_hp", "attack_damage", "attack_range",
-                                       "attack_cooldown_ticks", "triggers", "modifiers"});
+                                       "attack_cooldown_ticks", "projectile", "triggers", "modifiers"});
             }
 
             actor.initial_hp = read_integer(item, "initial_hp", where, 1, 100000);
@@ -487,6 +511,21 @@ private:
                 actor.attack_damage = read_integer(item, "attack_damage", where, 1, 100);
                 actor.attack_range = read_integer(item, "attack_range", where, 1, 24);
                 actor.attack_cooldown_ticks = static_cast<unsigned>(read_integer(item, "attack_cooldown_ticks", where, 1, 600));
+                // Optional travelling shot. Its damage is the actor's own attack_damage, so the
+                // catalogue keeps one damage value; this block only times the shot.
+                const auto projectile = item.find("projectile");
+                if (projectile != item.end()) {
+                    const std::string behavior_where = where + ".projectile";
+                    if (!projectile->is_object()) fail(behavior_where, "expected an object");
+                    reject_unknown_fields(*projectile, behavior_where,
+                                          {"telegraph_ticks", "lifetime_ticks"});
+                    ProjectileDefinition behavior;
+                    behavior.telegraph_ticks = static_cast<unsigned>(read_integer(
+                        *projectile, "telegraph_ticks", behavior_where, 0, 600));
+                    behavior.lifetime_ticks = static_cast<unsigned>(read_integer(
+                        *projectile, "lifetime_ticks", behavior_where, 1, 600));
+                    actor.projectile = behavior;
+                }
             }
 
             // Effect instances this actor installs when it enters the world. A player keeps its

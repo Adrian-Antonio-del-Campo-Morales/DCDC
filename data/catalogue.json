@@ -30,6 +30,12 @@
       "event": "defeat_taken",
       "target": "event_source",
       "damage": 2
+    },
+    {
+      "id": "void_retort",
+      "event": "hit_taken",
+      "target": "event_source",
+      "damage": 1
     }
   ],
   "weapons": [
@@ -81,8 +87,19 @@
   "armor": [
     {
       "id": "spiked_vest",
+      "rarity": "common",
       "modifiers": [
         "spiked_plate"
+      ]
+    },
+    {
+      "id": "duelist_coat",
+      "rarity": "rare",
+      "characters": [
+        "wanderer"
+      ],
+      "modifiers": [
+        "blade_focus"
       ]
     }
   ],
@@ -147,12 +164,35 @@
       "attack_cooldown_ticks": 120
     },
     {
+      "id": "slinger",
+      "kind": "enemy",
+      "initial_hp": 4,
+      "attack_damage": 1,
+      "attack_range": 4,
+      "attack_cooldown_ticks": 150,
+      "projectile": {
+        "telegraph_ticks": 30,
+        "lifetime_ticks": 8
+      }
+    },
+    {
       "id": "warden",
       "kind": "enemy",
       "initial_hp": 16,
       "attack_damage": 2,
       "attack_range": 1,
       "attack_cooldown_ticks": 45
+    },
+    {
+      "id": "warden_ascendant",
+      "kind": "enemy",
+      "initial_hp": 14,
+      "attack_damage": 1,
+      "attack_range": 2,
+      "attack_cooldown_ticks": 120,
+      "triggers": [
+        "void_retort"
+      ]
     }
   ]
 }

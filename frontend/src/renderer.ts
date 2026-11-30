@@ -1,4 +1,4 @@
-import type { GameActor, GameSnapshot } from "./game";
+import type { GameActor, GameSnapshot, Projectile } from "./game";
 import { labelFor, playerOf } from "./game";
 
 /** Isometric canvas dimensions in CSS pixels. A tile is a 2:1 diamond. */
@@ -23,6 +23,10 @@ const ENEMY_COLOR = "#ff7a6b";
 const BOSS_COLOR = "#f2c14e";
 const EXIT_OPEN = "#3fd8b0";
 const EXIT_CLOSED = "#5d6a78";
+const LOOT_COMMON = "#e4d7a7";
+const LOOT_RARE = "#c9a6ff";
+const PROJECTILE_COLOR = "#ff5ce1";
+const PROJECTILE_TELEGRAPH = "rgba(255, 92, 225, 0.45)";
 const SHADOW_COLOR = "rgba(0, 0, 0, 0.35)";
 const TEXT_COLOR = "#dbe7f3";
 const MUTED_COLOR = "#8194ab";
@@ -177,6 +181,70 @@ function drawWall(ctx: CanvasRenderingContext2D, center: Point): void {
   ctx.strokeStyle = FLOOR_EDGE;
   ctx.lineWidth = 1;
   ctx.stroke();
+}
+
+/** The floor's one drop: a small diamond whose colour is the published rarity tier. The
+ *  renderer never picks a tier itself; it only paints the string the engine sent.
+ */
+function drawLoot(ctx: CanvasRenderingContext2D, center: Point, rarity: string): void {
+  const color = rarity === "rare" ? LOOT_RARE : LOOT_COMMON;
+  ctx.save();
+  diamondPath(ctx, center, TILE_WIDTH * 0.5, TILE_HEIGHT * 0.5);
+  ctx.globalAlpha = 0.18;
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.restore();
+  diamondPath(ctx, center, TILE_WIDTH * 0.38, TILE_HEIGHT * 0.38);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  diamondPath(ctx, { x: center.x, y: center.y - 10 }, TILE_WIDTH * 0.2, TILE_HEIGHT * 0.2);
+  ctx.fillStyle = color;
+  ctx.fill();
+}
+
+// One travelling enemy shot. The position is the engine's tile, so the renderer never
+// integrates motion. A telegraphed shot draws its aim line and a ring during the wind-up; once
+// moving it becomes a small bright bolt with a short trail.
+function drawProjectile(ctx: CanvasRenderingContext2D, center: Point, projectile: Projectile): void {
+  const telegraphing = projectile.telegraphTicks > 0;
+  if (telegraphing) {
+    const end = {
+      x: center.x + ((projectile.dx - projectile.dy) * TILE_WIDTH / 2) * 3,
+      y: center.y + ((projectile.dx + projectile.dy) * TILE_HEIGHT / 2) * 3,
+    };
+    ctx.save();
+    ctx.setLineDash([4, 5]);
+    ctx.strokeStyle = PROJECTILE_TELEGRAPH;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(center.x, center.y);
+    ctx.lineTo(end.x, end.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.arc(center.x, center.y, 9, 0, Math.PI * 2);
+    ctx.strokeStyle = PROJECTILE_TELEGRAPH;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // A short trail opposite the fixed direction makes the travel legible without predicting it.
+  ctx.beginPath();
+  ctx.moveTo(center.x - projectile.dx * 12, center.y - projectile.dy * 8);
+  ctx.lineTo(center.x, center.y);
+  ctx.strokeStyle = PROJECTILE_TELEGRAPH;
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  ctx.save();
+  ctx.shadowColor = PROJECTILE_COLOR;
+  ctx.shadowBlur = 10;
+  ctx.beginPath();
+  ctx.arc(center.x, center.y, telegraphing ? 4 : 5, 0, Math.PI * 2);
+  ctx.fillStyle = PROJECTILE_COLOR;
+  ctx.fill();
+  ctx.restore();
 }
 
 function drawExit(ctx: CanvasRenderingContext2D, center: Point, open: boolean): void {
@@ -362,6 +430,19 @@ export function drawWorld(ctx: CanvasRenderingContext2D, views: readonly GameSna
     }
   }
 
+  if (latest.loot) {
+    const drop = latest.loot;
+    const anchor = tileCenter(drop.x, drop.y);
+    if (visible(anchor)) {
+      standing.push({
+        depth: drop.x + drop.y + 0.45,
+        order: 1,
+        id: 0,
+        paint: () => drawLoot(ctx, { x: offset.x + anchor.x, y: offset.y + anchor.y }, drop.rarity),
+      });
+    }
+  }
+
   for (const actor of actors) {
     const anchor = tileCenter(actor.x, actor.y);
     if (!visible(anchor)) continue;
@@ -372,6 +453,18 @@ export function drawWorld(ctx: CanvasRenderingContext2D, views: readonly GameSna
       order: 2,
       id: actor.id,
       paint: () => drawActor(ctx, { actor, center }, isPlayer, actor.boss === true),
+    });
+  }
+
+  // Shots draw above actors on the same tile, so a telegraph is never hidden by its shooter.
+  for (const projectile of latest.projectiles ?? []) {
+    const anchor = tileCenter(projectile.x, projectile.y);
+    if (!visible(anchor)) continue;
+    standing.push({
+      depth: projectile.x + projectile.y + 0.55,
+      order: 3,
+      id: projectile.id,
+      paint: () => drawProjectile(ctx, { x: offset.x + anchor.x, y: offset.y + anchor.y }, projectile),
     });
   }
 

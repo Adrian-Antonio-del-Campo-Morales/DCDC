@@ -2,8 +2,8 @@
 
 TypeScript client for DCDC. It plays the expedition (selection, exploration,
 combat, weapon switching, coins, the inter-floor shop, the floor boss, the exit, victory and
-defeat) and still speaks the v1 first-slice contract when pointed at the older fixture-only
-host.
+defeat) over protocol v2. It uses the v1 first-slice contract with the native host's fixed-floor
+fixture.
 
 The canvas draws only what the server publishes. The keyboard never moves the player locally:
 it sends intents and every position, health value, death and weapon change arrives in a
@@ -33,6 +33,7 @@ playable in a browser without building the native host. Point the page elsewhere
 | `Space` or `J` | Attack in the direction the player last moved (the facing direction). |
 | `1` / `2` | Select the weapon in that slot; `Q` cycles through the loadout. |
 | `E` | Use the active ability. The server publishes whether one exists and whether it is ready. |
+| `G` | Pick up the floor's drop while standing on it. The engine still decides reach, the character restriction and duplicates. |
 | `Enter` or `F` | Use the exit, which turns from `SEALED` to `EXIT` once the floor is cleared. |
 | Click, or focus an offer with `Tab` and press `Enter`/`Space` | Buy a shop offer once the floor boss has opened the shop. |
 | `Play again` | After victory or defeat, return to character selection for a fresh run. |
@@ -52,6 +53,12 @@ offer: buying `spiked_vest` for 6 coins installs it as the run's single body ite
 offer for the rest of the run, and the engine adds its one damage through its existing modifier
 path. The HUD's `Body armor` row reads the published item, so it shows `None` until the engine
 reports the purchase.
+
+Floor one also publishes one seeded drop, `duelist_coat`, separate from the shop. The `Loot`
+block names it, its published `rarity` and the catalogue's character requirement, and its button
+or `G` sends `pickUpLoot` only while the player stands on the tile; the engine decides the rest.
+An accepted pickup equips the item, allocates its identity and replaces the body slot, and the
+drop leaves the panel. The `Body armor` row also shows the tier supplied with the equipped item.
 
 The weapon offer `ashen_edge` costs 6 coins and replaces the weapon in the active slot with one
 rolled modifier. The shop says only that the modifier is randomly one of two; the roll happens
@@ -129,11 +136,18 @@ Run from `frontend/`:
   when the whole array did not change and retains the baseline; a published array is the complete
   list, so an empty array clears the HUD. The block is hidden when the host publishes no v2
   loadout or economy at all.
-- The body armor is server-driven too. `armor` is `{ itemId, definition }` or null, where
+- The body armor is server-driven too. `armor` is `{ itemId, definition, rarity? }` or null, where
   `itemId` is the engine's run-local item identity; the HUD shows the published definition rather
   than assuming an equip. A v1 host and an older v2 snapshot/delta omit the field and read as
   unarmored, a delta that omits it retains the equipped item, and an explicit null alone clears
-  it (this slice has no unequip, so the engine only publishes null before a purchase).
+  it (this slice has no unequip, so the engine only publishes null before a purchase). The
+  optional `rarity` is the catalogue tier and is left blank when an older payload omits it.
+- The floor drop is server-driven as well. `loot` is
+  `{ definition, rarity, characters, x, y }` or absent, and carries no item identity. The panel
+  states the requirement and enables its request only from the published tile; `pickUpLoot`
+  installs the item and clears the drop through the same authoritative delta path. A snapshot
+  without the key and a delta that omits it both mean the same drop remains (or none exists),
+  while an explicit null clears it.
 - The active ability is published state too. `ability` is
   `{ definition, damage, radius, cooldownTicks }` or null, and `ticksUntilAbility` is the
   server's remaining cooldown. A v1 host and an older v2 baseline omit both and read as no
@@ -173,10 +187,11 @@ afterwards, the `openGame` and `selectWanderer` opening steps, and the `snapshot
 decoders that run a payload through `decodeGameMessage` and unwrap it for the assertions.
 Because the peer is a fixture, the unit checks that need no socket never start one.
 
-`tests/game.spec.ts` keeps the eight first-slice checks: message validation, one resync on a
+`tests/game.spec.ts` keeps the first-slice checks: message validation, one resync on a
 mismatch, the isometric projection, character selection and floor drawing, movement that only
 follows published positions, stale-delta recovery, held-key release on blur, and reconnection
-that keeps the run and discards old input. The two unit checks replay the frozen v1 messages of
+that keeps the run and discards old input. It also carries the focused travelling-projectile
+wire check: a v2 snapshot publishes one shot and the Canvas paints its engine-owned tile. The two unit checks replay the frozen v1 messages of
 `contracts/first-slice.json` through the decoder and client state the page actually runs, which
 is also the path the v1 fallback takes.
 
@@ -195,6 +210,9 @@ is also the path the v1 fallback takes.
 - The body armor offer shows the published price and effect, is bought with `Space` from the
   existing generic keyboard flow, and its HUD row survives a delta that omits `armor`, an
   explicit-null clear and a reconnect on the same run.
+- The seeded drop route reads `loot` from the wire, walks to its tile, presses `G` and checks
+  the authoritative `duelist_coat` item, its `rare` tier, the character requirement shown before
+  the pickup and the cleared drop afterwards.
 - The passive offer: `Focusing lens` is listed and described before its purchase, a focused
   offer sends one `buyOffer`, and the authoritative delta supplies the acquired item with the
   engine's identity while the offer is withdrawn and the balance drops. The HUD row, the
@@ -289,17 +307,17 @@ missing binary is obvious instead of a 30-second timeout.
 ## Expedition integration test
 
 Run `npm run test:expedition` after building the native host. It launches its own processes and
-covers ten routes once each (retries 0): both generated floors played with keyboard input to
+covers ten routes (the recorded runs use retries 0): both generated floors played with keyboard input to
 victory, a return to selection and a second run; coins earned from defeats, the floor-one shop,
 a sharpen purchase, and the extra point of damage on the next weapon hit; the floor-one hit echo
 carried to floor two; five configured floors with `--profile` and the real shop to a victory that
 strengthens the next run, with the first publication of every floor sampled for its published
 roster (sentinel only on floors 1-2, an archer on floors 3-5); the body armor purchased, carried and reset; the character's `sunder`
 ability at its published 2 damage against a blade control, its cooldown blocking further
-requests, the countdown surviving a reconnect, and the floor change and new run clearing it,
-beside `vanguard` publishing none; and a `--profile` victory that unlocks `vanguard` and
+requests, the countdown surviving a reconnect, and the floor change and new run clearing it;
+and a `--profile` victory that unlocks `vanguard` and
 survives a host restart, where the next run selects vanguard at 14 HP with a single blade, no
-passive and a 4-damage first hit; and the rolled weapon `ashen_edge`, where a 5-damage blade
+passive, a 4-damage blade hit, and a 5-damage `cleave` with a published cooldown; and the rolled weapon `ashen_edge`, where a 5-damage blade
 control is followed by the 6-coin purchase, the engine's own `itemId` and one pool modifier in
 the active slot while the wand keeps item 2, a reconnect and floor change that keep the item and
 roll, one floor-two hit of 7 (`whetted_edge`) or 9 (`blade_focus`) with no other bonus bought,

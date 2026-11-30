@@ -8,6 +8,7 @@
 #include "dungeon.hpp"
 #include "metaprogression.hpp"
 #include "movement.hpp"
+#include "projectiles.hpp"
 #include "run.hpp"
 #include "simulation.hpp"
 #include "test_arena.hpp"
@@ -183,7 +184,7 @@ std::string expect_catalogue_error(const std::string& directory, bool& threw) {
 
 void test_catalogue() {
     const dcdc::Catalogue catalogue = dcdc::load_catalogue(g_content_directory);
-    CHECK_EQ(catalogue.actors.size(), static_cast<std::size_t>(5));
+    CHECK_EQ(catalogue.actors.size(), static_cast<std::size_t>(7));
     CHECK_EQ(catalogue.weapons.size(), static_cast<std::size_t>(4));
     // The magic weapon: range cast along the ranged geometry, its own 24-tick cadence and no
     // roll pool, so the shop purchase can never reroll it.
@@ -262,6 +263,24 @@ void test_catalogue() {
         CHECK_EQ(cleave->second.cooldown_ticks, 240u);
     }
 
+    // Two body armors and the two visible tiers: the common shop vest and the rare loot coat,
+    // which restricts itself to the wanderer and carries the shared 3/2 modifier.
+    CHECK_EQ(catalogue.armor.size(), static_cast<std::size_t>(2));
+    const auto spiked_vest = catalogue.armor.find("spiked_vest");
+    CHECK(spiked_vest != catalogue.armor.end());
+    if (spiked_vest != catalogue.armor.end()) {
+        CHECK_EQ(spiked_vest->second.rarity, std::string("common"));
+        CHECK(spiked_vest->second.characters.empty());
+        CHECK(spiked_vest->second.modifiers == std::vector<std::string>{"spiked_plate"});
+    }
+    const auto duelist_coat = catalogue.armor.find("duelist_coat");
+    CHECK(duelist_coat != catalogue.armor.end());
+    if (duelist_coat != catalogue.armor.end()) {
+        CHECK_EQ(duelist_coat->second.rarity, std::string("rare"));
+        CHECK(duelist_coat->second.characters == std::vector<std::string>{"wanderer"});
+        CHECK(duelist_coat->second.modifiers == std::vector<std::string>{"blade_focus"});
+    }
+
     const auto vigor = catalogue.upgrades.find("vigor");
     CHECK(vigor != catalogue.upgrades.end());
     if (vigor != catalogue.upgrades.end()) CHECK_EQ(vigor->second.damage_bonus_per_level, 1);
@@ -302,6 +321,23 @@ void test_catalogue() {
         CHECK_EQ(sentinel->second.attack_range, 1);
     }
 
+    // The travelling-shot enemy: an ordinary enemy whose bolt keeps its attack damage, spends a
+    // visible telegraph, then travels and expires on its own timer.
+    const auto slinger = catalogue.actors.find("slinger");
+    CHECK(slinger != catalogue.actors.end());
+    if (slinger != catalogue.actors.end()) {
+        CHECK(slinger->second.kind == dcdc::ActorKind::enemy);
+        CHECK_EQ(slinger->second.initial_hp, 4);
+        CHECK_EQ(slinger->second.attack_damage, 1);
+        CHECK_EQ(slinger->second.attack_range, 4);
+        CHECK_EQ(slinger->second.attack_cooldown_ticks, 150u);
+        CHECK(slinger->second.projectile.has_value());
+        if (slinger->second.projectile) {
+            CHECK_EQ(slinger->second.projectile->telegraph_ticks, 30u);
+            CHECK_EQ(slinger->second.projectile->lifetime_ticks, 8u);
+        }
+    }
+
     // The second regular enemy: one damage, four tiles of reach and a long cadence.
     const auto archer = catalogue.actors.find("archer");
     CHECK(archer != catalogue.actors.end());
@@ -319,6 +355,27 @@ void test_catalogue() {
     if (warden != catalogue.actors.end()) {
         CHECK(warden->second.kind == dcdc::ActorKind::enemy);
         CHECK_EQ(warden->second.initial_hp, 16);
+    }
+
+    // The five-floor expedition's final encounter is ordinary content: its own enemy
+    // definition, which reaches one tile further than the warden, and its retaliating trigger.
+    const auto ascendant = catalogue.actors.find("warden_ascendant");
+    CHECK(ascendant != catalogue.actors.end());
+    if (ascendant != catalogue.actors.end()) {
+        CHECK(ascendant->second.kind == dcdc::ActorKind::enemy);
+        CHECK_EQ(ascendant->second.initial_hp, 14);
+        CHECK_EQ(ascendant->second.attack_range, 2);
+        CHECK_EQ(ascendant->second.triggers.size(), static_cast<std::size_t>(1));
+        if (!ascendant->second.triggers.empty()) {
+            CHECK_EQ(ascendant->second.triggers.front(), std::string("void_retort"));
+        }
+    }
+    const dcdc::TriggerDefinition* retort = dcdc::find_trigger(catalogue, "void_retort");
+    CHECK(retort != nullptr);
+    if (retort != nullptr) {
+        CHECK(retort->event == dcdc::TriggerEvent::hit_taken);
+        CHECK(retort->target == dcdc::EffectTarget::event_source);
+        CHECK_EQ(retort->damage, 1);
     }
 }
 
@@ -700,6 +757,24 @@ void test_invalid_catalogue_is_rejected() {
     const std::string armor_bounds = expect_catalogue_error(directory, threw);
     CHECK(threw);
     CHECK(armor_bounds.find("at most 8") != std::string::npos);
+
+    // A rarity is one of the two published tiers.
+    write_text(path, "{" + blade +
+                         "\"armor\":[{\"id\":\"spiked_vest\",\"rarity\":\"legendary\"}],"
+                         "\"actors\":" + valid_actor + "}");
+    threw = false;
+    const std::string unknown_rarity = expect_catalogue_error(directory, threw);
+    CHECK(threw);
+    CHECK(unknown_rarity.find("common") != std::string::npos);
+
+    // A character restriction names a defined player character, not an unknown id.
+    write_text(path, "{" + blade +
+                         "\"armor\":[{\"id\":\"spiked_vest\",\"characters\":[\"missing_hero\"]}],"
+                         "\"actors\":" + valid_actor + "}");
+    threw = false;
+    const std::string unknown_armor_character = expect_catalogue_error(directory, threw);
+    CHECK(threw);
+    CHECK(unknown_armor_character.find("missing_hero") != std::string::npos);
 
     // A weapon roll pool is resolved, bounded and duplicate-free.
     write_text(path, std::string("{\"weapons\":[{\"id\":\"ashen_edge\",\"kind\":\"melee\","
@@ -1736,6 +1811,158 @@ void test_spiked_vest_identities_are_stable() {
 // The passive is a real shop purchase: one per run, appended with a run-local item identity
 // and its 3/2 modifier installed once. Every weapon kind sees it while the fixed ability keeps
 // exactly its catalogue damage.
+// --- Loot drop and the second body armor ---------------------------------------------
+
+// The seeded drop: one rare body item placed on a reachable free tile, reproducible from the
+// run seed, with the catalogue restriction published beside it and no item identity allocated.
+void test_loot_drop_is_seeded_and_published() {
+    const dcdc::Catalogue catalogue = dcdc::load_catalogue(g_content_directory);
+    const dcdc::Floor floor = make_arena({"#######", "#.....#", "#######"}, {1, 1}, {5, 1}, {});
+    auto place = [&catalogue, &floor](std::uint64_t seed) {
+        return dcdc::start_run(1, seed, catalogue.actors.at("wanderer"), catalogue, floor, 2);
+    };
+
+    const dcdc::Run first = place(9);
+    const dcdc::Run again = place(9);
+    CHECK(first.loot.has_value());
+    CHECK(again.loot.has_value());
+    if (!first.loot || !again.loot) return;
+    CHECK_EQ(first.loot->definition, std::string("duelist_coat"));
+    CHECK_EQ(first.loot->rarity, std::string("rare"));
+    CHECK(first.loot->characters == std::vector<std::string>{"wanderer"});
+    CHECK_EQ(first.loot->tile.x, again.loot->tile.x);
+    CHECK_EQ(first.loot->tile.y, again.loot->tile.y);
+    CHECK(!dcdc::same_tile(first.loot->tile, floor.entry));
+    CHECK(!dcdc::same_tile(first.loot->tile, floor.boss));
+    CHECK(!dcdc::is_solid(floor.grid, first.loot->tile));
+    CHECK_EQ(first.next_item_id, 3u); // the drop has no item identity until it is collected
+
+    // The tile is the seeded draw: across seeds the candidate list selects different tiles.
+    std::set<std::string> tiles;
+    for (std::uint64_t seed = 1; seed <= 12; ++seed) {
+        const dcdc::Run run = place(seed);
+        if (run.loot) {
+            tiles.insert(std::to_string(run.loot->tile.x) + "," + std::to_string(run.loot->tile.y));
+        }
+    }
+    CHECK(tiles.size() > 1);
+}
+
+// A drop is collected only while the player stands on it; the pickup allocates its item identity,
+// equips the rare body item and publishes both the empty drop and the armor.
+void test_loot_pickup_uses_the_armor_path() {
+    const std::vector<dcdc::Floor> floors{make_arena({"#####", "#...#", "#####"}, {1, 1}, {3, 1}, {})};
+    const auto simulation = arena_simulation(floors);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+
+    const dcdc::GameView opened = simulation->view();
+    CHECK(opened.loot.has_value());
+    if (!opened.loot) return;
+    CHECK_EQ(opened.loot->definition, std::string("duelist_coat"));
+    CHECK_EQ(opened.loot->rarity, std::string("rare"));
+    CHECK_EQ(opened.loot->x, 2);
+    CHECK_EQ(opened.loot->y, 1);
+    CHECK(!opened.armor);
+
+    // Off the drop: the command is consumed but changes nothing.
+    simulation->step({dcdc::PickUpLoot{}});
+    CHECK(!simulation->view().armor);
+    CHECK(simulation->view().loot.has_value());
+
+    simulation->step({dcdc::SetMovement{1, 0}});
+    advance(*simulation, 5); // one movement step: tick 6 lands on (2,1)
+    CHECK_PLAYER_AT(simulation->view(), 2, 1);
+    simulation->step({dcdc::PickUpLoot{}});
+
+    const dcdc::GameView picked = simulation->view();
+    CHECK(!picked.loot);
+    CHECK(picked.armor.has_value());
+    if (picked.armor) {
+        CHECK_EQ(picked.armor->item_id, 3u);
+        CHECK_EQ(picked.armor->definition, std::string("duelist_coat"));
+        CHECK_EQ(picked.armor->rarity, std::string("rare"));
+    }
+    // Duplicate pickup: nothing is left to collect and a second request changes nothing.
+    simulation->step({dcdc::PickUpLoot{}});
+    CHECK(!simulation->view().loot);
+}
+
+// The engine enforces the catalogue restriction: a vanguard on the drop is refused, keeps the
+// vest it already wears and leaves the drop in the world with no item ID allocated.
+void test_loot_restriction_refuses_without_loss() {
+    const dcdc::Catalogue catalogue = dcdc::load_catalogue(g_content_directory);
+    const dcdc::Floor floor = make_arena({"#####", "#...#", "#####"}, {1, 1}, {3, 1}, {});
+    dcdc::Run run = dcdc::start_run(1, 1, catalogue.actors.at("vanguard"), catalogue, floor, 2);
+    CHECK(run.loot.has_value());
+    if (!run.loot) return;
+
+    dcdc::Item vest;
+    vest.id = 90;
+    vest.definition = "spiked_vest";
+    vest.modifiers = {"spiked_plate"};
+    CHECK(dcdc::equip_or_replace_armor(run.loadout, std::move(vest)));
+
+    run.world.entities.at(run.player_id).position = run.loot->tile;
+    const dcdc::Id next_item = run.next_item_id;
+    CHECK(!dcdc::collect_loot(run, catalogue));
+    CHECK(run.loot.has_value());
+    CHECK_EQ(run.next_item_id, next_item);
+    CHECK(run.loadout.armor.has_value());
+    if (run.loadout.armor) CHECK_EQ(run.loadout.armor->definition, std::string("spiked_vest"));
+}
+
+// The loot path's one equipment choice: a collected coat replaces the bought common vest, the old
+// item and its instances leave, and the rare 3/2 multiplier is part of the next floor's hit.
+void test_loot_replaces_the_body_item_and_applies_on_the_next_floor() {
+    const std::vector<dcdc::Floor> floors{
+        make_arena({"#######", "#.....#", "#######"}, {1, 1}, {5, 1},
+                   {dcdc::Spawn{"sentinel", {2, 1}}, dcdc::Spawn{"warden", {3, 1}, true}}),
+        make_arena({"#####", "#...#", "#####"}, {1, 1}, {3, 1},
+                   {dcdc::Spawn{"warden", {2, 1}, true}})};
+    {
+        const auto control = arena_simulation(floors);
+        control->step({dcdc::SelectCharacter{"wanderer"}});
+        clear_boss_floor(*control);
+        control->step({dcdc::AdvanceFloor{}});
+        control->step({dcdc::AttackAt{1, 0}});
+        CHECK_EQ(boss_hp(control->view()), 11); // blade 3 + keen_edge 2
+    }
+
+    const auto simulation = arena_simulation(floors);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    clear_boss_floor(*simulation);
+    CHECK_EQ(simulation->view().coins, 7u);
+    simulation->step({dcdc::BuyOffer{"spiked_vest"}});
+    CHECK(simulation->view().armor.has_value());
+    if (simulation->view().armor) CHECK_EQ(simulation->view().armor->item_id, 3u);
+
+    // The boss blocks the only approach; after it falls, walk to the drop at (4,1).
+    simulation->step({dcdc::SetMovement{1, 0}});
+    for (int tick = 0; tick < 36; ++tick) {
+        simulation->step({});
+        const dcdc::GameView view = simulation->view();
+        const dcdc::ActorView* player = view.player_id ? find_actor(view, *view.player_id) : nullptr;
+        if (player && view.loot && player->x == view.loot->x && player->y == view.loot->y) break;
+    }
+    simulation->step({dcdc::PickUpLoot{}});
+
+    const dcdc::GameView picked = simulation->view();
+    CHECK(!picked.loot);
+    CHECK(picked.armor.has_value());
+    if (picked.armor) {
+        CHECK_EQ(picked.armor->item_id, 4u); // after blade 1, wand 2 and the vest 3
+        CHECK_EQ(picked.armor->definition, std::string("duelist_coat"));
+        CHECK_EQ(picked.armor->rarity, std::string("rare"));
+    }
+
+    simulation->step({dcdc::AdvanceFloor{}});
+    CHECK_EQ(simulation->view().floor_id.value_or(0), dcdc::Id{2});
+    CHECK(!simulation->view().loot); // the drop belongs to floor one
+    simulation->step({dcdc::AttackAt{1, 0}});
+    // blade 3 + keen_edge 2 = 5, then the coat's 3/2 makes 7; the replaced vest's +1 is gone.
+    CHECK_EQ(boss_hp(simulation->view()), 9);
+}
+
 void test_focusing_lens_is_bought_once_and_carries_across_floors() {
     // Control: no purchase. Blade 3 + keen_edge 2 removes five from the second-floor warden.
     {
@@ -2874,7 +3101,11 @@ bool drive_expedition(std::uint64_t seed, std::size_t& ticks_used,
             ticks_used = tick;
             return true;
         }
-        if (view.phase == dcdc::Phase::defeat || !view.floor || !view.player_id) return false;
+        if (view.phase == dcdc::Phase::defeat || !view.floor || !view.player_id) {
+            std::cerr << "generated expedition: lost on floor " << view.floor_id.value_or(0)
+                      << " with health " << view.player_health << " at tick " << tick << "\n";
+            return false;
+        }
 
         const dcdc::ActorView* player = find_actor(view, *view.player_id);
         if (player == nullptr) return false;
@@ -2955,6 +3186,7 @@ void test_generated_five_floor_expedition_completes() {
               << ticks << " ticks\n";
 }
 
+
 // --- Permanent profile integration -----------------------------------------------
 
 dcdc::SimulationConfig profile_config(std::uint64_t seed) {
@@ -2994,12 +3226,35 @@ std::vector<dcdc::Floor> weapon_arena() {
             make_arena(rows, {1, 1}, {3, 1}, {dcdc::Spawn{"warden", dcdc::Tile{2, 1}, true}})};
 }
 
-// Attack the adjacent boss of the current floor until it dies or the run ends.
+// Attack the floor's live boss until it dies or the run ends, clearing any adjacent enemy and
+// walking to the boss when it is not yet in reach. One call therefore also carries a five-floor
+// run through the final encounter the floor boss summons, which arrives on the floor boss tile
+// rather than beside the player.
 void clear_boss_floor(dcdc::Simulation& simulation) {
-    for (int tick = 0; tick < 400; ++tick) {
+    for (int tick = 0; tick < 4000; ++tick) {
         const dcdc::GameView view = simulation.view();
         if (view.phase != dcdc::Phase::running || view.exit_available) return;
-        simulation.step({dcdc::AttackAt{1, 0}});
+        if (!view.floor || !view.player_id) return;
+        const dcdc::ActorView* player = find_actor(view, *view.player_id);
+        if (player == nullptr) return;
+        const dcdc::ActorView* adjacent = nullptr;
+        for (const dcdc::ActorView& actor : view.entities) {
+            if (actor.kind != dcdc::ActorKind::enemy) continue;
+            if (std::abs(actor.x - player->x) + std::abs(actor.y - player->y) != 1) continue;
+            if (adjacent == nullptr || actor.id < adjacent->id) adjacent = &actor;
+        }
+        if (adjacent != nullptr) {
+            simulation.step({dcdc::AttackAt{adjacent->x - player->x, adjacent->y - player->y}});
+            continue;
+        }
+        const dcdc::ActorView* boss = find_boss(view);
+        if (boss == nullptr) return;
+        if (const std::optional<dcdc::test::Step> step =
+                dcdc::test::first_step(view.floor->rows, player->x, player->y, boss->x, boss->y)) {
+            simulation.step({dcdc::SetMovement{step->dx, step->dy}});
+        } else {
+            simulation.step({});
+        }
     }
 }
 
@@ -3558,7 +3813,8 @@ void test_five_floor_arena_lifecycle() {
     CHECK(view.phase == dcdc::Phase::victory);
     CHECK_EQ(view.floor_id.value_or(0), dcdc::Id{5});
     CHECK_EQ(view.run_id.value_or(0), run_id);
-    CHECK_EQ(view.coins, 5u);
+    // The fifth floor boss pays 5 and the final encounter's boss pays another 5.
+    CHECK_EQ(view.coins, 10u);
     CHECK(view.shop_offers.empty());
 
     // A finished run ignores the exit command and stays on its final floor.
@@ -3710,6 +3966,146 @@ void test_five_floor_defeat_grants_nothing() {
     }
     CHECK(dcdc::load_profile(kProfilePath).upgrades.empty());
     CHECK(dcdc::load_profile(kProfilePath).unlocks.empty());
+    remove_profile();
+}
+
+// The five-floor expedition's last floor boss summons one distinct final boss on the same
+// floor. The transition stays in the running phase, the arrival is the floor's own boss tile
+// (reachable and deterministic), and victory plus its coins stay gated on that boss.
+void test_five_floor_final_encounter_transition() {
+    const dcdc::Catalogue catalogue = dcdc::load_catalogue(g_content_directory);
+    const dcdc::ActorDefinition& ascendant = catalogue.actors.at("warden_ascendant");
+    const auto simulation = arena_simulation(five_floor_arena(), "", 1, 1, 5);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    for (int floor = 1; floor <= 4; ++floor) {
+        clear_boss_floor(*simulation);
+        CHECK(simulation->view().exit_available);
+        simulation->step({dcdc::AdvanceFloor{}});
+    }
+
+    const unsigned coins_before = simulation->view().coins;
+    // Kill only the fifth floor's warden; it is the existing floor boss definition.
+    for (int tick = 0; tick < 200; ++tick) {
+        const dcdc::GameView view = simulation->view();
+        const dcdc::ActorView* boss = find_boss(view);
+        if (boss == nullptr || boss->definition != "warden") break;
+        simulation->step({dcdc::AttackAt{1, 0}});
+    }
+
+    dcdc::GameView view = simulation->view();
+    CHECK(view.phase == dcdc::Phase::running);
+    CHECK_EQ(view.floor_id.value_or(0), dcdc::Id{5});
+    CHECK(!view.exit_available);
+    // The live run records the encounter's own entity identity.
+    const dcdc::TestLiveState live = dcdc::live_state(*simulation);
+    CHECK(live.run != nullptr);
+    if (live.run != nullptr) CHECK(live.run->final_boss_id != 0);
+    CHECK(view.shop_offers.empty());
+    CHECK_EQ(view.coins, coins_before + 5); // the floor boss still pays its boss coins
+    unsigned bosses = 0;
+    const dcdc::ActorView* final_boss = nullptr;
+    for (const dcdc::ActorView& actor : view.entities) {
+        if (!actor.boss) continue;
+        ++bosses;
+        final_boss = &actor;
+    }
+    CHECK_EQ(bosses, 1u);
+    CHECK(final_boss != nullptr);
+    if (final_boss != nullptr) {
+        CHECK_EQ(final_boss->definition, std::string("warden_ascendant"));
+        CHECK(final_boss->kind == dcdc::ActorKind::enemy);
+        CHECK_EQ(final_boss->x, 3); // the floor's boss tile, kept free by generation
+        CHECK_EQ(final_boss->y, 1);
+        CHECK_EQ(final_boss->hp, ascendant.initial_hp);
+        CHECK(final_boss->id > 1);
+        const dcdc::ActorView* player = find_actor(view, *view.player_id);
+        CHECK(player != nullptr);
+        if (player != nullptr) {
+            CHECK(dcdc::test::first_step(view.floor->rows, player->x, player->y, final_boss->x,
+                                         final_boss->y)
+                      .has_value());
+        }
+    }
+
+    // The extra boss pays its own boss coins when it falls; only then does the run end.
+    clear_boss_floor(*simulation);
+    view = simulation->view();
+    CHECK(view.phase == dcdc::Phase::victory);
+    CHECK_EQ(view.floor_id.value_or(0), dcdc::Id{5});
+    CHECK_EQ(view.coins, coins_before + 10);
+    CHECK(view.shop_offers.empty());
+    CHECK(find_boss(view) == nullptr);
+}
+
+// The same encounter's defeat path: the run ends in defeat while the final boss is alive and
+// grants nothing, so an unfinished encounter can never pay a victory reward.
+void test_five_floor_final_encounter_defeat_grants_nothing() {
+    remove_profile();
+    dcdc::SimulationConfig config = profile_config(21);
+    config.floors = 5;
+    const auto simulation = dcdc::make_arena_simulation(config, five_floor_arena());
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    for (int floor = 1; floor <= 4; ++floor) {
+        clear_boss_floor(*simulation);
+        simulation->step({dcdc::AdvanceFloor{}});
+    }
+    for (int tick = 0; tick < 200; ++tick) {
+        const dcdc::GameView view = simulation->view();
+        const dcdc::ActorView* boss = find_boss(view);
+        if (boss == nullptr || boss->definition != "warden") break;
+        simulation->step({dcdc::AttackAt{1, 0}});
+    }
+    const dcdc::ActorView* final_boss = find_boss(simulation->view());
+    CHECK(final_boss != nullptr);
+    if (final_boss != nullptr) CHECK_EQ(final_boss->definition, std::string("warden_ascendant"));
+
+    // Stand still and let the extra boss finish the fight.
+    for (int tick = 0; tick < 2000 && simulation->view().phase == dcdc::Phase::running; ++tick) {
+        simulation->step({});
+    }
+    const dcdc::GameView lost = simulation->view();
+    CHECK(lost.phase == dcdc::Phase::defeat);
+    CHECK_EQ(lost.floor_id.value_or(0), dcdc::Id{5});
+    CHECK(dcdc::load_profile(kProfilePath).upgrades.empty());
+    CHECK(dcdc::load_profile(kProfilePath).unlocks.empty());
+    remove_profile();
+}
+
+// Victory and its permanent rewards stay gated on the final boss: killing only the fifth
+// floor's warden commits nothing, and the extra boss's death commits the usual two grants
+// exactly once under the same run key.
+void test_five_floor_final_encounter_gates_the_reward() {
+    remove_profile();
+    dcdc::SimulationConfig config = profile_config(21);
+    config.floors = 5;
+    {
+        const auto simulation = dcdc::make_arena_simulation(config, five_floor_arena());
+        simulation->step({dcdc::SelectCharacter{"wanderer"}});
+        CHECK_EQ(simulation->view().run_key, std::string("run-1"));
+        for (int floor = 1; floor <= 4; ++floor) {
+            clear_boss_floor(*simulation);
+            simulation->step({dcdc::AdvanceFloor{}});
+        }
+        for (int tick = 0; tick < 200; ++tick) {
+            const dcdc::GameView view = simulation->view();
+            const dcdc::ActorView* boss = find_boss(view);
+            if (boss == nullptr || boss->definition != "warden") break;
+            simulation->step({dcdc::AttackAt{1, 0}});
+        }
+        CHECK(simulation->view().phase == dcdc::Phase::running);
+        CHECK(dcdc::load_profile(kProfilePath).upgrades.empty());
+        CHECK(dcdc::load_profile(kProfilePath).unlocks.empty());
+
+        clear_boss_floor(*simulation);
+        CHECK(simulation->view().phase == dcdc::Phase::victory);
+        CHECK_EQ(simulation->view().run_key, std::string("run-1"));
+    }
+
+    const dcdc::Profile earned = dcdc::load_profile(kProfilePath);
+    CHECK_EQ(earned.unlocks.count("vanguard"), static_cast<std::size_t>(1));
+    CHECK(earned.upgrades.count("vigor") == 1);
+    if (earned.upgrades.count("vigor") == 1) CHECK_EQ(earned.upgrades.at("vigor"), 1);
+    CHECK_EQ(earned.upgrades.size(), static_cast<std::size_t>(1));
     remove_profile();
 }
 
@@ -4046,6 +4442,125 @@ void test_archer_strike_is_rechecked_after_movement() {
     CHECK_EQ(view.player_health, 8); // no damage: the strike was cancelled, not landed
 }
 
+// --- Travelling enemy shot: the slinger --------------------------------------------------
+
+// The shot is telegraphed on the shooter's tile, then moves one tile per tick to the player and
+// reaches health through the same effects resolver every other hit uses.
+void test_projectile_shot_telegraphs_and_hits_through_the_resolver() {
+    const std::vector<dcdc::Floor> floors{make_arena(
+        {"##########", "#........#", "##########"}, {1, 1}, {8, 1},
+        {dcdc::Spawn{"slinger", dcdc::Tile{5, 1}}})};
+    const auto simulation = arena_simulation(floors);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    CHECK_EQ(simulation->view().player_health, 10);
+
+    advance(*simulation, 1); // tick 2: the first decision fires from four tiles away
+    const dcdc::GameView fired = simulation->view();
+    CHECK_EQ(fired.projectiles.size(), static_cast<std::size_t>(1));
+    if (fired.projectiles.size() == 1) {
+        const dcdc::ProjectileView& shot = fired.projectiles[0];
+        CHECK_EQ(shot.owner, dcdc::Id{2});
+        CHECK_EQ(shot.x, 5);
+        CHECK_EQ(shot.y, 1);
+        CHECK_EQ(shot.dx, -1);
+        CHECK_EQ(shot.dy, 0);
+        CHECK_EQ(shot.telegraph_ticks, 30u);
+        CHECK_EQ(shot.lifetime_ticks, 8u);
+    }
+    CHECK_EQ(fired.player_health, 10); // the telegraph deals no damage
+
+    // Thirty ticks of telegraph hold the shot on the shooter's tile.
+    advance(*simulation, 30); // tick 32
+    const dcdc::GameView wound = simulation->view();
+    CHECK_EQ(wound.projectiles.size(), static_cast<std::size_t>(1));
+    if (wound.projectiles.size() == 1) {
+        CHECK_EQ(wound.projectiles[0].x, 5);
+        CHECK_EQ(wound.projectiles[0].telegraph_ticks, 0u);
+    }
+    CHECK_EQ(wound.player_health, 10);
+
+    // One tile per tick for four ticks, then the resolver removes one health.
+    advance(*simulation, 4); // tick 36
+    const dcdc::GameView hit = simulation->view();
+    CHECK_EQ(hit.tick, dcdc::Id{36});
+    CHECK_EQ(hit.player_health, 9);
+    CHECK(hit.projectiles.empty());
+}
+
+// A moving target steps off the fixed line before impact: the shot keeps travelling and misses.
+void test_projectile_misses_a_moving_target() {
+    const std::vector<dcdc::Floor> floors{make_arena(
+        {"##########", "#........#", "#........#", "##########"}, {1, 1}, {8, 1},
+        {dcdc::Spawn{"slinger", dcdc::Tile{5, 1}}})};
+    const auto simulation = arena_simulation(floors);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+
+    advance(*simulation, 1); // tick 2: the shot is telegraphed down the row
+    CHECK_EQ(simulation->view().projectiles.size(), static_cast<std::size_t>(1));
+    advance(*simulation, 27); // tick 29, one step before the movement tick
+    simulation->step({dcdc::SetMovement{0, 1}}); // tick 30: step off the row
+    CHECK_PLAYER_AT(simulation->view(), 1, 2);
+
+    // The bolt reaches the row tile the player left, then leaves through the wall behind it.
+    advance(*simulation, 10); // tick 40
+    const dcdc::GameView view = simulation->view();
+    CHECK_EQ(view.player_health, 10);
+    CHECK(view.projectiles.empty());
+}
+
+// Travel and collision own no damage: the helper reports the outcome and the caller resolves it.
+void test_projectile_travel_stops_at_walls_and_expires() {
+    dcdc::World world = archer_world({"#######", "#....##", "#######"});
+
+    dcdc::Projectile telegraphed;
+    telegraphed.position = {4, 1};
+    telegraphed.dx = 1;
+    telegraphed.lifetime_ticks = 5;
+    telegraphed.telegraph_ticks = 1;
+    dcdc::ProjectileStep step = dcdc::advance_projectile(world, telegraphed, 1);
+    CHECK(!step.remove && !step.hit);
+    CHECK_EQ(telegraphed.position.x, 4); // the telegraph never moves the shot
+    CHECK_EQ(telegraphed.telegraph_ticks, 0u);
+
+    step = dcdc::advance_projectile(world, telegraphed, 1);
+    CHECK(step.remove); // (5,1) is solid
+    CHECK(!step.hit);
+
+    dcdc::Projectile expiring;
+    expiring.position = {1, 1};
+    expiring.dx = 1;
+    expiring.lifetime_ticks = 1;
+    step = dcdc::advance_projectile(world, expiring, 99);
+    CHECK(step.remove);
+    CHECK(!step.hit);
+    CHECK_EQ(expiring.position.x, 2);
+    CHECK_EQ(expiring.lifetime_ticks, 0u);
+}
+
+// Projectile state belongs to the floor and the run: a transition and a new run start empty.
+void test_projectile_state_resets_on_a_floor_change_and_a_new_run() {
+    const dcdc::Catalogue catalogue = dcdc::load_catalogue(g_content_directory);
+    const dcdc::Floor first = make_arena({"#####", "#...#", "#####"}, {1, 1}, {3, 1}, {});
+    const dcdc::Floor second = make_arena({"#####", "#...#", "#####"}, {1, 1}, {3, 1}, {});
+    dcdc::Run run = dcdc::start_run(1, 7, catalogue.actors.at("wanderer"), catalogue, first, 2);
+    CHECK(run.world.projectiles.empty());
+
+    dcdc::Projectile shot;
+    shot.id = run.next_entity_id++;
+    shot.owner = run.next_entity_id++;
+    shot.position = {2, 1};
+    shot.dx = -1;
+    shot.lifetime_ticks = 4;
+    run.world.projectiles.emplace(shot.id, shot);
+    CHECK_EQ(run.world.projectiles.size(), static_cast<std::size_t>(1));
+
+    dcdc::advance_floor(run, catalogue, second);
+    CHECK(run.world.projectiles.empty());
+
+    dcdc::Run fresh = dcdc::start_run(2, 7, catalogue.actors.at("wanderer"), catalogue, first, 2);
+    CHECK(fresh.world.projectiles.empty());
+}
+
 void test_generation_roster_by_difficulty() {
     const dcdc::Catalogue catalogue = dcdc::load_catalogue(g_content_directory);
     const std::uint64_t seeds[] = {1, 3, 5, 7, 11, 28, 42, 99, 123};
@@ -4056,6 +4571,7 @@ void test_generation_roster_by_difficulty() {
             unsigned regulars = 0;
             unsigned sentinels = 0;
             unsigned archers = 0;
+            unsigned slingers = 0;
             unsigned bosses = 0;
             for (const dcdc::Spawn& spawn : floor.spawns) {
                 if (spawn.boss) {
@@ -4068,6 +4584,8 @@ void test_generation_roster_by_difficulty() {
                     ++sentinels;
                 } else if (spawn.definition == "archer") {
                     ++archers;
+                } else if (spawn.definition == "slinger") {
+                    ++slingers;
                 } else {
                     CHECK(false);
                 }
@@ -4075,13 +4593,16 @@ void test_generation_roster_by_difficulty() {
             CHECK_EQ(regulars + bosses, floor.spawns.size());
             CHECK_EQ(bosses, 1u);
             CHECK_EQ(regulars, 2u + std::min(difficulty, 8u));
-            CHECK_EQ(regulars, sentinels + archers);
+            CHECK_EQ(regulars, sentinels + archers + slingers);
             // A default two-floor expedition only reaches difficulties 1 and 2, which keep
-            // the sentinel-only roster and the unchanged spawn count.
+            // the sentinel-only roster and the unchanged spawn count. From floor 3 index 2 is
+            // the travelling-shot slinger and every odd index the direct-strike archer.
             if (difficulty < 3) {
                 CHECK_EQ(archers, 0u);
+                CHECK_EQ(slingers, 0u);
             } else {
-                CHECK(archers >= 1u); // every odd spawn index from floor 3 is an archer
+                CHECK(archers >= 1u);
+                CHECK_EQ(slingers, 1u);
             }
             CHECK(dcdc::spawns_are_valid(floor));
             CHECK(dcdc::is_playable(floor));
@@ -4104,21 +4625,26 @@ void test_generation_roster_by_difficulty() {
     CHECK_EQ(run_archers, floor_archers);
 
     // The fallback layout obeys the same postcondition: a zero attempt budget returns it, and
-    // it still carries at least one regular archer from difficulty 3. Floors 1-2 stay sentinel
-    // only, and no tile moves because the archer converts a spawn that was already placed.
+    // from difficulty 3 it still carries one regular archer and one slinger. Floors 1-2 stay
+    // sentinel only, and no tile moves because the roster conversion only rewrites definitions.
     for (const std::uint64_t seed : seeds) {
         for (unsigned difficulty = 1; difficulty <= 5; ++difficulty) {
             const dcdc::FloorGeneration fallback =
                 dcdc::generate_floor_with_report(seed, difficulty, 0);
             CHECK(fallback.source == dcdc::FloorSource::fallback);
             unsigned archers = 0;
+            unsigned slingers = 0;
             for (const dcdc::Spawn& spawn : fallback.floor.spawns) {
-                if (!spawn.boss && spawn.definition == "archer") ++archers;
+                if (spawn.boss) continue;
+                if (spawn.definition == "archer") ++archers;
+                if (spawn.definition == "slinger") ++slingers;
             }
             if (difficulty < 3) {
                 CHECK_EQ(archers, 0u);
+                CHECK_EQ(slingers, 0u);
             } else {
                 CHECK(archers >= 1u);
+                CHECK_EQ(slingers, 1u);
             }
             CHECK(dcdc::spawns_are_valid(fallback.floor));
             CHECK(dcdc::is_playable(fallback.floor));
@@ -4235,7 +4761,11 @@ std::string replay_canonical(const dcdc::TestLiveState& live) {
         << " next_effect " << run.next_effect_id << " next_item " << run.next_item_id
         << " attack_cd " << run.player_attack_cooldown << " ability_cd "
         << run.player_ability_cooldown << " cleared " << run.floor_cleared << " coins " << run.coins
-        << " sharpen " << run.weapon_damage_bonus << " key " << run.reward_key << " bought[";
+        << " sharpen " << run.weapon_damage_bonus << " key " << run.reward_key;
+    // Only active encounters add the field: a run without one serializes exactly as before, so
+    // the historical two-floor trace stays byte-identical.
+    if (run.final_boss_id != 0) out << " final_boss " << run.final_boss_id;
+    out << " bought[";
     for (const std::string& offer : run.purchased_offers) out << offer << ',';
     out << "] weapons_bought[";
     for (const std::string& definition : run.purchased_weapons) out << definition << ',';
@@ -4279,6 +4809,41 @@ std::string replay_canonical(const dcdc::TestLiveState& live) {
     }
     out << ']';
     return out.str();
+}
+
+// The canonical replay text names the final-encounter identity only while it is active. A run
+// without one therefore keeps the historical bytes, which is what the shipped two-floor tape
+// compares, while a five-floor run records the extra entity.
+void test_final_encounter_canonical_serialization() {
+    const auto simulation = arena_simulation(five_floor_arena(), "", 1, 1, 5);
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    {
+        const dcdc::TestLiveState live = dcdc::live_state(*simulation);
+        CHECK(live.run != nullptr);
+        if (live.run != nullptr) {
+            CHECK_EQ(live.run->final_boss_id, dcdc::Id{0});
+            CHECK(replay_canonical(live).find("final_boss ") == std::string::npos);
+        }
+    }
+
+    for (int floor = 1; floor <= 4; ++floor) {
+        clear_boss_floor(*simulation);
+        simulation->step({dcdc::AdvanceFloor{}});
+    }
+    for (int tick = 0; tick < 200; ++tick) {
+        const dcdc::GameView view = simulation->view();
+        const dcdc::ActorView* boss = find_boss(view);
+        if (boss == nullptr || boss->definition != "warden") break;
+        simulation->step({dcdc::AttackAt{1, 0}});
+    }
+
+    const dcdc::TestLiveState live = dcdc::live_state(*simulation);
+    CHECK(live.run != nullptr);
+    if (live.run != nullptr) {
+        CHECK(live.run->final_boss_id != 0);
+        CHECK(replay_canonical(live).find("final_boss " + std::to_string(live.run->final_boss_id)) !=
+              std::string::npos);
+    }
 }
 
 struct ReplayStep {
@@ -4913,6 +5478,10 @@ int main(int argc, char** argv) {
         test_archer_strikes_along_an_open_ray();
         test_archer_ray_requires_a_clear_cardinal_line();
         test_archer_strike_is_rechecked_after_movement();
+        test_projectile_shot_telegraphs_and_hits_through_the_resolver();
+        test_projectile_misses_a_moving_target();
+        test_projectile_travel_stops_at_walls_and_expires();
+        test_projectile_state_resets_on_a_floor_change_and_a_new_run();
         test_generation_roster_by_difficulty();
         test_archer_trigger_resolves_through_the_shared_path();
         test_sentinel_on_the_only_approach_blocks_the_boss();
@@ -4933,6 +5502,10 @@ int main(int argc, char** argv) {
         test_spiked_vest_is_bought_once_and_carries_across_floors();
         test_spiked_vest_resets_with_a_new_run();
         test_spiked_vest_identities_are_stable();
+        test_loot_drop_is_seeded_and_published();
+        test_loot_pickup_uses_the_armor_path();
+        test_loot_restriction_refuses_without_loss();
+        test_loot_replaces_the_body_item_and_applies_on_the_next_floor();
         test_focusing_lens_is_bought_once_and_carries_across_floors();
         test_focusing_lens_rejections_allocate_nothing();
         test_focusing_lens_applies_to_both_magic_roots();
@@ -4968,6 +5541,10 @@ int main(int argc, char** argv) {
         test_run_carries_identity_and_effects_across_floors();
         test_five_floor_victory_grants_one_reward();
         test_five_floor_defeat_grants_nothing();
+        test_five_floor_final_encounter_transition();
+    test_final_encounter_canonical_serialization();
+        test_five_floor_final_encounter_defeat_grants_nothing();
+        test_five_floor_final_encounter_gates_the_reward();
         test_runs_without_a_profile_have_no_reward_key();
         test_fixture_scenario_never_opens_the_profile();
         test_profile_upgrade_applies_from_the_first_attack();

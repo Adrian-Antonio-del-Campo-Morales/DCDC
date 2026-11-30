@@ -1,5 +1,5 @@
 import { WebSocketServer, type WebSocket } from "ws";
-import type { GameActor, GameClientMessage, GameDelta, GameView } from "../src/game";
+import type { GameActor, GameClientMessage, GameDelta, GameView, Projectile } from "../src/game";
 import { HostSim, dispatch } from "./host-sim";
 
 /** WebSocket transport over the scripted expedition simulation.
@@ -79,6 +79,13 @@ export class TestPeer {
   /** Full baseline for the current state, as the host does on hello and resync. */
   sendSnapshot(): void {
     this.sim.publishSnapshot();
+  }
+
+  /** A full baseline that carries live travelling shots, used to exercise the additive v2
+   * field and the Canvas renderer without teaching the scripted host projectile rules. */
+  sendSnapshotWithProjectiles(projectiles: Projectile[]): void {
+    const snapshot = this.sim.snapshot();
+    this.send({ ...snapshot, revision: snapshot.revision + 1, projectiles });
   }
 
   /** Delta against the last sent revision; upserts also update the peer's own view. */

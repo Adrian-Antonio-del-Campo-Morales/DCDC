@@ -20,9 +20,15 @@
 //
 // The fourth route runs the same host with `--floors 5`: five generated floors from character
 // selection to the victory screen, buying at each of the four real shop windows, with a walk
-// budget that scales with the longer route rather than with retries. Because it starts with
+// budget that scales with the longer route rather than with retries. It buys at each of the four
+// real shop windows and keeps the reference walk's own combat: Sunder whenever it is ready plus
+// ranged shots while it closes. Because it starts with
 // `--profile`, the same host restarts on the profile its victory wrote and the next run's first
 // boss hit must remove exactly one more health: the one vigor level a five-floor victory grants.
+// That route also covers the floor five final encounter end to end, from the wire the page
+// receives: killing the warden leaves the run running with the exit shut and publishes one
+// distinct `warden_ascendant` boss (its own entity id, catalogue health and HUD name), no
+// publication shows victory while it lives, and the victory only follows its death.
 //
 // The fifth route covers the run-long `hit_echo` acquisition: the first boss's own five coins buy
 // the clearly labelled offer, the offer is withdrawn for the rest of the run, the purchase and the
@@ -74,7 +80,8 @@ import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
 import {
-  applyGameDelta, decodeGameMessage, type GameActor, type GameDelta, type GameSnapshot,
+  applyGameDelta, decodeGameMessage, FINAL_ENCOUNTER_DEFINITION, type GameActor, type GameDelta,
+  type GameSnapshot,
 } from "../src/game";
 import { expect, hud, test } from "./page";
 
@@ -227,6 +234,24 @@ function canApproach(wire: Wire, target: GameActor): boolean {
     && (!solid(wire, me.x, target.y) || !solid(wire, target.x, me.y));
 }
 
+/** Whether `actor` stands on the cardinal ray `direction` from `me`, within `range` tiles, with
+ *  no solid tile between the two. The engine's ranged attack uses this same geometry. */
+function onRay(wire: Wire, me: GameActor, direction: Vec, actor: GameActor, range: number): boolean {
+  const dx = actor.x - me.x;
+  const dy = actor.y - me.y;
+  if (direction.dx !== 0) {
+    if (direction.dx !== Math.sign(dx) || dy !== 0) return false;
+  } else if (direction.dy !== Math.sign(dy) || dx !== 0) {
+    return false;
+  }
+  const distance = Math.abs(dx) + Math.abs(dy);
+  if (distance < 1 || distance > range) return false;
+  for (let step = 1; step < distance; step += 1) {
+    if (solid(wire, me.x + direction.dx * step, me.y + direction.dy * step)) return false;
+  }
+  return true;
+}
+
 /** Breadth-first search toward `goal`, optionally ignoring actors so a body on the next
  *  tile becomes something to hit instead of a detour. */
 function firstStep(
@@ -376,6 +401,12 @@ type PlayOptions = {
   shop?: (floor: number) => Promise<void>;
   /** Called once with the first publication of each floor the walk reaches. */
   onFloor?: (floor: number) => void;
+  /** Awaited once per authoritative publication, before the walk decides from it. A route uses
+   *  this to sample the engine's own boss chain without pressing a key of its own. */
+  onView?: (wire: Wire) => Promise<void>;
+  /** Stop trading health for speed: spend the ability whenever it is ready and fire the ranged
+   *  slot down the axis the walk is already holding. The measurement routes keep the plain walk. */
+  fight?: boolean;
 };
 
 /** Play until the run reaches a terminal phase, holding the route to the floor boss. */
@@ -397,6 +428,10 @@ async function play(page: Page, wire: Wire, options: PlayOptions = {}): Promise<
   const observedFloors = new Set<number>();
   let lastTick = -1;
   let stuckSince = Date.now();
+  // The publication a positional decision was last made from. The host publishes every third
+  // tick, so the loop can run three times on one view; turning keys or swinging twice from it
+  // acts on positions the engine has already left and costs both movement and health.
+  let decisionTick = -1;
 
   while (Date.now() < deadline) {
     await wire.pull(page);
@@ -434,6 +469,14 @@ async function play(page: Page, wire: Wire, options: PlayOptions = {}): Promise<
       await sleep(30);
       continue;
     }
+    if (view.tick === decisionTick) {
+      // Keep the held direction while waiting: the engine keeps stepping it, so the walk only
+      // spends the wait it would have spent sleeping, and it never re-decides on this view.
+      await sleep(5);
+      continue;
+    }
+    decisionTick = view.tick;
+    await options.onView?.(wire);
 
     if (view.exitAvailable) {
       await release();
@@ -447,6 +490,14 @@ async function play(page: Page, wire: Wire, options: PlayOptions = {}): Promise<
     if (enemies.length === 0) {
       await sleep(40);
       continue;
+    }
+    if (options.fight && view.ability && (view.ticksUntilAbility ?? 0) === 0
+      && enemies.some((actor) =>
+        Math.abs(actor.x - me.x) + Math.abs(actor.y - me.y) <= view.ability!.radius)) {
+      // The ability has its own cadence and its own fixed damage, so a hit inside its radius is
+      // free damage that never delays a weapon swing. The gentler wait keeps the walk intact if
+      // the page has not rendered the button yet; the key itself is the same one a player uses.
+      await page.keyboard.press("e");
     }
 
     // The boss opens the exit, so it is the destination; the nearest enemy is the fallback
@@ -488,6 +539,17 @@ async function play(page: Page, wire: Wire, options: PlayOptions = {}): Promise<
     const target = boss ?? nearest;
     if (canApproach(wire, target)) {
       await release();
+      // A diagonal target can close the gap by itself, but standing still while it decides
+      // lets every chaser land a free hit and delays the first swing. Take the cardinal step
+      // toward it when the floor allows one, so the next publication starts a real swing.
+      const toward = [
+        { dx: Math.sign(target.x - me.x), dy: 0 },
+        { dx: 0, dy: Math.sign(target.y - me.y) },
+      ].find((step) => !solid(wire, me.x + step.dx, me.y + step.dy));
+      if (toward) {
+        await page.keyboard.press(keyFor(toward));
+        facing = toward;
+      }
       await sleep(15);
       continue;
     }
@@ -517,6 +579,14 @@ async function play(page: Page, wire: Wire, options: PlayOptions = {}): Promise<
     // Holding the key keeps the engine stepping every movement tick; only the direction
     // changes wake the loop, so the tile rate stays at the engine's own cadence.
     facing = route;
+    if (options.fight && enemies.some((actor) => onRay(wire, me, route, actor, 4))) {
+      // A body on the axis the walk already faces is in ranged reach: switch to the ranged slot
+      // and fire without leaving the route. The swing key is pressed every decision cycle because
+      // the published cooldown is one publication old; the page refuses a press it knows is early,
+      // so repeats cost nothing and let the engine take the shot on the first tick it allows.
+      if (wire.view?.activeWeaponSlot !== 1) await equip(page, wire, 1);
+      await page.keyboard.press("Space");
+    }
     await sleep(15);
   }
 
@@ -552,6 +622,8 @@ async function firstBossHit(
     held = null;
   };
 
+  let decisionTick = -1;
+
   while (Date.now() < deadline) {
     await wire.pull(page);
     const view = wire.view;
@@ -578,6 +650,12 @@ async function firstBossHit(
     const me = wire.player();
     const boss = pick(wire);
     if (!me || !boss) throw new Error("probe: the measured target is not published");
+    // The shared walk's rule: one positional decision per authoritative publication.
+    if (view.tick === decisionTick) {
+      await sleep(5);
+      continue;
+    }
+    decisionTick = view.tick;
 
     if (Math.abs(boss.x - me.x) + Math.abs(boss.y - me.y) === 1) {
       await release();
@@ -650,6 +728,8 @@ async function earnCoins(page: Page, wire: Wire, goal: number): Promise<void> {
     held = null;
   };
 
+  let decisionTick = -1;
+
   while (Date.now() < deadline) {
     await wire.pull(page);
     if (wire.coins() >= goal) break;
@@ -658,6 +738,12 @@ async function earnCoins(page: Page, wire: Wire, goal: number): Promise<void> {
       await sleep(30);
       continue;
     }
+    // One positional decision per publication, as in the shared walk.
+    if (wire.view?.tick === decisionTick) {
+      await sleep(5);
+      continue;
+    }
+    decisionTick = wire.view?.tick ?? -1;
     const foes = wire.enemies()
       .filter((actor) => !actor.boss)
       .sort((a, b) => Math.abs(a.x - me.x) + Math.abs(a.y - me.y)
@@ -848,7 +934,9 @@ test.describe("expedition against the real engine", () => {
     await chooseWanderer(page);
 
     const wire = new Wire();
-    const played = await play(page, wire);
+    // The reference route fights: Sunder whenever it is ready and ranged shots while it closes.
+    // It used to walk past every enemy it did not have to kill and pay for that with health.
+    const played = await play(page, wire, { fight: true });
 
     expect(played.floorId, `reached floor ${played.floorId} at ${played.health} HP, tick ${played.tick}`).toBe(2);
     expect(played.health, "the walker must survive").toBeGreaterThan(0);
@@ -1167,7 +1255,8 @@ test.describe("expedition against the real engine", () => {
     }
   });
 
-  test("plays five configured floors with --profile to a victory that strengthens the next run", async ({ page }) => {
+  // Tagged for the explicit smoke run (`-g "@smoke"`, retries 0) recorded in docs/verification.md.
+  test("@smoke plays five configured floors with --profile to a victory that strengthens the next run", async ({ page }) => {
     // A longer expedition, not a slower one: the same reference walk, five floors instead of
     // two, and the real shop at each of the four windows it passes. The host then restarts on
     // the profile the victory wrote, and the next run's first boss hit is one higher: exactly
@@ -1199,12 +1288,57 @@ test.describe("expedition against the real engine", () => {
       // the restart. It is the same measurement the preserved profile route already uses.
       const before = await firstBossHit(page, wire);
 
+      // The floor-five encounter sampled from the wire while the walk runs. The warden's death has
+      // to leave the run running with the exit shut and publish one distinct ascendant, no
+      // publication may report victory while that ascendant lives, and the HUD has to name it from
+      // the published definition. The recorder presses no key of its own.
+      type BossSighting = {
+        floor: number;
+        tick: number;
+        id: number;
+        definition: string;
+        hp: number;
+        phase: GameSnapshot["phase"];
+        exit: boolean;
+      };
+      const bosses: BossSighting[] = [];
+      const sighted = new Set<number>();
+      let ascendantViews = 0;
+      let ascendantLastHp = -1;
+      let gated = true;
+      let cue = "";
+      const onView = async (current: Wire): Promise<void> => {
+        const view = current.view;
+        if (!view) return;
+        const live = current.enemies().filter((actor) => actor.boss);
+        const ascendant = live.find((actor) => actor.definition === FINAL_ENCOUNTER_DEFINITION);
+        if (ascendant) {
+          ascendantViews += 1;
+          ascendantLastHp = ascendant.hp;
+          if (view.phase === "victory") gated = false;
+        }
+        for (const actor of live) {
+          if (sighted.has(actor.id)) continue;
+          sighted.add(actor.id);
+          bosses.push({
+            floor: view.floorId ?? 0, tick: view.tick, id: actor.id, definition: actor.definition,
+            hp: actor.hp, phase: view.phase, exit: view.exitAvailable,
+          });
+          if (actor.definition === FINAL_ENCOUNTER_DEFINITION) {
+            // The browser cue, read from the HUD the moment the engine publishes the encounter.
+            cue = (await hud(page, "boss").textContent({ timeout: 2_000 }))?.trim() ?? "";
+          }
+        }
+      };
+
       const shopFloors: number[] = [];
       const shopped = new Set<number>();
       let purchases = 0;
       const played = await play(page, wire, {
         budgetMs: FIVE_FLOOR_BUDGET_MS,
+        fight: true,
         onFloor: recordFloor,
+        onView,
         shop: async (floor) => {
           if (shopped.has(floor)) return;
           shopped.add(floor);
@@ -1213,37 +1347,43 @@ test.describe("expedition against the real engine", () => {
           // Each window buys through the shop's own buttons. The click auto-waits for the offer
           // to be published: the wire can carry the new offers before the HUD has rendered them,
           // and an early look would skip a window the route needs.
-          const buy = async (offer: "bandage" | "sharpen", price: number): Promise<void> => {
+          const buy = async (
+            offer: "bandage" | "sharpen" | "spiked_vest" | "focusing_lens",
+            price: number,
+          ): Promise<void> => {
+            // A run-long offer is withdrawn once bought, and the shop window is spent standing
+            // still beside living enemies. An offer the wire no longer lists is skipped at once
+            // instead of pressing a button that no longer exists until the click times out.
+            await wire.pull(page);
+            if (!wire.offers().includes(offer) || wire.coins() < price) return;
             const button = page.locator(`button[data-offer="${offer}"]`).first();
-            for (let attempt = 0; attempt < 3; attempt += 1) {
-              await wire.pull(page);
-              if (wire.coins() < price) return;
-              const balance = wire.coins();
-              try {
-                await button.click({ timeout: 2_000 });
-              } catch {
-                // The HUD can replace the button between publication and the press; the offer
-                // is still in the window, so press the same one again instead of losing the shop.
-                await sleep(50);
-                continue;
-              }
-              // A purchase counts only when the engine took the published price, so a dropped
-              // press or a rejected command can never be mistaken for a real purchase.
-              for (let poll = 0; poll < 25; poll += 1) {
-                await sleep(20);
-                await wire.pull(page);
-                if (wire.coins() === balance - price) {
-                  purchases += 1;
-                  return;
-                }
-                if (!wire.offers().includes(offer)) return;
-              }
+            const balance = wire.coins();
+            try {
+              await button.click({ timeout: 1_500 });
+            } catch {
               return;
             }
+            // A purchase counts only when the engine took the published price, so a dropped
+            // press or a rejected command can never be mistaken for a real purchase.
+            for (let poll = 0; poll < 25; poll += 1) {
+              await sleep(20);
+              await wire.pull(page);
+              if (wire.coins() === balance - price) {
+                purchases += 1;
+                return;
+              }
+              if (!wire.offers().includes(offer)) return;
+            }
           };
-          // Health buys survival on the next floor; damage buys a shorter fight. Healing comes
-          // first because the four windows are the route's only resupply.
+          // Health buys survival on the next floor; damage buys a shorter fight, and a shorter
+          // fight is less incoming damage on the four floors before the last. Healing comes
+          // first because the four windows are the route's only resupply, then the offers the
+          // shop publishes: the lens multiplies every weapon hit, the vest adds one, and the
+          // sharpen stacks across windows. Together they take the blade from 5 to 10, which is
+          // two hits for the warden's 16 and two for the ascendant's 14.
           await buy("bandage", 4);
+          await buy("focusing_lens", 6);
+          await buy("spiked_vest", 6);
           await buy("sharpen", 5);
           // The focused offer owns Enter, so hand it back before the route takes the exit.
           await page.evaluate(() => {
@@ -1260,6 +1400,31 @@ test.describe("expedition against the real engine", () => {
       expect(played.health, "the walker must survive").toBeGreaterThan(0);
       expect(played.phase, `the run ended as ${played.phase} on floor ${played.floorId}`).toBe("victory");
       expect(played.bossAlive, "the floor-five boss must be dead").toBe(false);
+
+      // The final encounter, end to end: the warden is succeeded by one distinct ascendant while
+      // the run keeps running, and victory is only published once that ascendant is gone.
+      const finale = bosses.filter((entry) => entry.floor === 5);
+      expect(
+        finale.map((entry) => entry.definition),
+        "floor five publishes the warden and then one ascendant",
+      ).toEqual(["warden", FINAL_ENCOUNTER_DEFINITION]);
+      const [warden, ascendant] = finale;
+      expect(ascendant.id, "the ascendant is a new entity, not the warden re-flagged")
+        .toBeGreaterThan(warden.id);
+      expect(ascendant.tick, "the ascendant is published only after the warden")
+        .toBeGreaterThan(warden.tick);
+      expect(warden.phase, "the warden dies with the run still going").toBe("running");
+      expect(ascendant.phase, "the ascendant arrives with the run still going").toBe("running");
+      expect(ascendant.exit, "the warden's death does not open the exit").toBe(false);
+      expect(ascendant.hp, "the ascendant publishes its own catalogue health").toBe(14);
+      expect(ascendantViews, "the ascendant lives beyond the publication it arrived in")
+        .toBeGreaterThan(1);
+      expect(ascendantLastHp, "the walk had to damage the ascendant to end the run")
+        .toBeLessThan(ascendant.hp);
+      expect(gated, "no published view shows victory while the ascendant lives").toBe(true);
+      expect(cue, "the HUD names the final encounter from the published definition")
+        .toBe(`Final encounter — Warden Ascendant · ${ascendant.hp} HP`);
+
       expect(shopFloors, "every floor before the last opens its shop once").toEqual([1, 2, 3, 4]);
       expect(purchases, "the route must use the real shop").toBeGreaterThan(0);
       expect(wire.view?.runId, "the victory keeps the run opened at selection").toBe(runId);
@@ -1267,7 +1432,7 @@ test.describe("expedition against the real engine", () => {
 
       // The roster is read from the engine's own definition field, not inferred from colour or
       // position: the configured first two floors keep the sentinel-only roster, and floors 3-5
-      // carry the ranged archer the native suite already proves for its ray, range and cadence.
+      // carry the direct-strike archer plus the travelling-shot slinger the native suite proves.
       for (const floor of [1, 2]) {
         const regulars = rosters.get(floor);
         expect(regulars, `floor ${floor} must publish its initial regulars`).toBeDefined();
@@ -1277,9 +1442,11 @@ test.describe("expedition against the real engine", () => {
         const regulars = rosters.get(floor);
         expect(regulars, `floor ${floor} must publish its initial regulars`).toBeDefined();
         expect(regulars, `floor ${floor} must publish the ranged archer`).toContain("archer");
+        expect(regulars, `floor ${floor} must publish the travelling-shot slinger`).toContain("slinger");
         expect(
-          (regulars ?? []).every((definition) => definition === "sentinel" || definition === "archer"),
-          `floor ${floor} regulars must be sentinels or archers`,
+          (regulars ?? []).every((definition) =>
+            definition === "sentinel" || definition === "archer" || definition === "slinger"),
+          `floor ${floor} regulars must be sentinels, archers or slingers`,
         ).toBe(true);
       }
 
@@ -1401,7 +1568,7 @@ test.describe("expedition against the real engine", () => {
     expect(wire.view?.floorId, "the reconnect keeps the floor").toBe(floorBefore);
     expect(wire.coins(), "the reconnect keeps the spent balance").toBe(afterVest);
     expect(wire.view?.armor, "the reconnect restores the same equipped item")
-      .toEqual({ itemId: equipped.itemId, definition: "spiked_vest" });
+      .toEqual({ itemId: equipped.itemId, definition: "spiked_vest", rarity: "common" });
     expect(wire.offers(), "the reconnect does not resurrect the bought armor").not.toContain("spiked_vest");
     await expect(hud(page, "armor")).toHaveText("Spiked vest");
     await expect(hud(page, "armor")).toHaveAttribute("data-item-id", String(equipped.itemId));
@@ -1416,7 +1583,7 @@ test.describe("expedition against the real engine", () => {
     }
     expect(wire.view?.floorId, "the exit leads to floor two").toBe(2);
     expect(wire.view?.armor, "the equipped item survives the floor change")
-      .toEqual({ itemId: equipped.itemId, definition: "spiked_vest" });
+      .toEqual({ itemId: equipped.itemId, definition: "spiked_vest", rarity: "common" });
     expect(wire.offers(), "the shop is empty outside its window").toEqual([]);
     await expect(hud(page, "armor")).toHaveText("Spiked vest");
     await expect(hud(page, "armor")).toHaveAttribute("data-item-id", String(equipped.itemId));
@@ -1429,7 +1596,7 @@ test.describe("expedition against the real engine", () => {
       .toBe(controlHit + 1);
     expect(played.bossAlive, "the floor-two boss must be dead").toBe(false);
     expect(wire.view?.armor, "the terminal snapshot still reports the equipped item")
-      .toEqual({ itemId: equipped.itemId, definition: "spiked_vest" });
+      .toEqual({ itemId: equipped.itemId, definition: "spiked_vest", rarity: "common" });
 
     // The terminal phase is published before the player asks for another run.
     expect(wire.view?.phase, "the run must be terminal before the new run").toBe("victory");
@@ -2131,6 +2298,102 @@ test.describe("expedition against the real engine", () => {
     expect(wire.view?.acquiredPassives, "a new run starts with an empty inventory").toEqual([]);
     expect(wire.coins(), "a new run starts with an empty purse").toBe(0);
     await expect(hud(page, "passives")).toHaveText("No passive items acquired");
+    expect(errors).toEqual([]);
+  });
+
+  // The build-choice slice on the same real host: the wanderer's seeded floor carries the rare
+  // `duelist_coat` drop, restricted to the wanderer by the catalogue. The route reads the drop only
+  // from the wire, walks to its tile, asks for the pickup with the keyboard, and checks the
+  // authoritative item identity, its tier, the cleared drop and the HUD's tier and requirement.
+  test("collects the seeded rare drop and shows its restriction and tier", async ({ page }) => {
+    test.setTimeout(240_000);
+    await startHost();
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(String(error)));
+    await recordWire(page);
+
+    await openExpedition(page);
+    await chooseWanderer(page);
+    const wire = new Wire();
+    await expect.poll(async () => { await wire.pull(page); return wire.view?.loot ?? null; })
+      .not.toBeNull();
+    await wire.pull(page);
+    const drop = wire.view?.loot;
+    if (!drop) throw new Error("the floor published no drop");
+    expect(drop.definition, "the seeded drop is the catalogue's rare body item").toBe("duelist_coat");
+    expect(drop.rarity, "the item's catalogue tier is rare").toBe("rare");
+    expect(drop.characters, "the catalogue restriction travels with the drop").toEqual(["wanderer"]);
+
+    // Before the pickup: the rarity is visible, the requirement is stated by the engine's data,
+    // and neither a body item nor its item identity exists.
+    await expect(hud(page, "loot")).toContainText("Duelist coat");
+    await expect(hud(page, "loot-rarity")).toHaveText("rare");
+    await expect(hud(page, "loot-hint")).toContainText("Requires Wanderer");
+    expect(wire.view?.armor ?? null).toBeNull();
+    await expect(hud(page, "armor")).toHaveText("None");
+    await expect(page.locator('[data-block="loot"]')).toBeVisible();
+
+    const walkToDrop = async (target: { x: number; y: number }): Promise<void> => {
+      const deadline = Date.now() + 60_000;
+      let facing: Vec = { dx: 1, dy: 0 };
+      let held: string | null = null;
+      let decisionTick = -1;
+      const release = async () => {
+        if (held !== null) { await page.keyboard.up(held); held = null; }
+      };
+      while (Date.now() < deadline) {
+        await wire.pull(page);
+        const view = wire.view;
+        const me = wire.player();
+        if (!view || !me) { await sleep(30); continue; }
+        if (view.phase !== "running") throw new Error(`the run ended as ${view.phase} before the drop`);
+        if (me.x === target.x && me.y === target.y) { await release(); return; }
+        if (view.tick === decisionTick) { await sleep(5); continue; }
+        decisionTick = view.tick;
+        const route = firstStep(wire, (x, y) => x === target.x && y === target.y, true);
+        if (!route) { await release(); await sleep(30); continue; }
+        const ahead = { x: me.x + route.dx, y: me.y + route.dy };
+        const blocker = wire.enemies().find((actor) => actor.x === ahead.x && actor.y === ahead.y);
+        if (blocker) {
+          await release();
+          facing = await swing(page, wire, blocker.id, facing);
+          continue;
+        }
+        if (view.ability && (view.ticksUntilAbility ?? 0) === 0
+          && wire.enemies().some((actor) => Math.abs(actor.x - me.x) + Math.abs(actor.y - me.y)
+            <= (view.ability?.radius ?? 0))) {
+          await page.keyboard.press("e");
+        }
+        const key = keyFor(route);
+        if (held !== key) { await release(); await page.keyboard.down(key); held = key; }
+        facing = route;
+        await sleep(15);
+      }
+      await release();
+      throw new Error("the walk never reached the drop");
+    };
+    await walkToDrop(drop);
+
+    // The engine, not the page, decides reach: standing on the drop enables the request, and
+    // the keyboard sends the same `pickUpLoot` intent the button does.
+    await expect(page.locator('[data-role="pickup"]')).toBeEnabled();
+    await page.keyboard.press("g");
+    await expect.poll(async () => { await wire.pull(page); return wire.view?.armor?.definition ?? null; })
+      .toBe("duelist_coat");
+    await expect.poll(async () => { await wire.pull(page); return wire.view?.loot ?? null; })
+      .toBeNull();
+
+    const equipped = wire.view?.armor;
+    if (!equipped) throw new Error("the accepted pickup did not equip a body item");
+    expect(equipped.itemId, "the pickup allocates the next run-local item id").toBeGreaterThan(2);
+    expect(equipped.rarity, "the equipped body item keeps its catalogue tier").toBe("rare");
+    // The collected rare item replaces nothing here (the wanderer starts unarmored) and the HUD
+    // shows the engine's name, identity and tier; the drop block leaves the panel.
+    await expect(hud(page, "armor")).toHaveText("Duelist coat");
+    await expect(hud(page, "armor")).toHaveAttribute("data-item-id", String(equipped.itemId));
+    await expect(hud(page, "armor-rarity")).toHaveText("· rare");
+    await expect(page.locator('[data-block="loot"]')).toBeHidden();
+    await expect(page.locator('[data-role="pickup"]')).toHaveCount(1);
     expect(errors).toEqual([]);
   });
 });

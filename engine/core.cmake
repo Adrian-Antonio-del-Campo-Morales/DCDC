@@ -23,6 +23,7 @@ add_library(dcdc_core STATIC
     "${DCDC_CORE_DIR}/src/equipment.cpp"
     "${DCDC_CORE_DIR}/src/metaprogression.cpp"
     "${DCDC_CORE_DIR}/src/movement.cpp"
+    "${DCDC_CORE_DIR}/src/projectiles.cpp"
     "${DCDC_CORE_DIR}/src/run.cpp"
     "${DCDC_CORE_DIR}/src/simulation.cpp"
     "${DCDC_CORE_DIR}/src/world.cpp")

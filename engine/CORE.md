@@ -152,7 +152,10 @@ finalization still run through the shared effects path.
 * `armor`: the equipped body item as `{item_id, definition}`, empty while the run is
   unarmored. `item_id` is the run-local stable item identity: the starting weapons take 1
   and 2; later purchases share the item allocator, so the armor uses the next available ID.
-  The engine owns the installed modifier instances.
+  The engine owns the installed modifier instances;
+* `projectiles`: live travelling shots in ascending ID order, each with `id`, `owner`, `x`, `y`,
+  the fixed `dx`/`dy` direction, `telegraph_ticks` and `lifetime_ticks`. A snapshot omits the
+  list while none exist. The client draws the published tile and never advances the shot.
 
 Each `ActorView` carries `boss`, so the interface can distinguish the floor boss without
 knowing content IDs. `Phase` is `selection`, `running`, `victory` or `defeat`.
@@ -206,6 +209,11 @@ modules:
   walls and the first live enemy on the ray within the weapon reach, then returns a `Hit`
   carrying the catalogue base damage. `ability_targets` returns the live enemies within a
   Manhattan radius in ascending entity ID for the character ability.
+* `engine/src/projectiles.cpp`: `advance_projectile` owns one travelling shot's tick. It spends
+  the telegraph without moving, then moves exactly one cardinal tile, spends one lifetime tick,
+  stops on the first solid tile or floor edge and reports a hit only when the target stands on
+  the entered tile. It never homes and changes no health; `simulation.cpp` builds the `Hit` and
+  resolves it through `effects.cpp`.
 * `engine/src/effects.cpp`: `resolve_effects` owns every health change. It applies the flat
   adjustments, the catalogue multipliers and the FIFO trigger queue; see
   [Effects and damage](#effects-and-damage).
@@ -267,12 +275,18 @@ of the tick and ends the run in `Phase::defeat`; later steps accept only `Return
   same way.
 * Enemies decide individually: attack when the player stands on a clear cardinal ray within
   `attack_range` and their cooldown is ready, hold the ray while it holds, otherwise step
-  toward the player along the dominant axis on every sixth tick. Enemy attacks are
-  re-checked against the post-movement ray and cooldowns at resolution time, so a player who
+  toward the player along the dominant axis on every sixth tick. A `slinger` fires instead of
+  striking: the shot starts on its tile with the direction fixed from the post-movement
+  positions, spends its telegraph, then moves one tile per tick for its finite lifetime. Walls
+  consume it and it only checks the player, so stepping off the line dodges it. Its impact is a
+  normal `Hit` with the shooter's captured modifiers through the effects resolver. Enemy attacks
+  are re-checked against the post-movement ray and cooldowns at resolution time, so a player who
   stepped off the ray or behind a wall avoids the hit. The enemy ray tests walls only, unlike a ranged player attack, which stops at the first live enemy.
-* The first boss death sets `exit_available`; the player chooses when to send `AdvanceFloor`.
-  The second boss death wins the run. Player death loses it, and a same-tick double death is a
-  defeat.
+* A boss death before the last floor sets `exit_available`; the player chooses when to send
+  `AdvanceFloor`. In the shipped five-floor expedition, the fifth Warden's death summons the
+  Warden Ascendant with a fresh entity ID. Defeating the Ascendant wins the run. On shorter
+  expeditions, defeating the final Warden wins the run. Player death takes precedence, including when the
+  Ascendant's retaliation kills the player during a lethal hit.
 * `start_run` installs the character's loadout (both weapons, active slot 0) and the floor's
   spawns; `advance_floor` keeps health, loadout and ID allocation.
 * Defeated enemies pay coins when they leave in finalize: 2 for a regular enemy and 5 for a
@@ -297,7 +311,7 @@ of the tick and ends the run in `Phase::defeat`; later steps accept only `Return
 
 `engine/src/content.cpp` reads `catalogue.json` from `SimulationConfig::content_directory`
 with `nlohmann::json` and rejects invalid data with the file and field. The format is
-documented in `data/README.md`. The shipped enemies are `sentinel`, the ranged `archer` (4 HP, 1 damage, range 4, 120 ticks) and the boss `warden`; generated floors 3 and later alternate sentinels and archers and always carry at least one archer, the fallback layout included, while floors 1 and 2 and the fixture keep sentinels only. The two active abilities, `sunder` (fixed 2 damage, Manhattan radius 2, 180-tick
+documented in `data/README.md`. The shipped enemies are `sentinel`, the direct-strike ranged `archer` (4 HP, 1 damage, range 4, 120 ticks), the travelling-shot `slinger` (4 HP, 1 damage, range 4, 150 ticks, 30-tick telegraph, 8-tick lifetime) and the boss `warden`; generated floors 3 and later place the slinger at index 2, archers on odd indexes and sentinels elsewhere, and always carry at least one of each ranged path, the fallback layout included, while floors 1 and 2 and the fixture keep sentinels only. The two active abilities, `sunder` (fixed 2 damage, Manhattan radius 2, 180-tick
 cooldown) on the `wanderer` and `cleave` (fixed 5 damage, Manhattan radius 1, 240-tick
 cooldown) on `vanguard`, are each declared by exactly one character. The passive `keen_edge` adds a flat damage bonus to the
 holder's attacks; the native suite runs the same attack with and without it and compares the
@@ -470,18 +484,16 @@ dcdc engine tests: all checks passed
 dcdc metaprogression tests: all checks passed
 ```
 
-## Notes for the host and browser agents
+## Host and browser integration
 
-The extension is additive: existing `GameView` fields, `Command` alternatives and the behavior
-of `Scenario::fixture` are unchanged. The host already consumes all of it, so nothing on this
-page is pending host work:
+The native host maps the expedition view and commands to protocol v2 and keeps the fixed-floor fixture on v1:
 
 * protocol v2 publishes `phase` as `selection`, `running`, `victory` or `defeat` (`phase_name`
   in `engine/src/connection.cpp`). A v2 delta never crosses a phase change: it returns empty and
   the publication falls back to a snapshot, so both terminal phases reach the client as a full
   baseline instead of a changed field.
 * v2 snapshots also carry `weapons`, `activeWeaponSlot`, `playerHealth`, `ticksUntilAttack`,
-  `ability`, `ticksUntilAbility`, `exitAvailable`, `coins`, `shopOffers` and `boss` on every
+  `armor`, `acquiredPassives`, `ability`, `ticksUntilAbility`, `exitAvailable`, `coins`, `shopOffers` and `boss` on every
   actor; v2 deltas carry only the fields that changed and send `view: null` when none did.
   `decode_command` accepts `attack`, `selectWeapon`, `advanceFloor`, `buyOffer`, `useAbility`
   and `returnToSelection` alongside the v1 intents. A magic weapon appears in `weapons` with
@@ -498,17 +510,10 @@ page is pending host work:
 both native suites use to walk a published floor (`engine_tests.cpp` inside the engine's tick
 loop, `host_tests.cpp` through the WebSocket host), with no dependency on either suite.
 
-## Not implemented here
+## Current scope limits
 
-* A profile victory awards the permanent `vigor` upgrade and the `vanguard` character unlock.
-  Its run-local shop offers healing, a weapon damage bonus, the one body armor piece and two
-  weapons: one with a rolled modifier and one magic.
-  Further unlocked characters and the larger catalogue remain for another milestone.
-* Enemy AI is a greedy step with one perpendicular fallback, not a path search.
-* One body armor piece (`spiked_vest`) and two active abilities (`sunder` and `cleave`) are
-  implemented end to end. The rest of the armor catalogue (the design target is 50 pieces), further abilities
-  and ability slots remain for another milestone. Apart from the `hit_echo`, `spiked_vest`,
-  `ashen_edge`, `focusing_lens` and `ember_staff` shop offers, acquisition is not implemented: no expedition reward or drop
-  grants a modifier or trigger, so a shipped definition runs only where an actor, weapon,
-  passive or the equipped body item references it.
+* Enemy movement uses a greedy step with one perpendicular fallback.
+* Expedition equipment and effect acquisitions come from starting loadouts and the inter-floor shop. The profile ledger handles permanent upgrades and character unlocks.
 * The fixture scenario deliberately keeps enemy AI and combat off.
+
+See the [TODO](../TODO.md) for the remaining design and verification work.

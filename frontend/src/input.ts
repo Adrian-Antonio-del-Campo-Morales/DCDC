@@ -94,6 +94,14 @@ export function bindControls(target: Window, emit: (action: InputAction) => void
       emit({ kind: "useAbility" });
       return;
     }
+    if (key === "g") {
+      // Pick up the floor's drop. Reach, the character restriction and duplicates stay the
+      // engine's decisions; the page only forwards the request.
+      event.preventDefault();
+      if (event.repeat) return;
+      emit({ kind: "pickUpLoot" });
+      return;
+    }
     if (key === "enter" || key === "f") {
       event.preventDefault();
       if (event.repeat) return;

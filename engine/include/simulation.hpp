@@ -28,12 +28,16 @@ struct ReturnToSelection {};
 // Buy one inter-floor shop offer by its stable content ID. Ignored when the shop is closed,
 // the offer is not available or already bought, and when the player cannot afford it.
 struct BuyOffer { std::string offer; };
+// Collect the floor's one loot drop. Ignored unless the player stands on it, the item's
+// catalogue character restriction allows this character, and the body slot does not already
+// hold that definition. A refused pickup changes neither the drop nor the loadout.
+struct PickUpLoot {};
 // Use the player character's active ability. Ignored outside a running phase, by a character
 // without an ability, and while the ability's independent cooldown is still running.
 struct UseAbility {};
 
 using Command = std::variant<SelectCharacter, SetMovement, AttackAt, SelectWeapon, AdvanceFloor,
-                             ReturnToSelection, BuyOffer, UseAbility>;
+                             ReturnToSelection, BuyOffer, UseAbility, PickUpLoot>;
 
 struct FloorView { std::vector<std::string> rows; };
 enum class ActorKind { player, enemy };
@@ -72,6 +76,20 @@ struct WeaponView {
 struct ArmorView {
     Id item_id = 0;
     std::string definition;
+    // Presentation tier from the catalogue (`common` or `rare`). Additive: an older payload may
+    // omit it and the client then shows no tier; the real engine always publishes it.
+    std::string rarity;
+};
+// The floor's one deterministic loot drop, published until it is collected. It has no run-local
+// item identity yet: `armor` carries the identity once the player takes it. `characters` is the
+// catalogue restriction (empty means every character), so the browser can state the reason
+// without deciding it.
+struct LootView {
+    std::string definition;
+    std::string rarity;
+    std::vector<std::string> characters;
+    int x = 0;
+    int y = 0;
 };
 // One passive item the run acquired. `item_id` is the run-local stable item identity and
 // `definition` is its catalogue id. Only acquired items are listed: a character's innate
@@ -79,6 +97,20 @@ struct ArmorView {
 struct AcquiredPassiveView {
     Id item_id = 0;
     std::string definition;
+};
+// One travelling enemy shot. Positions are authoritative tiles; `dx`/`dy` is the fixed cardinal
+// direction chosen at fire time. `telegraph_ticks` is the visible wind-up before the first move,
+// and `lifetime_ticks` is the finite number of moves left. Additive v2 publication: v1 never
+// publishes it and an older v2 baseline treats a missing list as no shots.
+struct ProjectileView {
+    Id id = 0;
+    Id owner = 0;
+    int x = 0;
+    int y = 0;
+    int dx = 0;
+    int dy = 0;
+    unsigned telegraph_ticks = 0;
+    unsigned lifetime_ticks = 0;
 };
 // The player character's active ability: catalogue values plus its own cadence. Empty for a
 // character without one. The engine owns the cooldown; no client prices or ranges it.
@@ -118,9 +150,16 @@ struct GameView {
     // Equipped body item, empty while the run is unarmored. Additive: v1 never publishes it
     // and an older v2 reader treats a missing field as no armor.
     std::optional<ArmorView> armor;
+    // Floor's uncollected loot drop, absent when there is none. A snapshot omits it while none
+    // exists; a delta publishes an explicit null when the drop is collected.
+    std::optional<LootView> loot;
     // Passive items acquired during the run, in acquisition order. Additive: v1 never publishes
     // it and an older v2 reader treats a missing field as an empty list.
     std::vector<AcquiredPassiveView> acquired_passives;
+    // Live travelling shots in ascending ID order. A snapshot omits the field while none exist;
+    // a delta publishes the complete list when it changed and an empty array when the last shot
+    // left. The client draws only these authoritative positions.
+    std::vector<ProjectileView> projectiles;
     // Profile-wide identity of this run's rewards, empty when no profile is configured.
     // It is not part of the wire contract; the host never sends it.
     std::string run_key;

@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { GameClientState, applyGameDelta, decodeGameMessage } from "../src/game";
-import type { GameActor } from "../src/game";
+import type { GameActor, Projectile } from "../src/game";
 import { projectTile } from "../src/renderer";
 import type { ClientMessage, Delta, Snapshot } from "../src/protocol";
 import {
@@ -121,6 +121,61 @@ test.describe("wire contract and client state", () => {
     expect(projectTile(0, 1, 64, 32)).toEqual({ x: -32, y: 16 });
     expect(projectTile(2, 3, 64, 32)).toEqual({ x: -32, y: 80 });
   });
+});
+
+/** Counts the bright projectile core the renderer paints from the published shot. */
+function countProjectilePixels(): number {
+  const canvas = document.querySelector<HTMLCanvasElement>("#world");
+  if (!canvas) return 0;
+  const context = canvas.getContext("2d");
+  if (!context) return 0;
+  const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
+  let pixels = 0;
+  for (let index = 0; index < data.length; index += 4) {
+    const r = data[index];
+    const g = data[index + 1];
+    const b = data[index + 2];
+    const a = data[index + 3];
+    if (a > 0 && r > 230 && g < 130 && b > 190) pixels += 1;
+  }
+  return pixels;
+}
+
+test("decodes a projectile from the wire and draws its published tile", async ({ page, peer }) => {
+  const projectile: Projectile = {
+    id: 9,
+    owner: 2,
+    x: 2,
+    y: 1,
+    dx: 1,
+    dy: 0,
+    telegraphTicks: 5,
+    lifetimeTicks: 6,
+  };
+  const payload = {
+    type: "snapshot", session: 1, runId: 1, floorId: 1, tick: 4, revision: 2, ack: 0,
+    phase: "running",
+    floor: { rows: ["#####", "#...#", "#...#", "#####"] },
+    playerId: 1,
+    characters: ["wanderer"],
+    entities: [
+      { id: 1, kind: "player", boss: false, definition: "wanderer", x: 1, y: 1, hp: 10 },
+      { id: 2, kind: "enemy", boss: false, definition: "slinger", x: 3, y: 2, hp: 4 },
+    ],
+    weapons: [],
+    activeWeaponSlot: -1,
+    playerHealth: 10,
+    ticksUntilAttack: 0,
+    exitAvailable: false,
+    projectiles: [projectile],
+  };
+  const decoded = snapshotOf(payload);
+  expect(decoded.projectiles).toEqual([projectile]);
+
+  await openGame(page, peer);
+  await selectWanderer(page);
+  peer.sendSnapshotWithProjectiles([projectile]);
+  await expect.poll(() => page.evaluate(countProjectilePixels)).toBeGreaterThan(20);
 });
 
 test("shows the character choice and draws the isometric floor", async ({ page, peer }) => {

@@ -2,7 +2,8 @@ import type {
   AcquiredPassive, GameIntent, GameSnapshot, GameView, ShopOffer, Weapon,
 } from "./game";
 import {
-  abilityOf, activeWeaponOf, bossOf, equippedArmorOf, labelFor, playerOf, weaponModifiersOf,
+  abilityOf, activeWeaponOf, bossOf, equippedArmorOf, finalEncounterOf, labelFor, lootOf, playerOf,
+  weaponModifiersOf,
 } from "./game";
 
 type Layout = {
@@ -22,6 +23,12 @@ type Layout = {
   weaponItem: HTMLElement;
   weaponRoll: HTMLElement;
   armor: HTMLElement;
+  armorRarity: HTMLElement;
+  lootBlock: HTMLElement;
+  loot: HTMLElement;
+  lootRarity: HTMLElement;
+  lootHint: HTMLElement;
+  pickup: HTMLButtonElement;
   passivesBlock: HTMLElement;
   passives: HTMLElement;
   ability: HTMLElement;
@@ -242,11 +249,39 @@ function createLayout(root: HTMLElement, emit: (intent: GameIntent) => void): La
   const armor = doc.createElement("span");
   armor.dataset.role = "armor";
   armor.textContent = "None";
-  armorLine.append("Body armor: ", armor);
+  const armorRarity = doc.createElement("span");
+  armorRarity.className = "active-armor__rarity";
+  armorRarity.dataset.role = "armor-rarity";
+  armorLine.append("Body armor: ", armor, armorRarity);
   const weapons = doc.createElement("ol");
   weapons.className = "weapons";
   weapons.dataset.role = "weapons";
   armory.body.append(weaponLine, weaponMeta, armorLine, weapons);
+
+  // The floor's one drop. It is hidden while there is none; when one exists, the engine
+  // publishes its catalogue tier and character restriction, and the button only asks for a
+  // pickup the engine still decides (reach, restriction and duplicates).
+  const lootBlock = section(doc, "Loot");
+  lootBlock.element.dataset.block = "loot";
+  const lootLine = doc.createElement("p");
+  lootLine.className = "loot";
+  const loot = doc.createElement("span");
+  loot.dataset.role = "loot";
+  const lootRarity = doc.createElement("span");
+  lootRarity.className = "loot__rarity";
+  lootRarity.dataset.role = "loot-rarity";
+  lootLine.append(loot, " ", lootRarity);
+  const lootHint = doc.createElement("p");
+  lootHint.className = "loot__hint";
+  lootHint.dataset.role = "loot-hint";
+  const pickup = doc.createElement("button");
+  pickup.type = "button";
+  pickup.className = "loot__pickup";
+  pickup.dataset.role = "pickup";
+  pickup.textContent = "Pick up (G)";
+  pickup.disabled = true;
+  pickup.addEventListener("click", () => emit({ kind: "pickUpLoot" }));
+  lootBlock.body.append(lootLine, lootHint, pickup);
 
   // The engine publishes only the passives the run acquired, never the character's innate
   // ones, so this list is the run's whole acquired inventory. It is keyed by item identity and
@@ -344,13 +379,15 @@ function createLayout(root: HTMLElement, emit: (intent: GameIntent) => void): La
   // Vitals, loadout, objective and controls come first: they stay on screen in small
   // windows, while the diagnostic details sink to the bottom.
   expedition.element.classList.add("block--details");
-  panel.append(header, vitals.element, armory.element, passivesBlock.element, abilityBlock.element,
-               supply.element, objective.element, controls.element, expedition.element);
+  panel.append(header, vitals.element, armory.element, lootBlock.element,
+               passivesBlock.element, abilityBlock.element, supply.element, objective.element,
+               controls.element, expedition.element);
   root.append(panel);
 
   const layout: Layout = {
     status, phase, session, run, floor, tick, player, tile,
-    health, healthBar, healthTrack, weapon, weaponMeta, weaponItem, weaponRoll, armor,
+    health, healthBar, healthTrack, weapon, weaponMeta, weaponItem, weaponRoll, armor, armorRarity,
+    lootBlock: lootBlock.element, loot, lootRarity, lootHint, pickup,
     passivesBlock: passivesBlock.element, passives, ability, abilityState, abilityButton, weapons,
     shop: supply.element, coins, shopOffers, shopHint,
     attack, exit, boss, threats,
@@ -580,10 +617,35 @@ export function renderUI(root: HTMLElement, screen: HTMLElement, view: GameSnaps
   layout.armor.textContent = armor ? labelFor(armor.definition) : "None";
   if (armor) layout.armor.dataset.itemId = String(armor.itemId);
   else delete layout.armor.dataset.itemId;
+  // The tier is published engine content; an older baseline without it shows no tier at all.
+  layout.armorRarity.textContent = armor?.rarity === undefined ? "" : ` · ${armor.rarity}`;
+  layout.armorRarity.dataset.rarity = armor?.rarity ?? "";
   if (view) renderWeapons(layout.weapons, view);
   else {
     layout.weapons.replaceChildren();
     layout.weapons.dataset.list = "";
+  }
+
+  const drop = view ? lootOf(view) : null;
+  layout.lootBlock.hidden = drop === null;
+  if (drop) {
+    const onTile = player !== null && player.x === drop.x && player.y === drop.y;
+    layout.loot.textContent = `${labelFor(drop.definition)} · tile ${drop.x},${drop.y}`;
+    layout.lootRarity.textContent = drop.rarity;
+    layout.lootRarity.dataset.rarity = drop.rarity;
+    // The requirement is the engine's catalogue restriction published with the drop, not a
+    // client rule; the button still sends the request so the engine decides it.
+    const requirement = drop.characters.length === 0
+      ? "Any character can wear it"
+      : `Requires ${drop.characters.map(labelFor).join(" or ")}`;
+    layout.lootHint.textContent = onTile
+      ? `${requirement}. Pick it up to equip or replace your body item.`
+      : `${requirement}. Stand on the drop to take it.`;
+    layout.pickup.textContent = onTile ? "Pick up (G)" : "Stand on the drop";
+    layout.pickup.disabled = !(onTile && view?.phase === "running" && status === "connected");
+  } else {
+    layout.pickup.disabled = true;
+    layout.lootHint.textContent = "";
   }
 
   // A v1 host publishes no loadout and no economy, so the passive block stays hidden there
@@ -621,7 +683,13 @@ export function renderUI(root: HTMLElement, screen: HTMLElement, view: GameSnaps
     : view?.phase === "running" ? "Sealed" : "—";
 
   const boss = view ? bossOf(view) : null;
-  layout.boss.textContent = boss ? `${labelFor(boss.definition)} · ${boss.hp} HP` : view?.phase === "running" ? "None here" : "—";
+  // The five-floor expedition's extra encounter is the published boss with its own definition,
+  // so it gets a distinct cue without any new wire field.
+  const finale = view ? finalEncounterOf(view) : null;
+  layout.boss.textContent = boss === null
+    ? view?.phase === "running" ? "None here" : "—"
+    : `${finale === null ? "" : "Final encounter — "}${labelFor(boss.definition)} · ${boss.hp} HP`;
+  layout.boss.dataset.finalEncounter = finale === null ? "false" : "true";
   layout.threats.textContent = view
     ? String(view.entities.filter((actor) => actor.id !== view.playerId).length)
     : "—";

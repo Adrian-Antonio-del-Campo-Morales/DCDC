@@ -73,6 +73,13 @@ export function startClient(page: Document, url: string): () => void {
         // Targeting, damage and the cooldown stay in the engine; this only declines a request
         // the published view already says would be ignored.
         return state.ability != null && (state.ticksUntilAbility ?? 0) === 0;
+      case "pickUpLoot": {
+        // Only a request from the drop's tile; whether the character may wear it is the
+        // engine's catalogue rule and stays there.
+        const loot = state.loot ?? null;
+        const me = state.entities.find((actor) => actor.id === state.playerId) ?? null;
+        return loot !== null && me !== null && me.x === loot.x && me.y === loot.y;
+      }
     }
   };
 

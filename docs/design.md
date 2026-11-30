@@ -14,6 +14,8 @@ The economy includes coins and shops. Save data is limited to unlocks and perman
 
 A full run must be playable in the browser, from character selection through at least five procedurally generated floors to the final boss fight.
 
+The playable expedition supports up to five floors and uses the Warden on every floor. A five-floor expedition adds the Warden Ascendant after the fifth Warden. The [vertical prototype plan](vertical-prototype.md) defines the next milestone. The [TODO](../TODO.md) tracks the gap between the current catalogue and the full-game minimums.
+
 | Content | Minimum |
 | --- | ---: |
 | Playable characters | 5 |
