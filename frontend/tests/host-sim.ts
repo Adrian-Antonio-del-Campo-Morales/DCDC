@@ -1,6 +1,6 @@
 import type {
-  Ability, Armor, GameActor, GameClientMessage, GameDelta, GameIntent, GamePhase, GameSnapshot, GameView,
-  ShopOffer, Weapon,
+  Ability, AcquiredPassive, Armor, GameActor, GameClientMessage, GameDelta, GameIntent, GamePhase,
+  GameSnapshot, GameView, ShopOffer, Weapon,
 } from "../src/game";
 
 /** Wire version this stand-in speaks; mirrors PROTOCOL_VERSION in src/protocol-v2.ts.
@@ -48,6 +48,9 @@ export const EMBER_STAFF = {
   price: 6,
 };
 
+/** The one purchasable passive: the catalogue item appends one 3/2 multiplier for the run. */
+export const FOCUSING_LENS = { definition: "focusing_lens", price: 6 } as const;
+
 /** The one purchasable weapon of this slice, mirrored from the frozen weapon contract. */
 export const ASHEN_EDGE = {
   definition: "ashen_edge",
@@ -94,6 +97,9 @@ export class HostSim {
   coins?: number;
   shopOffers?: ShopOffer[];
   armor?: Armor | null;
+  /** Acquired passives stay absent until a run buys one, so pre-slice snapshots are unchanged
+   *  and the client's own default (an empty list) applies. */
+  acquiredPassives?: AcquiredPassive[];
   /** Ability state stays absent until a run installs it, so older views stay unchanged. */
   ability?: Ability | null;
   ticksUntilAbility = 0;
@@ -139,6 +145,7 @@ export class HostSim {
     this.coins = undefined;
     this.shopOffers = undefined;
     this.armor = undefined;
+    this.acquiredPassives = undefined;
     this.ability = undefined;
     this.ticksUntilAbility = 0;
     this.nextEntityId = 1;
@@ -181,6 +188,9 @@ export class HostSim {
     if (this.coins !== undefined) view.coins = this.coins;
     if (this.shopOffers !== undefined) view.shopOffers = this.shopOffers.map((offer) => ({ ...offer }));
     if (this.armor !== undefined) view.armor = this.armor === null ? null : { ...this.armor };
+    if (this.acquiredPassives !== undefined) {
+      view.acquiredPassives = this.acquiredPassives.map((passive) => ({ ...passive }));
+    }
     if (this.ability !== undefined) {
       view.ability = this.ability === null ? null : { ...this.ability };
       view.ticksUntilAbility = this.ticksUntilAbility;
@@ -437,6 +447,28 @@ export class HostSim {
     const offer = this.shopOffers?.find((entry) => entry.id === offerId);
     if (!offer) return;
     if ((this.coins ?? 0) < offer.price) return;
+
+    // A passive is appended once and needs no weapon slot; the owned definition is the whole
+    // once-per-run authority, so a rebuy is refused before an item id is allocated.
+    if (offerId === FOCUSING_LENS.definition) {
+      if (this.acquiredPassives?.some(
+        (passive) => passive.definition === FOCUSING_LENS.definition)) return;
+      this.acquiredPassives = [
+        ...(this.acquiredPassives ?? []),
+        { itemId: this.nextItemId, definition: FOCUSING_LENS.definition },
+      ];
+      this.nextItemId += 1;
+      this.coins = (this.coins ?? 0) - offer.price;
+      this.shopOffers = this.shopOffers?.filter((entry) => entry.id !== offer.id);
+      this.tick += 3;
+      this.publishDelta([], [], {
+        acquiredPassives: this.acquiredPassives.map((passive) => ({ ...passive })),
+        coins: this.coins,
+        shopOffers: (this.shopOffers ?? []).map((entry) => ({ ...entry })),
+      });
+      return;
+    }
+
     const slot = this.activeWeaponSlot;
     if (!this.weapons.some((weapon) => weapon.slot === slot)) return;
 

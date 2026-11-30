@@ -68,6 +68,9 @@ inline constexpr const char* kOfferSpikedVest = "spiked_vest";
 // The one weapon offer. Its id is the catalogue weapon it buys into the active slot; the same
 // generic buyOffer command consumes one entry of the weapon's roll_pool.
 inline constexpr const char* kOfferAshenEdge = "ashen_edge";
+// The one passive offer. Its id is the catalogue passive it adds to the run; the passive is
+// appended once and never replaced, so no separate purchase ledger is needed.
+inline constexpr const char* kOfferFocusingLens = "focusing_lens";
 // The magic weapon offer. It is sold into the same ACTIVE slot with no roll: the catalogue
 // definition carries no roll_pool, so the purchase installs its own modifiers only.
 inline constexpr const char* kOfferEmberStaff = "ember_staff";
@@ -76,6 +79,7 @@ inline constexpr unsigned kSharpenPrice = 5;
 inline constexpr unsigned kHitEchoPrice = 5;
 inline constexpr unsigned kSpikedVestPrice = 6;
 inline constexpr unsigned kAshenEdgePrice = 6;
+inline constexpr unsigned kFocusingLensPrice = 6;
 inline constexpr unsigned kEmberStaffPrice = 6;
 inline constexpr int kBandageHeal = 3;
 inline constexpr int kSharpenDamageBonus = 1;

@@ -426,6 +426,14 @@ public:
         shared_.incoming.pop_front();
         const Json parsed = Json::parse(text, nullptr, false);
         if (parsed.is_discarded()) return std::nullopt;
+        // Track the newest revision this client has read. A delta's baseRevision is the host's
+        // last sent revision, which is exactly this value when messages are consumed in order;
+        // caching a revision from an older message races the every-third-tick cadence.
+        if (parsed.is_object() && parsed.contains("revision") &&
+            parsed["revision"].is_number_integer()) {
+            previous_revision_ = last_revision_;
+            last_revision_ = parsed["revision"].get<long long>();
+        }
         return parsed;
     }
 
@@ -441,6 +449,11 @@ public:
             if (predicate(*message)) return message;
         }
     }
+
+    // The newest revision this client has actually read, updated by every receive, and the one
+    // read immediately before it: a delta's baseRevision names that previous publication.
+    long long last_revision() const { return last_revision_; }
+    long long previous_revision() const { return previous_revision_; }
 
     bool wait_closed(int timeout_ms) {
         std::unique_lock<std::mutex> lock(shared_.mutex);
@@ -587,6 +600,8 @@ private:
     lws_context* context_ = nullptr;
     std::thread thread_;
     std::atomic<bool> running_{true};
+    long long last_revision_ = 0;
+    long long previous_revision_ = 0;
 };
 
 thread_local TestClient::Shared* TestClient::t_shared = nullptr;
@@ -863,7 +878,6 @@ void run_live_tests() {
     const auto running = client.receive_matching(
         [](const Json& message) { return message["type"] == "snapshot"; }, 3000);
     check(running.has_value(), "selecting the character publishes a running snapshot");
-    long long last_revision = 1;
     if (running) {
         check((*running)["phase"] == "running", "the run starts on floor 1");
         check((*running)["runId"] == 1 && (*running)["floorId"] == 1 &&
@@ -882,7 +896,6 @@ void run_live_tests() {
         check(sentinel && (*sentinel)["kind"] == "enemy" && (*sentinel)["x"] == 3 &&
                   (*sentinel)["y"] == 1 && (*sentinel)["hp"] == 5,
               "the sentinel stands at (3,1) with 5 HP");
-        last_revision = (*running)["revision"].get<long long>();
     }
 
     // Movement: deltas name their base revision and carry the changed actor.
@@ -893,7 +906,7 @@ void run_live_tests() {
     if (moved) {
         check((*moved)["upsert"].size() == 1, "a delta carries complete changed actor records");
         check((*moved)["remove"].empty(), "a delta with no removals sends an empty list");
-        check((*moved)["baseRevision"] == last_revision,
+        check((*moved)["baseRevision"] == client.previous_revision(),
               "the delta names the last sent revision as its base");
         check((*moved)["ack"] == 2, "the movement is acknowledged when it was consumed");
         check((*moved)["tick"].get<long long>() % 3 == 0,
@@ -1465,6 +1478,52 @@ void run_v2_codec_tests(const Json& fixture) {
               cleared_ability["view"]["ability"].is_null() &&
               cleared_ability["view"]["ticksUntilAbility"] == 0,
           "a delta clears the ability with an explicit null and zeroes its cooldown");
+
+    // The acquired passive list is one additive whole array: a snapshot always carries it, a
+    // delta omits an unchanged list, republishes a changed one and clears it with an empty
+    // array, and a v1 message never carries it.
+    dcdc::GameView passive_view = expedition_floor_one(22);
+    passive_view.acquired_passives = {dcdc::AcquiredPassiveView{3, "focusing_lens"}};
+    const Json passive_snapshot =
+        parse(dcdc::encode_snapshot_v2(v2_session(0, 0), passive_view, 1));
+    check(passive_snapshot["acquiredPassives"].size() == 1 &&
+              passive_snapshot["acquiredPassives"][0]["itemId"] == 3 &&
+              passive_snapshot["acquiredPassives"][0]["definition"] == "focusing_lens",
+          "a snapshot publishes the acquired passive list with its item identity");
+
+    dcdc::HostSession passive_delivery = v2_session(11, 10);
+    passive_delivery.last_sent = expedition_floor_one(22);
+    const Json passive_delta =
+        parse(dcdc::encode_delta_v2(passive_delivery, passive_view, 11));
+    check(passive_delta["view"].is_object() &&
+              passive_delta["view"].contains("acquiredPassives") &&
+              passive_delta["view"]["acquiredPassives"].size() == 1,
+          "an acquired passive travels as the changed whole array");
+
+    passive_delivery.last_sent = passive_view;
+    dcdc::GameView passive_unchanged = passive_view;
+    passive_unchanged.tick = 25;
+    const Json retained = parse(dcdc::encode_delta_v2(passive_delivery, passive_unchanged, 12));
+    check(retained["view"].is_null() || !retained["view"].contains("acquiredPassives"),
+          "an unchanged acquired list is omitted from the delta");
+
+    dcdc::GameView passive_cleared = passive_unchanged;
+    passive_cleared.acquired_passives.clear();
+    const Json cleared_list =
+        parse(dcdc::encode_delta_v2(passive_delivery, passive_cleared, 13));
+    check(cleared_list["view"].is_object() &&
+              cleared_list["view"].contains("acquiredPassives") &&
+              cleared_list["view"]["acquiredPassives"].is_array() &&
+              cleared_list["view"]["acquiredPassives"].empty(),
+          "a delta clears the acquired list with an empty array");
+
+    Json legacy_passive_baseline = fixture["running"];
+    legacy_passive_baseline.erase("acquiredPassives");
+    const auto legacy_passive_applied =
+        apply_reference_delta(legacy_passive_baseline, fixture["attacked"]);
+    check(legacy_passive_applied.has_value() &&
+              !legacy_passive_applied->contains("acquiredPassives"),
+          "an older v2 baseline without the list stays valid and reads as empty");
 
     check(parse(dcdc::encode_snapshot_v2(v2_session(39, 0), expedition_floor_two(185), 90)) ==
               fixture["floorTwo"],

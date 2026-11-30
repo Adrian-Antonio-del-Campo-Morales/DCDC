@@ -196,7 +196,8 @@ body {
   color: var(--accent);
 }
 
-.weapons {
+.weapons,
+.passives {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -207,7 +208,8 @@ body {
   color: var(--muted);
 }
 
-.weapons li {
+.weapons li,
+.passives li {
   padding: 4px 8px;
   border: 1px solid transparent;
   border-radius: 6px;

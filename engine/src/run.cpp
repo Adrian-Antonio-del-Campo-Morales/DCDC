@@ -287,6 +287,15 @@ void describe_shop(const Run& run, const Catalogue& catalogue, std::vector<ShopO
         !bought_weapon(run, kOfferAshenEdge)) {
         offers.push_back(ShopOfferView{kOfferAshenEdge, kAshenEdgePrice});
     }
+    // The passive is sold once per run. The owned definition, not a purchase flag, is the
+    // authority: a passive is appended and never replaced, so an owned one hides the offer.
+    const auto focusing_lens = catalogue.passives.find(kOfferFocusingLens);
+    if (focusing_lens != catalogue.passives.end() &&
+        run.world.entities.find(run.player_id) != run.world.entities.end() &&
+        std::none_of(run.loadout.passives.begin(), run.loadout.passives.end(),
+                     [](const Item& item) { return item.definition == kOfferFocusingLens; })) {
+        offers.push_back(ShopOfferView{kOfferFocusingLens, kFocusingLensPrice});
+    }
     // The magic weapon is listed last in the same window. It needs no roll pool: the purchase
     // installs the catalogue definition's own modifiers and never rolls.
     if (find_weapon(catalogue, kOfferEmberStaff) != nullptr &&
@@ -334,6 +343,21 @@ bool buy_offer(Run& run, const Catalogue& catalogue, const std::string& offer) {
         if (!equip_armor(run.loadout, std::move(item))) return false;
         install_modifiers(catalogue, run.player_id, run.loadout.armor->modifiers,
                           run.next_effect_id, run.loadout.armor->modifier_instances);
+        ++run.next_item_id;
+    } else if (offer == kOfferFocusingLens) {
+        // Append one passive item with a run-local identity and its modifier instances installed
+        // exactly once, owned by that item identity like a weapon's instances. A passive is
+        // never replaced, so this append is the whole acquisition.
+        const auto passive = catalogue.passives.find(kOfferFocusingLens);
+        const auto player = run.world.entities.find(run.player_id);
+        if (passive == catalogue.passives.end() || player == run.world.entities.end()) return false;
+        Item item;
+        item.id = run.next_item_id;
+        item.definition = passive->second.id;
+        item.modifiers = passive->second.modifiers;
+        install_modifiers(catalogue, item.id, item.modifiers, run.next_effect_id,
+                          item.modifier_instances);
+        run.loadout.passives.push_back(std::move(item));
         ++run.next_item_id;
     } else if (offer == kOfferAshenEdge || offer == kOfferEmberStaff) {
         // Buy one weapon into the ACTIVE slot only. Both weapon offers share one helper: the
@@ -412,6 +436,11 @@ GameView describe_run(const Run& run, const Catalogue& catalogue, Id tick,
         view.armor = equipped;
     }
     view.coins = run.coins;
+    // Acquired passives are published in every phase and keep the run-local item identity, so
+    // the client labels the items it owns instead of inferring effects from a definition.
+    for (const Item& passive : run.loadout.passives) {
+        view.acquired_passives.push_back(AcquiredPassiveView{passive.id, passive.definition});
+    }
     if (phase == Phase::running) describe_shop(run, catalogue, view.shop_offers);
     return view;
 }

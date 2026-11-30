@@ -1,4 +1,6 @@
-import type { GameIntent, GameSnapshot, GameView, ShopOffer, Weapon } from "./game";
+import type {
+  AcquiredPassive, GameIntent, GameSnapshot, GameView, ShopOffer, Weapon,
+} from "./game";
 import {
   abilityOf, activeWeaponOf, bossOf, equippedArmorOf, labelFor, playerOf, weaponModifiersOf,
 } from "./game";
@@ -20,6 +22,8 @@ type Layout = {
   weaponItem: HTMLElement;
   weaponRoll: HTMLElement;
   armor: HTMLElement;
+  passivesBlock: HTMLElement;
+  passives: HTMLElement;
   ability: HTMLElement;
   abilityState: HTMLElement;
   abilityButton: HTMLButtonElement;
@@ -127,6 +131,9 @@ const SHOP_EFFECTS: Readonly<Record<string, string>> = {
   hit_echo: "Deals 1 extra damage to the target of every weapon hit for the rest of the run",
   // The description states the engine's effect, never a price or a bonus the page invents.
   spiked_vest: "Equip one body item: +1 damage to every weapon hit for the rest of the run",
+  // One purchasable passive: the catalogue item is a pure 3/2 multiplier on every weapon hit,
+  // and the shop names only the definition the engine appends to the run.
+  focusing_lens: "Adds one passive: ×3/2 damage to every weapon hit for the rest of the run",
   // The purchase rolls exactly one of two modifiers; the shop says so up front and never
   // previews which one, because that roll happens inside the accepted purchase in the engine.
   ashen_edge:
@@ -241,6 +248,17 @@ function createLayout(root: HTMLElement, emit: (intent: GameIntent) => void): La
   weapons.dataset.role = "weapons";
   armory.body.append(weaponLine, weaponMeta, armorLine, weapons);
 
+  // The engine publishes only the passives the run acquired, never the character's innate
+  // ones, so this list is the run's whole acquired inventory. It is keyed by item identity and
+  // definition, so an unchanged list is never rebuilt.
+  const passivesBlock = section(doc, "Passives");
+  passivesBlock.element.dataset.block = "passives";
+  const passives = doc.createElement("ul");
+  passives.className = "passives";
+  passives.dataset.role = "passives";
+  passives.setAttribute("aria-label", "Acquired passives");
+  passivesBlock.body.append(passives);
+
   // The ability block is server-driven like the rest: the definition and its numbers come from
   // the published view, the cooldown is the published countdown, and the button only asks for a
   // use the view already allows. It is built once, so its handler survives every update.
@@ -326,14 +344,14 @@ function createLayout(root: HTMLElement, emit: (intent: GameIntent) => void): La
   // Vitals, loadout, objective and controls come first: they stay on screen in small
   // windows, while the diagnostic details sink to the bottom.
   expedition.element.classList.add("block--details");
-  panel.append(header, vitals.element, armory.element, abilityBlock.element, supply.element,
-               objective.element, controls.element, expedition.element);
+  panel.append(header, vitals.element, armory.element, passivesBlock.element, abilityBlock.element,
+               supply.element, objective.element, controls.element, expedition.element);
   root.append(panel);
 
   const layout: Layout = {
     status, phase, session, run, floor, tick, player, tile,
-    health, healthBar, healthTrack, weapon, weaponMeta, weaponItem, weaponRoll, armor, ability,
-    abilityState, abilityButton, weapons,
+    health, healthBar, healthTrack, weapon, weaponMeta, weaponItem, weaponRoll, armor,
+    passivesBlock: passivesBlock.element, passives, ability, abilityState, abilityButton, weapons,
     shop: supply.element, coins, shopOffers, shopHint,
     attack, exit, boss, threats,
   };
@@ -403,6 +421,25 @@ function renderCharacters(container: HTMLElement, characters: readonly string[],
     empty.className = "empty";
     empty.textContent = "Waiting for the character catalogue…";
     container.append(empty);
+  }
+}
+
+function renderPassives(list: HTMLElement, passives: readonly AcquiredPassive[]): void {
+  const key = passives.map((passive) => `${passive.itemId}:${passive.definition}`).join("|");
+  if (list.dataset.list === key) return;
+  list.dataset.list = key;
+  list.replaceChildren();
+  for (const passive of passives) {
+    const item = list.ownerDocument.createElement("li");
+    item.dataset.itemId = String(passive.itemId);
+    item.textContent = `${labelFor(passive.definition)} · Item ${passive.itemId}`;
+    list.append(item);
+  }
+  if (passives.length === 0) {
+    const item = list.ownerDocument.createElement("li");
+    item.className = "empty";
+    item.textContent = "No passive items acquired";
+    list.append(item);
   }
 }
 
@@ -548,6 +585,14 @@ export function renderUI(root: HTMLElement, screen: HTMLElement, view: GameSnaps
     layout.weapons.replaceChildren();
     layout.weapons.dataset.list = "";
   }
+
+  // A v1 host publishes no loadout and no economy, so the passive block stays hidden there
+  // instead of claiming the run owns none. An older v2 snapshot omits only this key and reads
+  // as the run's real empty list.
+  const passivesPublished = view !== null && view.phase !== "selection" &&
+    (view.weapons.length > 0 || view.coins !== undefined || view.shopOffers !== undefined);
+  layout.passivesBlock.hidden = !passivesPublished;
+  if (view && passivesPublished) renderPassives(layout.passives, view.acquiredPassives ?? []);
 
   // The ability's availability is the server's: no definition, a non-running phase, a published
   // cooldown or a lost socket all disable the button instead of hiding it, so the HUD and the

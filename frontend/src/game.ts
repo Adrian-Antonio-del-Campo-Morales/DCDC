@@ -1,9 +1,8 @@
 import type { Decoded } from "./connection";
 import { applyDelta as mergeSharedDelta } from "./protocol-v2";
 import type {
-  Ability, Armor, ClientMessage, Delta, Floor, GameActor, GameEnvelope, GamePhase, GameView, Intent,
-  ShopOffer,
-  Snapshot, Weapon,
+  Ability, AcquiredPassive, Armor, ClientMessage, Delta, Floor, GameActor, GameEnvelope, GamePhase,
+  GameView, Intent, ShopOffer, Snapshot, Weapon,
 } from "./protocol-v2";
 
 
@@ -20,7 +19,9 @@ import type {
  */
 
 export { PROTOCOL_VERSION } from "./protocol-v2";
-export type { Ability, Armor, Floor, GameActor, GamePhase, GameView, ShopOffer, Weapon } from "./protocol-v2";
+export type {
+  Ability, AcquiredPassive, Armor, Floor, GameActor, GamePhase, GameView, ShopOffer, Weapon,
+} from "./protocol-v2";
 
 export type GameSnapshot = Snapshot;
 export type GameDelta = Delta;
@@ -37,6 +38,7 @@ const LABELS: Readonly<Record<string, string>> = {
   bandage: "Bandage",
   sharpen: "Sharpen",
   spiked_vest: "Spiked vest",
+  focusing_lens: "Focusing lens",
   ember_staff: "Ember staff",
   sunder: "Sunder",
 };
@@ -164,6 +166,23 @@ function decodeArmor(value: unknown, path: string): Armor {
   };
 }
 
+function decodeAcquiredPassive(value: unknown, path: string): AcquiredPassive {
+  const passive = asObject(value, path);
+  return {
+    itemId: asInteger(passive.itemId, `${path}.itemId`, 1),
+    definition: asText(passive.definition, `${path}.definition`),
+  };
+}
+
+/** The list is complete whenever it is published: an empty array is the run's real empty
+ * inventory, never "unknown". A v1 host and an older v2 snapshot omit the key, which reads as
+ * empty as well.
+ */
+function decodeAcquiredPassives(value: unknown, path: string): AcquiredPassive[] {
+  return asArray(value, path)
+    .map((entry, index) => decodeAcquiredPassive(entry, `${path}[${index}]`));
+}
+
 function decodeAbility(value: unknown, path: string): Ability {
   const ability = asObject(value, path);
   return {
@@ -240,6 +259,11 @@ function decodeView(message: JsonObject): GameView {
       : decodeAbility(message.ability, "ability"),
     ticksUntilAbility: optional(message.ticksUntilAbility, (value) =>
       asInteger(value, "ticksUntilAbility", 0), 0),
+    // A v1 host and an older v2 snapshot publish no acquired passives; both read as an empty
+    // list, which is the run's whole inventory because innate passives are never published.
+    acquiredPassives: message.acquiredPassives === undefined || message.acquiredPassives === null
+      ? []
+      : decodeAcquiredPassives(message.acquiredPassives, "acquiredPassives"),
   };
 }
 
@@ -294,6 +318,13 @@ function decodeViewDelta(value: unknown): Partial<GameView> {
   }
   if (view.ticksUntilAbility !== undefined) {
     partial.ticksUntilAbility = asInteger(view.ticksUntilAbility, "delta.view.ticksUntilAbility", 0);
+  }
+  if (view.acquiredPassives !== undefined) {
+    // Only a published array touches the baseline: an omitted key retains it, and an empty
+    // array is the complete list, so it clears the passive HUD instead of being ignored.
+    partial.acquiredPassives = view.acquiredPassives === null
+      ? []
+      : decodeAcquiredPassives(view.acquiredPassives, "delta.view.acquiredPassives");
   }
   return partial;
 }

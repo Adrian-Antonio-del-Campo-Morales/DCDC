@@ -233,7 +233,15 @@ void test_catalogue() {
         CHECK(whetted->second.kind == dcdc::ModifierKind::flat);
         CHECK_EQ(whetted->second.flat, 1);
     }
-    CHECK_EQ(catalogue.passives.size(), static_cast<std::size_t>(1));
+    CHECK_EQ(catalogue.passives.size(), static_cast<std::size_t>(2));
+    // The purchasable passive is pure modifier content: no flat bonus of its own and the
+    // already-shipped 3/2 multiplier as its only reference.
+    const auto focusing_lens = catalogue.passives.find("focusing_lens");
+    CHECK(focusing_lens != catalogue.passives.end());
+    if (focusing_lens != catalogue.passives.end()) {
+        CHECK_EQ(focusing_lens->second.damage_bonus, 0);
+        CHECK(focusing_lens->second.modifiers == std::vector<std::string>{"blade_focus"});
+    }
     CHECK_EQ(catalogue.abilities.size(), static_cast<std::size_t>(2));
     CHECK_EQ(catalogue.upgrades.size(), static_cast<std::size_t>(1));
 
@@ -1441,7 +1449,7 @@ void test_shop_sells_bandage_and_sharpen_once() {
     CHECK(opened.player_health < 10); // the warden hit the player while it died
     CHECK(offers_are(opened,
                      {{"bandage", 4}, {"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6},
-                      {"ashen_edge", 6}, {"ember_staff", 6}}));
+                      {"ashen_edge", 6}, {"focusing_lens", 6}, {"ember_staff", 6}}));
 
     // Bandage costs four and heals three, never above the starting maximum.
     simulation->step({dcdc::BuyOffer{"bandage"}});
@@ -1451,7 +1459,7 @@ void test_shop_sells_bandage_and_sharpen_once() {
     // The bought offer is withdrawn; the rest stays offered although one coin cannot buy them.
     CHECK(offers_are(healed,
                      {{"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6}, {"ashen_edge", 6},
-                      {"ember_staff", 6}}));
+                      {"focusing_lens", 6}, {"ember_staff", 6}}));
     CHECK(offer_price(healed, "bandage") == std::nullopt);
 
     // Unaffordable, already-bought and unknown offers change nothing.
@@ -1464,7 +1472,7 @@ void test_shop_sells_bandage_and_sharpen_once() {
     CHECK_EQ(refused.player_health, healed.player_health);
     CHECK(offers_are(refused,
                      {{"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6}, {"ashen_edge", 6},
-                      {"ember_staff", 6}}));
+                      {"focusing_lens", 6}, {"ember_staff", 6}}));
 }
 
 void test_sharpen_adds_one_damage_for_the_rest_of_the_run() {
@@ -1488,13 +1496,13 @@ void test_sharpen_adds_one_damage_for_the_rest_of_the_run() {
     // but unaffordable.
     CHECK(offers_are(bought,
                      {{"bandage", 4}, {"hit_echo", 5}, {"spiked_vest", 6}, {"ashen_edge", 6},
-                      {"ember_staff", 6}}));
+                      {"focusing_lens", 6}, {"ember_staff", 6}}));
     // Each offer is bought once per shop: a repeat is a no-op, even if coins were there.
     simulation->step({dcdc::BuyOffer{"sharpen"}});
     CHECK_EQ(simulation->view().coins, 0u);
     CHECK(offers_are(simulation->view(),
                      {{"bandage", 4}, {"hit_echo", 5}, {"spiked_vest", 6}, {"ashen_edge", 6},
-                      {"ember_staff", 6}}));
+                      {"focusing_lens", 6}, {"ember_staff", 6}}));
 
     simulation->step({dcdc::AdvanceFloor{}});
     simulation->step({dcdc::AttackAt{1, 0}});
@@ -1517,20 +1525,20 @@ void test_hit_echo_is_bought_once_per_run_and_carries_across_floors() {
     CHECK_EQ(opened.coins, 5u);
     CHECK(offers_are(opened,
                      {{"bandage", 4}, {"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6},
-                      {"ashen_edge", 6}, {"ember_staff", 6}}));
+                      {"ashen_edge", 6}, {"focusing_lens", 6}, {"ember_staff", 6}}));
 
     simulation->step({dcdc::BuyOffer{"hit_echo"}});
     const dcdc::GameView bought = simulation->view();
     CHECK_EQ(bought.coins, 0u); // price five, exactly the boss purse
     CHECK(offers_are(bought,
                      {{"bandage", 4}, {"sharpen", 5}, {"spiked_vest", 6}, {"ashen_edge", 6},
-                      {"ember_staff", 6}}));
+                      {"focusing_lens", 6}, {"ember_staff", 6}}));
     // A repeat purchase is invalid and spends nothing.
     simulation->step({dcdc::BuyOffer{"hit_echo"}});
     CHECK_EQ(simulation->view().coins, 0u);
     CHECK(offers_are(simulation->view(),
                      {{"bandage", 4}, {"sharpen", 5}, {"spiked_vest", 6}, {"ashen_edge", 6},
-                      {"ember_staff", 6}}));
+                      {"focusing_lens", 6}, {"ember_staff", 6}}));
 
     simulation->step({dcdc::AdvanceFloor{}});
     // The bought echo is never sold twice: the next window does not list it.
@@ -1629,7 +1637,7 @@ void test_spiked_vest_is_bought_once_and_carries_across_floors() {
     CHECK_EQ(opened.coins, 7u); // sentinel 2 + boss 5
     CHECK(offers_are(opened,
                      {{"bandage", 4}, {"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6},
-                      {"ashen_edge", 6}, {"ember_staff", 6}}));
+                      {"ashen_edge", 6}, {"focusing_lens", 6}, {"ember_staff", 6}}));
 
     simulation->step({dcdc::BuyOffer{"spiked_vest"}});
     const dcdc::GameView bought = simulation->view();
@@ -1642,7 +1650,7 @@ void test_spiked_vest_is_bought_once_and_carries_across_floors() {
     // The bought offer leaves the window and the body slot makes a repeat impossible.
     CHECK(offers_are(bought,
                      {{"bandage", 4}, {"sharpen", 5}, {"hit_echo", 5}, {"ashen_edge", 6},
-                      {"ember_staff", 6}}));
+                      {"focusing_lens", 6}, {"ember_staff", 6}}));
     simulation->step({dcdc::BuyOffer{"spiked_vest"}});
     CHECK_EQ(simulation->view().coins, 1u);
     CHECK(simulation->view().armor.has_value());
@@ -1721,6 +1729,206 @@ void test_spiked_vest_identities_are_stable() {
     CHECK_EQ(run.loadout.armor->id, armor_item);
     CHECK_EQ(run.loadout.armor->modifier_instances.front().instance_id, effect_instance);
     CHECK(run.next_effect_id > effect_instance); // the allocator never reuses an instance ID
+}
+
+// --- Passive item: focusing_lens -----------------------------------------------------
+
+// The passive is a real shop purchase: one per run, appended with a run-local item identity
+// and its 3/2 modifier installed once. Every weapon kind sees it while the fixed ability keeps
+// exactly its catalogue damage.
+void test_focusing_lens_is_bought_once_and_carries_across_floors() {
+    // Control: no purchase. Blade 3 + keen_edge 2 removes five from the second-floor warden.
+    {
+        const auto control = arena_simulation(armor_arena());
+        control->step({dcdc::SelectCharacter{"wanderer"}});
+        clear_boss_floor(*control);
+        control->step({dcdc::AdvanceFloor{}});
+        control->step({dcdc::AttackAt{1, 0}});
+        CHECK_EQ(boss_hp(control->view()), 11);
+    }
+
+    const auto simulation = arena_simulation(armor_arena());
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    CHECK(simulation->view().acquired_passives.empty());
+    // A purchase outside the window spends nothing and acquires nothing.
+    simulation->step({dcdc::BuyOffer{"focusing_lens"}});
+    CHECK_EQ(simulation->view().coins, 0u);
+    CHECK(simulation->view().acquired_passives.empty());
+
+    clear_boss_floor(*simulation);
+    CHECK_EQ(simulation->view().coins, 7u);
+    CHECK(offer_price(simulation->view(), "focusing_lens") == 6u);
+    simulation->step({dcdc::BuyOffer{"focusing_lens"}});
+    const dcdc::GameView bought = simulation->view();
+    CHECK_EQ(bought.coins, 1u);
+    CHECK_EQ(bought.acquired_passives.size(), static_cast<std::size_t>(1));
+    if (bought.acquired_passives.size() == 1) {
+        CHECK_EQ(bought.acquired_passives[0].item_id, 3u); // after the two starting weapons
+        CHECK_EQ(bought.acquired_passives[0].definition, std::string("focusing_lens"));
+    }
+    CHECK(offer_price(bought, "focusing_lens") == std::nullopt);
+
+    // A repeat is invalid and spends nothing; the owned definition is the authority.
+    simulation->step({dcdc::BuyOffer{"focusing_lens"}});
+    CHECK_EQ(simulation->view().coins, 1u);
+    CHECK_EQ(simulation->view().acquired_passives.size(), static_cast<std::size_t>(1));
+
+    simulation->step({dcdc::AdvanceFloor{}});
+    CHECK_EQ(simulation->view().acquired_passives.size(), static_cast<std::size_t>(1));
+    CHECK(offer_price(simulation->view(), "focusing_lens") == std::nullopt); // shop closed
+    // Blade 3 + keen_edge 2 = 5, then the 3/2 multiplier: 7.
+    simulation->step({dcdc::AttackAt{1, 0}});
+    CHECK_EQ(boss_hp(simulation->view()), 9);
+    // Wand 2 + keen_edge 2 = 4, then 3/2: 6.
+    simulation->step({dcdc::SelectWeapon{1}});
+    advance(*simulation, 18);
+    simulation->step({dcdc::AttackAt{1, 0}});
+    CHECK_EQ(boss_hp(simulation->view()), 3);
+}
+
+// Every rejection leaves the balance, both allocators and the loadout untouched, and a
+// catalogue without the passive hides the offer.
+void test_focusing_lens_rejections_allocate_nothing() {
+    const dcdc::Catalogue catalogue = dcdc::load_catalogue(g_content_directory);
+    const std::vector<dcdc::Floor> floors = armor_arena();
+    auto fresh = [&catalogue, &floors]() {
+        dcdc::Run run = dcdc::start_run(1, 1, catalogue.actors.at("wanderer"), catalogue,
+                                        floors.front(), 2);
+        run.floor_cleared = true;
+        return run;
+    };
+
+    // Closed window.
+    {
+        dcdc::Run run = fresh();
+        run.floor_cleared = false;
+        run.coins = 6;
+        CHECK(!dcdc::buy_offer(run, catalogue, "focusing_lens"));
+        CHECK_EQ(run.coins, 6u);
+        CHECK_EQ(run.next_item_id, 3u);
+        CHECK(run.loadout.passives.empty());
+    }
+    // Short balance, unknown offer and a catalogue without the passive.
+    {
+        dcdc::Run run = fresh();
+        run.coins = 5;
+        CHECK(!dcdc::buy_offer(run, catalogue, "focusing_lens"));
+        CHECK_EQ(run.coins, 5u);
+        CHECK_EQ(run.next_item_id, 3u);
+        CHECK(!dcdc::buy_offer(run, catalogue, "monocle"));
+        std::vector<dcdc::ShopOfferView> offers;
+        dcdc::Catalogue bare = catalogue;
+        bare.passives.erase("focusing_lens");
+        dcdc::describe_shop(run, bare, offers);
+        for (const dcdc::ShopOfferView& offer : offers) {
+            CHECK(offer.id != std::string("focusing_lens"));
+        }
+        CHECK(!dcdc::buy_offer(run, bare, "focusing_lens"));
+    }
+    // Without a live player the offer is hidden and the purchase spends nothing.
+    {
+        dcdc::Run run = fresh();
+        run.world.entities.erase(run.player_id);
+        run.coins = 6;
+        std::vector<dcdc::ShopOfferView> offers;
+        dcdc::describe_shop(run, catalogue, offers);
+        for (const dcdc::ShopOfferView& offer : offers) {
+            CHECK(offer.id != std::string("focusing_lens"));
+        }
+        CHECK(!dcdc::buy_offer(run, catalogue, "focusing_lens"));
+        CHECK_EQ(run.coins, 6u);
+    }
+    // The accepted purchase installs the modifier once with a run-local identity that survives
+    // a floor change and never rerolls; a duplicate consumes nothing.
+    {
+        dcdc::Run run = fresh();
+        run.coins = 6;
+        CHECK(dcdc::buy_offer(run, catalogue, "focusing_lens"));
+        CHECK_EQ(run.loadout.passives.size(), static_cast<std::size_t>(1));
+        if (run.loadout.passives.size() != 1) return;
+        const dcdc::Item& passive = run.loadout.passives.front();
+        CHECK_EQ(passive.id, 3u);
+        CHECK_EQ(passive.definition, std::string("focusing_lens"));
+        CHECK_EQ(passive.modifier_instances.size(), static_cast<std::size_t>(1));
+        if (passive.modifier_instances.empty()) return;
+        CHECK_EQ(passive.modifier_instances.front().definition, std::string("blade_focus"));
+        CHECK_EQ(passive.modifier_instances.front().instance_id, 1u);
+        CHECK_EQ(passive.modifier_instances.front().owner, 3u); // item-owned, like a weapon
+        CHECK_EQ(run.next_item_id, 4u);
+        CHECK_EQ(run.next_effect_id, 2u);
+        CHECK_EQ(run.coins, 0u);
+
+        CHECK(!dcdc::buy_offer(run, catalogue, "focusing_lens"));
+        CHECK_EQ(run.loadout.passives.size(), static_cast<std::size_t>(1));
+        CHECK_EQ(run.next_item_id, 4u);
+
+        // Funded duplicate: the shop is open and the player is alive, so the refusal proves the
+        // ownership gate rather than a short balance. Coins, inventory and both allocators stay
+        // exactly where the first purchase left them.
+        run.coins = 6;
+        const dcdc::Id owned_item = run.loadout.passives.front().id;
+        const dcdc::Id owned_effect = run.loadout.passives.front().modifier_instances.front().instance_id;
+        const dcdc::Id before_next_item = run.next_item_id;
+        const dcdc::Id before_next_effect = run.next_effect_id;
+        CHECK(!dcdc::buy_offer(run, catalogue, "focusing_lens"));
+        CHECK_EQ(run.coins, 6u);
+        CHECK_EQ(run.loadout.passives.size(), static_cast<std::size_t>(1));
+        CHECK_EQ(run.loadout.passives.front().id, owned_item);
+        CHECK_EQ(run.loadout.passives.front().modifier_instances.front().instance_id, owned_effect);
+        CHECK_EQ(run.next_item_id, before_next_item);
+        CHECK_EQ(run.next_effect_id, before_next_effect);
+        run.coins = 0;
+
+        dcdc::advance_floor(run, catalogue, floors.back());
+        CHECK_EQ(run.loadout.passives.size(), static_cast<std::size_t>(1));
+        CHECK_EQ(run.loadout.passives.front().id, 3u);
+        CHECK_EQ(run.loadout.passives.front().modifier_instances.front().instance_id, 1u);
+    }
+}
+
+// Floor one pays 13 coins (four sentinels and the boss), so both run-long purchases fit in one
+// window; floor two holds two wardens for a primary and an arc root.
+std::vector<dcdc::Floor> passive_magic_arena() {
+    const std::vector<std::string> row{"#########", "#.......#", "#########"};
+    const std::vector<std::string> pair{"#####", "#...#", "#...#", "#####"};
+    return {make_arena(row, {1, 1}, {7, 1},
+                       {dcdc::Spawn{"sentinel", dcdc::Tile{2, 1}},
+                        dcdc::Spawn{"sentinel", dcdc::Tile{3, 1}},
+                        dcdc::Spawn{"sentinel", dcdc::Tile{4, 1}},
+                        dcdc::Spawn{"sentinel", dcdc::Tile{5, 1}},
+                        dcdc::Spawn{"warden", dcdc::Tile{6, 1}, true}}),
+            make_arena(pair, {1, 1}, {3, 1},
+                       {dcdc::Spawn{"warden", dcdc::Tile{3, 1}},
+                        dcdc::Spawn{"warden", dcdc::Tile{2, 2}}})};
+}
+
+// One gathered build feeds both magic roots, so the 3/2 applies to each of them exactly once,
+// while the character ability keeps its fixed catalogue damage.
+void test_focusing_lens_applies_to_both_magic_roots() {
+    const auto simulation = arena_simulation(passive_magic_arena());
+    simulation->step({dcdc::SelectCharacter{"wanderer"}});
+    clear_boss_floor(*simulation);
+    CHECK_EQ(simulation->view().coins, 13u);
+    simulation->step({dcdc::BuyOffer{"focusing_lens"}});
+    CHECK_EQ(simulation->view().coins, 7u);
+    // The staff replaces the active blade slot and carries no modifier of its own.
+    simulation->step({dcdc::BuyOffer{"ember_staff"}});
+    CHECK_EQ(simulation->view().coins, 1u);
+    simulation->step({dcdc::AdvanceFloor{}});
+
+    simulation->step({dcdc::AttackAt{1, 0}});
+    const dcdc::GameView cast = simulation->view();
+    // Staff 3 + keen_edge 2 = 5, then 3/2 = 7 for the primary and for the arc.
+    CHECK_EQ(actor_hp(cast, 7), 9);
+    CHECK_EQ(actor_hp(cast, 8), 9);
+
+    // Sunder is fixed at 2 for each target inside radius 2, so the passive never scales it:
+    // both wardens lose exactly two each, not three each from the 3/2 multiplier.
+    const int before_ability = actor_hp(cast, 7) + actor_hp(cast, 8);
+    simulation->step({dcdc::UseAbility{}});
+    const dcdc::GameView ability = simulation->view();
+    const int after_ability = actor_hp(ability, 7) + actor_hp(ability, 8);
+    CHECK_EQ(before_ability - after_ability, 4);
 }
 
 // --- Rolled weapon: ashen_edge -------------------------------------------------------
@@ -3308,7 +3516,7 @@ void test_five_floor_arena_lifecycle() {
         // the unaffordable body armor (availability never depends on the balance).
         CHECK(offers_are(view,
                          {{"sharpen", 5}, {"hit_echo", 5}, {"spiked_vest", 6}, {"ashen_edge", 6},
-                      {"ember_staff", 6}}));
+                      {"focusing_lens", 6}, {"ember_staff", 6}}));
 
         // The real shop: five coins buy the sharpen and withdraw it from this window only.
         simulation->step({dcdc::BuyOffer{"sharpen"}});
@@ -3316,7 +3524,7 @@ void test_five_floor_arena_lifecycle() {
         CHECK_EQ(view.coins, coins_before);
         CHECK(offers_are(view,
                          {{"hit_echo", 5}, {"spiked_vest", 6}, {"ashen_edge", 6},
-                          {"ember_staff", 6}}));
+                          {"focusing_lens", 6}, {"ember_staff", 6}}));
         ++sharpen_bought;
         simulation->step({dcdc::BuyOffer{"sharpen"}}); // a spent offer cannot be bought twice
         CHECK_EQ(simulation->view().coins, coins_before);
@@ -4725,6 +4933,9 @@ int main(int argc, char** argv) {
         test_spiked_vest_is_bought_once_and_carries_across_floors();
         test_spiked_vest_resets_with_a_new_run();
         test_spiked_vest_identities_are_stable();
+        test_focusing_lens_is_bought_once_and_carries_across_floors();
+        test_focusing_lens_rejections_allocate_nothing();
+        test_focusing_lens_applies_to_both_magic_roots();
         test_weapon_roll_vectors_are_locked();
         test_ashen_edge_replaces_only_the_active_slot();
         test_ashen_edge_flat_sources_apply_before_the_rolled_multiplier();

@@ -70,6 +70,12 @@
     {
       "id": "keen_edge",
       "damage_bonus": 2
+    },
+    {
+      "id": "focusing_lens",
+      "modifiers": [
+        "blade_focus"
+      ]
     }
   ],
   "armor": [

@@ -590,3 +590,87 @@ are implemented.
   no failing attempt reached a staff damage assertion.
 * Performance figures are a comparison snapshot, not a certified target: no CPU pinning, no
   rich-effects fixture, and the scenario is still to be decided.
+
+### Passive item slice (`focusing_lens`, verified implementation after eda41e3)
+
+One purchasable passive, `focusing_lens` (catalogue `modifiers: ["blade_focus"]`, no
+`damage_bonus`, price 6), is appended once to `Run::loadout.passives` and carries across
+floors. Its installed modifier instance is owned by the item identity, like a weapon's, while
+the character's innate `keen_edge` stays on the player. The v2 wire adds
+`acquiredPassives: [{ itemId, definition }]`: always in a snapshot, in a delta only when the
+whole array changed, omitted retains and `[]` clears it, an older v2 baseline without it reads
+empty, and v1 never carries it. Reports: `.git/passive-native-report.txt` (core),
+`.git/passive-ui-ready.txt` and `.git/passive-browser-report.txt` (frontend).
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Fresh configure and build (GCC 15.2.0, Ninja) | `cmake -S engine -B build/passive-core ...`, `cmake --build build/passive-core` | exit 0; log `.git/passive-native-build.log` |
+| Engine suite, 10,000-floor campaign skipped | `dcdc_engine_tests --skip-generation-campaign` | exit 0, all checks passed |
+| Native CTest without the campaign or the engine suite | `ctest --test-dir build/passive-core -E "campaign|dcdc_engine_tests"` | 7/7 passed in 35.7 s, exit 0 |
+| Frontend typecheck | `npm --prefix frontend run typecheck` | exit 0 (log `.git/passive-ui-typecheck.log`, empty) |
+| Scripted frontend suite | `npm --prefix frontend test` | 33/33 passed in 15.8 s, one worker, retries 0: 31 prior checks plus the new passive route and its unit check (log `.git/passive-ui-scripted.log`) |
+| Frontend production build | `npm --prefix frontend run build` | exit 0, `tsc --noEmit` clean, Vite 7.3.8, 11 modules, 34.37 kB js + 6.47 kB css (log `.git/passive-ui-build.log`) |
+| New native route alone | `npx playwright test --config playwright.expedition.config.ts -g "buys focusing_lens"`, retries 0 | exit 0, 1 passed in 8.9 s (log `.git/passive-native-route-targeted.log`) |
+| Full native suite | same config, all ten routes, retries 0 | exit 0, 10/10 passed in 1.3 m, no failures, nothing retried (log `.git/passive-native-suite.log`) |
+
+The loopback host check exposed a pre-existing race: its client cached the revision of the
+snapshot instead of the newest publication it had read. The client now records the previous
+publication, so the exact `baseRevision` assertion is deterministic; the assertion was not
+relaxed.
+
+The browser client decodes `acquiredPassives` strictly: a snapshot that omits the key (a v1 host
+or an older v2 baseline) reads `[]`, a delta that omits it retains the baseline array, and a
+published array replaces it, so `[]` clears the HUD. The `Passives` block renders the published
+`itemId` and definition only (`Focusing lens · Item 3`), never an innate passive and never a
+recomputed effect, and it stays hidden when the host publishes no v2 loadout or economy. These
+are scripted-double results (`tests/test-peer.ts` over `tests/host-sim.ts`): they prove wire
+decoding, retention semantics and HUD text, not the engine's purchase or damage rule.
+
+The extra offer changed one preserved native expectation, deliberately and narrowly: the eighth
+route's shop tail was `offers.slice(-2) == [ashen_edge, ember_staff]` and is now
+`offers.slice(-3) == [ashen_edge, focusing_lens, ember_staff]`, the engine's real order for an
+unbought window. The assertion is not loosened (no subset or subsequence check), the ninth
+route's "magic weapon last" check still holds, and all nine preserved routes passed in the same
+full attempt.
+
+On the real engine (seed 2, host `build/passive-core/dcdc_host.exe`, sha256 `9d7e6e36…134f50`)
+the tenth route measured: the control blade hit removed 5 from the floor-one boss (16 to 11), the
+run earned the difference to 6 coins on that floor, the accepted purchase published one acquired
+item with an id above 2 while `weapons` kept ids `[1, 2]`, spent the price and withdrew the
+offer; a reconnect kept run, floor, balance and item, the floor change carried it, and a new run
+published `[]` with 0 coins. The first floor-two boss hit then removed exactly 7
+(`floor((3 + 2) × 3/2)`) with no other bonus bought, so the lens was counted once on the melee
+root in a live run.
+
+Scope and limits: the captured `contracts/expedition-v2.json` entries publish
+`acquiredPassives: []` because those captures predate the purchase and never buy it, so parity
+with the trace is an empty-inventory claim only, and the 1000-tape parity argument holds only
+while those choices leave `loadout.passives` empty. The once-per-run rule, item-id ownership and
+the single 3/2 gather across weapon roots rest on the core's native tests, and the browser route
+proves one purchase in a live run; neither is a stability claim. The native finish is one
+isolated pass plus one full ten-route attempt. The 10,000-floor generation campaign, benchmark
+and manual visual review were not run for this slice.
+
+Final follow-up evidence (`.git/passive-last-checks.txt` and
+`.git/passive-validation-report.txt`) closes the remaining test gaps:
+
+* A funded duplicate purchase with six coins, an open shop and a live player is rejected
+  without changing the balance, acquired item or item/effect allocators. The unfunded case
+  remains covered separately.
+* The focused engine suite passed on Windows (GCC 15.2) and WSL/Linux (GCC 9.4). Both exported
+  946,337-byte traces with 1000 records, SHA-256
+  `864eef8c078e01092727f6fa562adfad7b4cc8c71b91fd2702217f33a7b1406c`.
+  This confirms the unchanged empty-passive tape, not replay coverage of a lens purchase.
+* The separately executed effects campaign passed all 1000 generated/reference/production
+  comparisons after correcting DLL search order to put MSYS2 first. The earlier launch failed
+  from DLL shadowing; the test binary was unchanged. This is separate from the 7/7 CTest run.
+* The host expedition check passed its one targeted follow-up in 6.13 seconds. An earlier
+  floor-two defeat remains recorded as a timing-sensitive result; this pass is not a
+  stability certificate.
+* The metaprogression tests built and passed on Linux after adding the missing POSIX
+  `unistd.h` include, without a forced compiler include.
+
+Linux validation used one Windows/WSL environment pair on one physical machine, existing
+staged headers (SQLite 3.52) and the system SQLite 3.31 runtime. The replay tape has no profile;
+profile behavior is exercised by the separate native cases. No Linux host or network
+concurrency certification is claimed.

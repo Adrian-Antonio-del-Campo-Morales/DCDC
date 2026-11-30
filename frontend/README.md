@@ -64,6 +64,12 @@ entry keeps the ordinary `ranged` kind and adds the engine's `magic` flag, so th
 reads `Ember staff — magic, 3 dmg, range 4` while the blade still reads `melee`; the shop states
 that the bolt also arcs to a second nearby enemy and never previews a hit.
 
+The passive offer `focusing_lens` costs 6 coins and appends one item to the run instead of
+touching a weapon slot. The `Passives` block lists only the acquired items the engine publishes,
+never the character's innate passives, and each row carries the published run-local identity,
+such as `Focusing lens · Item 3`. The shop states the catalogue's ×3/2 weapon damage and the
+published price, and it names no price or bonus of its own.
+
 Movement is intent based and cardinal: holding a key keeps the same direction and repeats
 until it is released, and releasing a key, blurring the window or hiding the tab sends
 `setMovement(0, 0)` so nothing keeps moving in the background.
@@ -117,6 +123,12 @@ Run from `frontend/`:
   is the complete loadout and replaces the baseline wholesale, so one slot's replacement travels
   with the other slot rather than being merged weapon by weapon. `damage` stays the catalogue base
   because the engine owns the final number, and the HUD never recomputes the roll.
+- Acquired passives are server-driven as well. `acquiredPassives` is `[{ itemId, definition }]`
+  in acquisition order; innate character passives are never listed. A v1 host and an older v2
+  snapshot omit the key and read as an empty list, so nothing is invented. A delta omits the key
+  when the whole array did not change and retains the baseline; a published array is the complete
+  list, so an empty array clears the HUD. The block is hidden when the host publishes no v2
+  loadout or economy at all.
 - The body armor is server-driven too. `armor` is `{ itemId, definition }` or null, where
   `itemId` is the engine's run-local item identity; the HUD shows the published definition rather
   than assuming an equip. A v1 host and an older v2 snapshot/delta omit the field and read as
@@ -183,6 +195,13 @@ is also the path the v1 fallback takes.
 - The body armor offer shows the published price and effect, is bought with `Space` from the
   existing generic keyboard flow, and its HUD row survives a delta that omits `armor`, an
   explicit-null clear and a reconnect on the same run.
+- The passive offer: `Focusing lens` is listed and described before its purchase, a focused
+  offer sends one `buyOffer`, and the authoritative delta supplies the acquired item with the
+  engine's identity while the offer is withdrawn and the balance drops. The HUD row, the
+  omitted-delta retention, the floor carry, the reconnect on the same run and item, an explicit
+  `[]` clear, a legacy snapshot without the key and the new run's empty list are all asserted.
+- (unit) `acquiredPassives` decodes from a snapshot, a missing key reads as `[]`, an omitted
+  delta retains the list, a published `[]` clears it, and malformed entries are rejected.
 - The weapon offer: the shop lists `Ashen edge` for 6 coins and states its modifier is randomly
   one of two without naming either; a focused offer sends one `buyOffer` through the existing
   command, and the authoritative view then supplies item 3 with the locked `blade_focus` roll.
@@ -270,7 +289,7 @@ missing binary is obvious instead of a 30-second timeout.
 ## Expedition integration test
 
 Run `npm run test:expedition` after building the native host. It launches its own processes and
-covers nine routes once each (retries 0): both generated floors played with keyboard input to
+covers ten routes once each (retries 0): both generated floors played with keyboard input to
 victory, a return to selection and a second run; coins earned from defeats, the floor-one shop,
 a sharpen purchase, and the extra point of damage on the next weapon hit; the floor-one hit echo
 carried to floor two; five configured floors with `--profile` and the real shop to a victory that
@@ -290,7 +309,12 @@ active slot while the blade keeps item 1 and no modifier is rolled, the wire kee
 adds `magic: true` with the engine's item id, the HUD says `magic` for that row only, a reconnect
 and the floor change keep the item with the offer withdrawn, and one floor-two boss bolt removes
 exactly 5 with the ability never used, after which the route accepts either terminal phase and
-`Play again` resets to items 1 and 2 without the flag. The default seed is 2
+`Play again` resets to items 1 and 2 without the flag; and the passive `focusing_lens`, where a
+5-damage blade control is followed by the 6-coin purchase from earned coins, the withdrawn offer,
+the engine's run-local item identity and the HUD `Focusing lens · Item n`, a reconnect that keeps
+the same run, floor, balance and item, the floor change that carries it, one floor-two boss hit
+of exactly 7 (floor((3 + 2) × 3/2)) with no other bonus bought, and a new run whose acquired list
+is empty. The default seed is 2
 (`DCDC_EXPEDITION_SEED` overrides it). Set `DCDC_HOST_EXE` to the absolute binary path when building outside `build/host-agent/`. The fixed-floor route above
 uses a separately running host. Run `npm run test:browsers` once to provision Chromium.
 

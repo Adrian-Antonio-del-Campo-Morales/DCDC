@@ -59,6 +59,12 @@
 // is carried to floor two, and the first staff bolt on that floor's boss removes exactly 5 (staff 3
 // + keen_edge 2) with the ability never used. The route's own control hit and one enemy fight spend
 // health the reference walk does not, so either terminal phase is accepted before `Play again`.
+//
+// The tenth route covers the one purchasable passive, `focusing_lens`: an unmodified blade control
+// on the floor-one boss (blade 3 + keen_edge 2 = 5), the 6-coin purchase from real earned coins
+// with the offer withdrawn and the engine's run-local item identity, a reconnect that keeps the
+// same run and item, the floor change that carries it, one floor-two boss hit of exactly 7
+// (floor((3 + 2) * 3/2)) with no other bonus bought, and a new run whose acquired list is empty.
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -1627,7 +1633,9 @@ test.describe("expedition against the real engine", () => {
     if (!boss) throw new Error("the floor-one boss left before the shop could open");
     await swing(page, wire, boss.id, { dx: 1, dy: 0 });
 
-    // The boss death opens the exit and the shop in the same publication; the weapon is last.
+    // The boss death opens the exit and the shop in the same publication. The passive offer now
+    // sits between the two weapon offers, so the unbought tail is exactly these three and the
+    // magic staff stays last; this route asserts the real tail rather than loosening it.
     await expect(hud(page, "exit")).toHaveText(/Open/);
     await expect.poll(async () => { await wire.pull(page); return wire.offers(); })
       .toContain("ashen_edge");
@@ -1635,8 +1643,8 @@ test.describe("expedition against the real engine", () => {
     if (!offer) throw new Error("the weapon offer left the shop before it could be bought");
     expect(offer.price, "the shipped weapon costs six coins").toBe(6);
     const offerIds = wire.offers();
-    expect(offerIds.slice(-2), "the two weapon offers close the list")
-      .toEqual(["ashen_edge", "ember_staff"]);
+    expect(offerIds.slice(-3), "the passive then both weapon offers close the list")
+      .toEqual(["ashen_edge", "focusing_lens", "ember_staff"]);
 
     // The shop states the engine's effect and previews no roll: neither modifier is named.
     const button = page.locator('button[data-offer="ashen_edge"]');
@@ -1983,6 +1991,146 @@ test.describe("expedition against the real engine", () => {
     await expect(hud(page, "weapon-item")).toHaveText("Item 1");
     await expect(hud(page, "weapon-roll")).toHaveText("No modifier");
     await expect(hud(page, "weapons")).not.toContainText("Ember staff");
+    expect(errors).toEqual([]);
+  });
+
+  test("buys focusing_lens, carries it to floor two and clears it with a new run", async ({ page }) => {
+    test.setTimeout(300_000);
+    await startHost();
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(String(error)));
+    await recordWire(page);
+
+    await openExpedition(page);
+    await chooseWanderer(page);
+
+    const wire = new Wire();
+    await wire.pull(page);
+    const runId = wire.view?.runId ?? null;
+    expect(runId, "character selection must open a run").not.toBeNull();
+
+    // A new run publishes an empty acquired list, and the two starting item identities are
+    // untouched: the innate `keen_edge` is never republished as an acquired passive.
+    expect(wire.view?.acquiredPassives, "a new run owns no acquired passive").toEqual([]);
+    expect(wire.view?.weapons.map((weapon) => weapon.itemId)).toEqual([1, 2]);
+    await expect(hud(page, "passives")).toHaveText("No passive items acquired");
+
+    // The blade hit on the floor-one boss is the control: blade 3 plus keen_edge 2.
+    const control = await firstBossHit(page, wire);
+    expect(control, "the control blade hit removes blade 3 plus keen_edge 2").toBe(5);
+
+    const boss = wire.boss();
+    if (!boss) throw new Error("the floor-one boss left before the shop could open");
+    await swing(page, wire, boss.id, { dx: 1, dy: 0 });
+
+    // The boss death opens the exit and the shop in the same publication; the passive is listed
+    // before the magic staff, which stays last.
+    await expect(hud(page, "exit")).toHaveText(/Open/);
+    await expect.poll(async () => { await wire.pull(page); return wire.offers(); })
+      .toContain("focusing_lens");
+    const offer = wire.view?.shopOffers?.find((entry) => entry.id === "focusing_lens");
+    if (!offer) throw new Error("the passive offer left the shop before it could be bought");
+    expect(offer.price, "the shipped passive costs six coins").toBe(6);
+    const offerIds = wire.offers();
+    expect(offerIds.indexOf("focusing_lens"), "the passive is listed before the staff")
+      .toBeLessThan(offerIds.indexOf("ember_staff"));
+
+    // The shop names the item, the engine's 3/2 effect and the price the wire publishes.
+    const button = page.locator('button[data-offer="focusing_lens"]');
+    await expect(button).toBeVisible();
+    await expect(button).toBeEnabled();
+    await expect(button).toContainText("Focusing lens");
+    await expect(button).toContainText(`${offer.price} coins`);
+    await expect(button).toContainText("×3/2 damage to every weapon hit");
+    // Nothing is owned yet: the HUD keeps the empty acquired list.
+    await expect(hud(page, "passives")).toHaveText("No passive items acquired");
+    const itemsBefore = wire.view?.weapons.map((weapon) => weapon.itemId);
+
+    // Five boss coins are one short of six, so the route earns the difference on this floor.
+    await earnCoins(page, wire, offer.price);
+    const coinsAtShop = wire.coins();
+    expect(coinsAtShop, "the floor-one purse must cover the passive's published price")
+      .toBeGreaterThanOrEqual(offer.price);
+    expect(wire.coins(), "every defeat the wire counted must be the balance").toBe(wire.earned);
+    await expect(hud(page, "coins")).toHaveText(String(coinsAtShop));
+
+    await button.click();
+    const afterPurchase = coinsAtShop - offer.price;
+    await expect.poll(async () => { await wire.pull(page); return wire.view?.coins; })
+      .toBe(afterPurchase);
+    await expect.poll(async () => { await wire.pull(page); return wire.offers(); })
+      .not.toContain("focusing_lens");
+    await expect(button).toHaveCount(0);
+    await expect(hud(page, "coins")).toHaveText(String(afterPurchase));
+
+    // The authoritative view after the purchase: exactly one acquired passive carrying the
+    // engine's run-local item identity, and no weapon slot changed by the passive itself.
+    await expect.poll(async () => {
+      await wire.pull(page);
+      return wire.view?.acquiredPassives?.length ?? 0;
+    }).toBe(1);
+    const acquired = wire.view?.acquiredPassives ?? [];
+    const lens = acquired[0];
+    if (!lens) throw new Error("the accepted purchase did not publish the passive");
+    expect(acquired, "the passive is appended once").toHaveLength(1);
+    expect(lens.definition).toBe("focusing_lens");
+    expect(lens.itemId, "the engine allocates a run-local item id").toBeGreaterThan(2);
+    expect(wire.view?.weapons.map((weapon) => weapon.itemId),
+      "the passive never touches a weapon slot").toEqual(itemsBefore);
+    await expect(hud(page, "passives")).toHaveText(`Focusing lens · Item ${lens.itemId}`);
+
+    // Reconnect inside the shop window: the same run, floor, balance and acquired item return
+    // from the server snapshot, and the bought offer stays withdrawn.
+    const floorBefore = wire.view?.floorId;
+    const sessionBefore = wire.view?.session;
+    await dropGameSocket(page);
+    await expect.poll(async () => {
+      await wire.pull(page);
+      return wire.view !== null && wire.view.session !== sessionBefore;
+    }, { timeout: 20_000 }).toBe(true);
+    await expect(hud(page, "status")).toHaveText("Connected");
+    expect(wire.view?.runId, "the reconnect keeps the run").toBe(runId);
+    expect(wire.view?.floorId, "the reconnect keeps the floor").toBe(floorBefore);
+    expect(wire.coins(), "the reconnect keeps the spent balance").toBe(afterPurchase);
+    expect(wire.view?.acquiredPassives, "the reconnect restores the same item").toEqual([lens]);
+    expect(wire.offers(), "the reconnect does not resurrect the bought passive")
+      .not.toContain("focusing_lens");
+    await expect(hud(page, "passives")).toHaveText(`Focusing lens · Item ${lens.itemId}`);
+
+    // Leave floor one: the passive is carried by the run, not by the shop window.
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline && wire.view?.floorId === floorBefore) {
+      await page.keyboard.press("Enter");
+      await sleep(150);
+      await wire.pull(page);
+    }
+    expect(wire.view?.floorId, "the exit leads to floor two").toBe(2);
+    expect(wire.view?.acquiredPassives, "the floor change keeps the acquired item")
+      .toEqual([lens]);
+    expect(wire.offers(), "the shop is empty outside its window").toEqual([]);
+    await expect(hud(page, "passives")).toHaveText(`Focusing lens · Item ${lens.itemId}`);
+
+    // One floor-two boss blade hit with the lens and no other bonus bought:
+    // floor((blade 3 + keen_edge 2) * 3/2) = 7.
+    const played = await play(page, wire);
+    expect(played.floorId, "the passive run reaches floor two").toBe(2);
+    expect(played.phase, `the passive run ended as ${played.phase}`).toMatch(/^(victory|defeat)$/);
+    expect(played.firstBossHit,
+      `the lens hit removed ${played.firstBossHit}, expected 7`).toBe(7);
+    expect(played.firstBossHit, "the lens must beat the control blade").toBeGreaterThan(control);
+
+    // Both terminal phases offer Play again; the control hit and coin farming spend health the
+    // reference walk does not, so the reset is what this route needs from here.
+    await expect(page.locator("#screen")).toBeVisible();
+    await page.getByRole("button", { name: "Play again" }).click();
+    await expect(hud(page, "phase")).toHaveText("Selection");
+    await chooseWanderer(page);
+    await wire.pull(page);
+    const nextRun = wire.view?.runId ?? null;
+    expect(nextRun, "the new run gets its own identity").not.toBe(runId);
+    expect(wire.view?.acquiredPassives, "a new run starts with an empty inventory").toEqual([]);
+    expect(wire.coins(), "a new run starts with an empty purse").toBe(0);
+    await expect(hud(page, "passives")).toHaveText("No passive items acquired");
     expect(errors).toEqual([]);
   });
 });

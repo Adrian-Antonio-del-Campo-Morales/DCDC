@@ -73,6 +73,13 @@ struct ArmorView {
     Id item_id = 0;
     std::string definition;
 };
+// One passive item the run acquired. `item_id` is the run-local stable item identity and
+// `definition` is its catalogue id. Only acquired items are listed: a character's innate
+// passives remain part of its definition and are not republished here.
+struct AcquiredPassiveView {
+    Id item_id = 0;
+    std::string definition;
+};
 // The player character's active ability: catalogue values plus its own cadence. Empty for a
 // character without one. The engine owns the cooldown; no client prices or ranges it.
 struct AbilityView {
@@ -111,6 +118,9 @@ struct GameView {
     // Equipped body item, empty while the run is unarmored. Additive: v1 never publishes it
     // and an older v2 reader treats a missing field as no armor.
     std::optional<ArmorView> armor;
+    // Passive items acquired during the run, in acquisition order. Additive: v1 never publishes
+    // it and an older v2 reader treats a missing field as an empty list.
+    std::vector<AcquiredPassiveView> acquired_passives;
     // Profile-wide identity of this run's rewards, empty when no profile is configured.
     // It is not part of the wire contract; the host never sends it.
     std::string run_key;

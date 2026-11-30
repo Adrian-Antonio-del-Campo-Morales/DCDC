@@ -70,6 +70,12 @@ export type ShopOffer = { id: string; price: number };
  */
 export type Armor = { itemId: number; definition: string };
 
+/** One passive item the run acquired. `itemId` is the run-local item identity, allocated by the
+ * engine at purchase and never derived by the client; `definition` is the catalogue id. Only
+ * acquired items are listed: a character's innate passives are not republished here.
+ */
+export type AcquiredPassive = { itemId: number; definition: string };
+
 /** The run's one active ability. `definition`, `damage`, `radius` (Manhattan tiles) and
  * `cooldownTicks` are catalogue values published by the engine; the client never computes,
  * scales or pays for them.
@@ -106,6 +112,12 @@ export type GameView = {
    * delta clears it. `undefined` and `null` both mean no ability.
    */
   ability?: Ability | null;
+  /** Passive items acquired during the run, in acquisition order. Absent on a v1 host or an
+   * older v2 baseline and read as an empty list. A delta omits the field when the whole array
+   * did not change, so an omitted `acquiredPassives` retains the baseline; a published array is
+   * the complete list and replaces it, so an empty array clears it.
+   */
+  acquiredPassives?: AcquiredPassive[];
   /** Ticks left before the ability is usable again; `0` means ready. Absent reads as 0. */
   ticksUntilAbility?: number;
 };

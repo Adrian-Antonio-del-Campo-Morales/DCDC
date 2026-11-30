@@ -229,6 +229,32 @@ Json armor_json(const std::optional<ArmorView>& armor) {
     return value;
 }
 
+// Passive items acquired in the run: {itemId, definition} only. The array is the complete
+// authoritative list, so an empty array clears it and an omitted delta field retains the
+// baseline; older v2 baselines simply lack the key.
+Json acquired_passives_json(const std::vector<AcquiredPassiveView>& passives) {
+    Json array = Json::array();
+    for (const AcquiredPassiveView& passive : passives) {
+        Json value;
+        value["itemId"] = passive.item_id;
+        value["definition"] = passive.definition;
+        array.push_back(value);
+    }
+    return array;
+}
+
+bool same_acquired_passives(const std::vector<AcquiredPassiveView>& left,
+                            const std::vector<AcquiredPassiveView>& right) {
+    if (left.size() != right.size()) return false;
+    for (std::size_t index = 0; index < left.size(); ++index) {
+        if (left[index].item_id != right[index].item_id ||
+            left[index].definition != right[index].definition) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool same_armor(const std::optional<ArmorView>& left, const std::optional<ArmorView>& right) {
     if (left.has_value() != right.has_value()) return false;
     if (!left) return true;
@@ -316,6 +342,7 @@ Json snapshot_message(const HostSession& session, const GameView& current, Id re
     message["coins"] = current.coins;
     message["shopOffers"] = shop_offers_json(current.shop_offers);
     message["armor"] = armor_json(current.armor);
+    message["acquiredPassives"] = acquired_passives_json(current.acquired_passives);
     message["ability"] = ability_json(current.ability);
     message["ticksUntilAbility"] = current.ticks_until_ability;
     return message;
@@ -379,6 +406,11 @@ Json delta_message(const HostSession& session, const GameView& current, Id revis
     // The equipped body item travels only when it changed, like every other view field.
     if (!same_armor(base.armor, current.armor)) {
         view["armor"] = armor_json(current.armor);
+    }
+    // The acquired list is one whole array: a change republishes it, including an empty array
+    // that clears the baseline, while an unchanged list is omitted.
+    if (!same_acquired_passives(base.acquired_passives, current.acquired_passives)) {
+        view["acquiredPassives"] = acquired_passives_json(current.acquired_passives);
     }
     // The ability identity only changes with a new player, but the codec can still clear it
     // with an explicit null; an omitted field retains the baseline value.

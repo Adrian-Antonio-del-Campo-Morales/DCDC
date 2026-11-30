@@ -373,6 +373,19 @@ private:
             DamageBuild build;
             build.flat_bonus =
                 passive_damage_bonus_ + profile_damage_bonus_ + run.weapon_damage_bonus;
+            // Purchased passives join the same one build: their catalogue damage_bonus adds to
+            // the innate flat total and their installed instances join the modifier list. The
+            // gather happens here once, so every weapon kind (melee, ranged and both magic
+            // roots) sees the same contribution and the ability's empty build does not.
+            for (const Item& passive : run.loadout.passives) {
+                const auto definition = catalogue_.passives.find(passive.definition);
+                if (definition != catalogue_.passives.end()) {
+                    build.flat_bonus += definition->second.damage_bonus;
+                }
+                build.modifiers.insert(build.modifiers.end(),
+                                       passive.modifier_instances.begin(),
+                                       passive.modifier_instances.end());
+            }
             if (const Item* item = weapon_at(run.loadout, static_cast<unsigned>(attack.slot))) {
                 build.modifiers.insert(build.modifiers.end(), item->modifier_instances.begin(),
                                        item->modifier_instances.end());

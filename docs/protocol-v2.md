@@ -83,7 +83,7 @@ A complete baseline. `contracts/expedition-v2.json` `selection`, `running`, `flo
     { "slot": 1, "itemId": 2, "definition": "wand", "kind": "ranged", "damage": 2, "range": 5, "cooldownTicks": 18, "modifiers": [] }
   ],
   "activeWeaponSlot": 0, "playerHealth": 10, "ticksUntilAttack": 0, "exitAvailable": false,
-  "coins": 0, "shopOffers": [], "armor": null,
+  "coins": 0, "shopOffers": [], "armor": null, "acquiredPassives": [],
   "ability": { "definition": "sunder", "damage": 2, "radius": 2, "cooldownTicks": 180 },
   "ticksUntilAbility": 0
 }
@@ -109,8 +109,9 @@ A complete baseline. `contracts/expedition-v2.json` `selection`, `running`, `flo
 | `ticksUntilAbility` | Ticks left before the ability may be used again, `0` when ready. It starts at `cooldownTicks` when a use resolves, decays once per tick, and resets on a floor transition and a new run. A missing key in an older v2 baseline reads as `0` |
 | `exitAvailable` | True once the floor boss is defeated; `advanceFloor` is then accepted while the run is still `running` |
 | `coins` | Coins this run has earned: `0` at the start, carried between floors, reset by a new run |
-| `shopOffers` | `[{"id":"bandage","price":4}]` the shop sells right now; `[]` outside the shop window, and independent of what the run can afford. The weapon offers are `{"id":"ashen_edge","price":6}` and `{"id":"ember_staff","price":6}`, listed in that order at the end of any list that carries them: each replaces the weapon in the active slot, `ashen_edge` with one modifier rolled from its catalogue pool and `ember_staff` with no roll. Each disappears from the list once the run has bought it, even if the item was later replaced on a later floor |
+| `shopOffers` | `[{"id":"bandage","price":4}]` the shop sells right now; `[]` outside the shop window, and independent of what the run can afford. The passive offer is `{"id":"focusing_lens","price":6}`; the weapon offers are `{"id":"ashen_edge","price":6}` and `{"id":"ember_staff","price":6}`. When present they close the list in the order `ashen_edge`, `focusing_lens`, `ember_staff`: each weapon offer replaces the weapon in the active slot, `ashen_edge` with one modifier rolled from its catalogue pool and `ember_staff` with no roll, while the passive appends one item and installs its 3/2 modifier once, owned by that item. Each offer disappears from the list once the run has bought it, even if a weapon was later replaced on a later floor |
 | `armor` | The equipped body item `{"itemId":3,"definition":"spiked_vest"}`, or `null` while the run is unarmored. `itemId` is the run-local stable item identity (the starting weapons take items 1 and 2) and `definition` is the catalogue id. In a snapshot, a missing key (an older v2 baseline) means unarmored; in a delta, an omitted key retains the baseline value and an explicit `null` clears it. Render the published `itemId` and never assume 3 |
+| `acquiredPassives` | The passive items the run acquired, each `{"itemId":3,"definition":"focusing_lens"}`, in acquisition order and always an array. `itemId` is the run-local stable item identity and `definition` is the catalogue id; only acquired items are listed, so a character's innate passives never appear. A snapshot always carries the array (`[]` when empty). In a delta, an omitted key retains the baseline list and an explicit `[]` clears it; a missing key in an older v2 baseline reads as an empty list. Label these as acquired passives and never derive their effects; the engine owns the installed modifiers |
 
 ### Delta
 
@@ -169,8 +170,8 @@ snapshot has `exitAvailable: false` with `shopOffers: []`, exactly as the captur
 example does. The default run has two floors and the host's `--floors` option selects 2 to 5;
 the floor count changes nothing on this wire.
 
-The window has six possible offers. When several are available at once they appear in the order
-of this table, so `ember_staff` is always last and `ashen_edge` immediately precedes it.
+The window has seven possible offers. When several are available at once they appear in the order
+of this table, so `ember_staff` is always last, `focusing_lens` immediately precedes it and `ashen_edge` comes before the passive.
 
 | Offer id | Price | Effect, decided by the engine | Offered when |
 | --- | --- | --- | --- |
@@ -179,9 +180,10 @@ of this table, so `ember_staff` is always last and `ashen_edge` immediately prec
 | `hit_echo` | 5 | Deals 1 extra damage to the target of every weapon hit for the rest of the run | always, until bought once in the run |
 | `spiked_vest` | 6 | Auto-equips the one body item, whose catalogue flat modifier adds 1 damage to every weapon hit for the rest of the run | always, until the run owns a body item; once per run |
 | `ashen_edge` | 6 | Replaces the weapon in the active slot with one modifier rolled once at purchase from the catalogue `roll_pool` (`whetted_edge`, +1 flat, or `blade_focus`, 3/2); the item identity and roll are fixed afterwards and never previewed | while the shop window is open, the catalogue defines `ashen_edge` with a non-empty pool, the run has a live player and the run has not bought it; once per run |
+| `focusing_lens` | 6 | Appends one passive item with its own run-local identity and installs the catalogue `blade_focus` modifier (3/2) once, owned by that item, so the next and later weapon hits are multiplied once; there is no passive slot and no replacement | while the shop window is open, the catalogue defines `focusing_lens`, the run has a live player and the run does not already own it; listed between `ashen_edge` and `ember_staff`; once per run |
 | `ember_staff` | 6 | Replaces the weapon in the active slot with the magic staff (kind `magic`, damage 3, range 4, 24-tick cadence, no roll): its definition's own modifiers are installed and nothing is rolled, so the published record adds `magic: true` beside `kind: "ranged"` | while the shop window is open, the catalogue defines `ember_staff`, the run has a live player and the run has not bought it; listed last; once per run |
 
-Each offer can be bought once per shop window, and a bought offer leaves `shopOffers`. `hit_echo`, `spiked_vest`, `ashen_edge` and `ember_staff` are the run-long exceptions: each is bought once per run, so later windows do not list it. The armor offer disappears because the single body slot is occupied, and `armor` then reports the equipped item on every snapshot and, on the purchase, in the delta view. Each weapon offer disappears because one run-scoped purchased-weapon ledger records the purchase and is never cleared by a floor transition: a weapon replaced on a later floor is not offered again, and no purchase rerolls. The purchase publishes the complete `weapons` array with the new item and, for `ashen_edge`, its roll. The run starts unarmored; the starting loadout carries no body item. Victory and defeat snapshots still report the equipped item, exactly like a running floor; only `shopOffers` is empty in a terminal phase. A new run restarts the run-local item allocator, so its weapons take items 1 and 2 again.
+Each offer can be bought once per shop window, and a bought offer leaves `shopOffers`. `hit_echo`, `spiked_vest`, `ashen_edge`, `focusing_lens` and `ember_staff` are the run-long exceptions: each is bought once per run, so later windows do not list it. The armor offer disappears because the single body slot is occupied, and `armor` then reports the equipped item on every snapshot and, on the purchase, in the delta view. Each weapon offer disappears because one run-scoped purchased-weapon ledger records the purchase and is never cleared by a floor transition: a weapon replaced on a later floor is not offered again, and no purchase rerolls. The purchase publishes the complete `weapons` array with the new item and, for `ashen_edge`, its roll. The run starts unarmored; the starting loadout carries no body item. `focusing_lens` costs six coins and is the one passive offer: it appends a passive item with a run-local identity, installs its catalogue modifier (the existing `blade_focus` 3/2) once on the player, and never reappears because the owned definition hides the offer; there is no passive slot and no replacement, and the list travels in every snapshot and in a delta when it changes. Victory and defeat snapshots still report the equipped item, exactly like a running floor; only `shopOffers` is empty in a terminal phase. A new run restarts the run-local item allocator, so its weapons take items 1 and 2 again.
 `shopOffers` lists what is available, not what is affordable: a client may disable a button it
 cannot pay for from the published balance, but availability and price come from the engine and
 the client never prices an offer itself. A `buyOffer` for an unknown id, for an id outside the
@@ -190,7 +192,7 @@ acknowledged, exactly like any other engine-side no-op, and the next publication
 unchanged balance. Nothing is spent optimistically.
 
 Protocol v1 has no economy, no equipment metadata and no abilities. Its snapshots and deltas
-carry neither the economy fields, `armor`, `ability` nor `ticksUntilAbility`, and a `buyOffer`
+carry neither the economy fields, `armor`, `acquiredPassives`, `ability` nor `ticksUntilAbility`, and a `buyOffer`
 or `useAbility` on a v1 session is answered with `invalidMessage` and left out of the batch, so
 the v1 contract is unchanged in both directions. A client reading an older v2 entry that lacks `coins`, `shopOffers` or `armor` must
 treat them as absent rather than guess a balance or an equipped item; a missing `armor` in a

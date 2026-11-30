@@ -141,8 +141,14 @@ finalization still run through the shared effects path.
   run is still running (the second boss ends it in victory);
 * `coins`: the run's balance; zero in selection and at the start of every run;
 * `shop_offers`: `{id, price}` offers available now (bandage, sharpen, the once-per-run
-  hit_echo, the once-per-run body armor `spiked_vest` and the once-per-run weapon
-  `ashen_edge`), empty outside a running floor whose boss is defeated;
+  hit_echo, the once-per-run body armor `spiked_vest`, the once-per-run weapons `ashen_edge`
+  and `ember_staff`, and the once-per-run passive `focusing_lens` between the two weapons),
+  empty outside a running floor whose boss is defeated;
+* `acquiredPassives`: the passive items the run acquired as `{item_id, definition}` in
+  acquisition order, empty at the start of a run. Only acquired items are listed; a
+  character's innate passives stay part of its definition. Its modifier instances are owned by
+  the item identity, like a weapon's, never by the player; the engine owns them and publishes
+  the list in every phase;
 * `armor`: the equipped body item as `{item_id, definition}`, empty while the run is
   unarmored. `item_id` is the run-local stable item identity: the starting weapons take 1
   and 2; later purchases share the item allocator, so the armor uses the next available ID.
@@ -275,7 +281,9 @@ of the tick and ends the run in `Phase::defeat`; later steps accept only `Return
   hit_echo (5 coins, +1 damage on every weapon hit, once per run), spiked_vest (6 coins,
   auto-equips the one body item and adds its flat modifier to every weapon hit, once per
   run), ashen_edge (6 coins, replaces the weapon in the active slot with one modifier rolled
-  once at purchase from the catalogue `roll_pool`, once per run) and ember_staff (6 coins, a
+  once at purchase from the catalogue `roll_pool`, once per run), focusing_lens (6 coins,
+  appends one passive item with its own identity and installs its `blade_focus` 3/2 modifier
+  once, item-owned, once per run, listed before the staff) and ember_staff (6 coins, a
   magic weapon with damage 3, range 4 and a 24-tick cadence that replaces the active-slot
   weapon without rolling, once per run, listed last) are each available in a window, and the
   balance, bonuses and body item carry across a floor change. One run-scoped purchased-weapon
@@ -298,13 +306,16 @@ target's health. The optional top-level `armor` array defines body pieces; the s
 run for six coins and auto-equips it, so a starting blade hit with `keen_edge` removes 6
 instead of 5. The passive, upgrade, floor and profile behavior is otherwise unchanged. The optional top-level examples are `blade_focus` (a `3/2` multiplier),
 `hit_echo` (one fixed damage on `hit_dealt`) and `death_backlash` (two damage to the killer
-on `defeat_taken`). None is attached to the reference actors, weapons or passives, whose
+on `defeat_taken`). None is attached to the reference actors, weapons or innate passives, whose
 original definitions and starting loadout remain intact. The inter-floor shop sells the echo
 once per run and installs it on the player, and its once-per-run `ashen_edge` offer replaces
 the active-slot weapon with an item carrying the definition's own modifiers plus one modifier
 rolled at purchase from the catalogue `roll_pool`, and installs that list on the item, so a
 weapon declaring both fields keeps its authored build and a repeated reference stays a
-separate instance; other acquisition and equipping are not playable. The magic weapon
+separate instance. The once-per-run `focusing_lens` offer appends one passive item with its
+own identity and installs its catalogue `blade_focus` 3/2 modifier once, owned by that item, so
+the passive joins every weapon hit and is never replaced; other acquisition and equipping are
+not playable. The magic weapon
 `ember_staff` (damage 3, range 4, 24 ticks) completes the weapon set: content accepts the
 `magic` kind, the cast is the ranged ray plus one arc to the nearest other live enemy within
 two Manhattan tiles of the primary (walls ignored, caster excluded, ties by ascending ID), and
@@ -497,7 +508,7 @@ loop, `host_tests.cpp` through the WebSocket host), with no dependency on either
 * One body armor piece (`spiked_vest`) and two active abilities (`sunder` and `cleave`) are
   implemented end to end. The rest of the armor catalogue (the design target is 50 pieces), further abilities
   and ability slots remain for another milestone. Apart from the `hit_echo`, `spiked_vest`,
-  `ashen_edge` and `ember_staff` shop offers, acquisition is not implemented: no expedition reward or drop
+  `ashen_edge`, `focusing_lens` and `ember_staff` shop offers, acquisition is not implemented: no expedition reward or drop
   grants a modifier or trigger, so a shipped definition runs only where an actor, weapon,
   passive or the equipped body item references it.
 * The fixture scenario deliberately keeps enemy AI and combat off.

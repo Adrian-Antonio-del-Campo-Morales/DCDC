@@ -497,6 +497,90 @@ test("buys ember_staff and shows the magic flag without changing the wire kind",
   expect(peer.view().weapons.some((weapon) => weapon.magic === true)).toBe(false);
 });
 
+test("buys the focusing lens and keeps the acquired passive across a floor, a reconnect and a new run", async ({ page, peer }) => {
+  await openGame(page, peer);
+  await selectWanderer(page);
+  await expect(hud(page, "passives")).toHaveText("No passive items acquired");
+
+  // The shop window the boss opens lists the passive at the engine's published price.
+  peer.sim.coins = 7;
+  peer.sim.shopOffers = [
+    { id: "bandage", price: 4 },
+    { id: "focusing_lens", price: 6 },
+    { id: "ember_staff", price: 6 },
+  ];
+  peer.sim.acquiredPassives = [];
+  peer.sim.exitAvailable = true;
+  peer.sendSnapshot();
+
+  const lens = page.locator('button[data-offer="focusing_lens"]');
+  await expect(lens).toBeVisible();
+  await expect(lens).toBeEnabled();
+  await expect(lens).toContainText("Focusing lens");
+  await expect(lens).toContainText("6 coins");
+  await expect(lens).toContainText("×3/2 damage to every weapon hit");
+  await expect(hud(page, "coins")).toHaveText("7");
+
+  // A focused offer owns Space, so the existing generic keyboard flow buys instead of attacking.
+  peer.clearReceived();
+  await lens.focus();
+  await page.keyboard.press("Space");
+  await expect.poll(
+    () => peer.commands().filter((command) => command.intent.kind === "buyOffer").length,
+  ).toBe(1);
+  expect(peer.commands().map((command) => command.intent.kind)).toEqual(["buyOffer"]);
+  expect(peer.commands()[0]?.intent).toEqual({ kind: "buyOffer", offer: "focusing_lens" });
+
+  // The engine's answer: one item appended with the run-local identity, the price spent and
+  // the once-per-run offer withdrawn.
+  await expect(hud(page, "passives")).toHaveText("Focusing lens · Item 3");
+  await expect(hud(page, "coins")).toHaveText("1");
+  await expect(lens).toHaveCount(0);
+  expect(peer.view().acquiredPassives).toEqual([{ itemId: 3, definition: "focusing_lens" }]);
+
+  // A delta that changes another field omits the array: the acquired list is retained.
+  peer.sim.publishDelta([], [], { coins: 1 });
+  await expect(hud(page, "passives")).toHaveText("Focusing lens · Item 3");
+
+  // The floor change carries the whole loadout, the acquired passive included.
+  await page.keyboard.press("Enter");
+  await expect(hud(page, "floor")).toHaveText("2");
+  await expect(hud(page, "passives")).toHaveText("Focusing lens · Item 3");
+
+  // Reconnect: the authoritative snapshot restores the same run and the same item identity.
+  const sessionBefore = peer.currentSession;
+  await peer.terminate();
+  await expect.poll(() => peer.currentSession, { timeout: 15_000 }).toBeGreaterThan(sessionBefore);
+  await expect(hud(page, "status")).toHaveText("Connected", { timeout: 15_000 });
+  await expect(hud(page, "run")).toHaveText("1");
+  await expect(hud(page, "floor")).toHaveText("2");
+  await expect(hud(page, "passives")).toHaveText("Focusing lens · Item 3");
+
+  // A published empty array is the complete list, so it clears the HUD.
+  peer.sim.acquiredPassives = [];
+  peer.sim.publishDelta([], [], { acquiredPassives: [] });
+  await expect(hud(page, "passives")).toHaveText("No passive items acquired");
+
+  // An older v2 snapshot omits the key entirely: the run owns nothing, and nothing is invented.
+  peer.sim.acquiredPassives = undefined;
+  peer.sendSnapshot();
+  await expect(hud(page, "passives")).toHaveText("No passive items acquired");
+  expect(peer.view().acquiredPassives ?? []).toEqual([]);
+
+  // A new run starts with an empty acquired inventory.
+  peer.sim.acquiredPassives = [{ itemId: 3, definition: "focusing_lens" }];
+  peer.sendSnapshot();
+  await expect(hud(page, "passives")).toHaveText("Focusing lens · Item 3");
+  peer.hurtPlayer(10);
+  await expect(hud(page, "phase")).toHaveText("Defeat");
+  await page.getByRole("button", { name: "Play again" }).click();
+  await expect(hud(page, "phase")).toHaveText("Selection");
+  await selectWanderer(page);
+  await expect(hud(page, "run")).toHaveText("2");
+  await expect(hud(page, "passives")).toHaveText("No passive items acquired");
+  expect(peer.view().acquiredPassives ?? []).toEqual([]);
+});
+
 test("uses the published ability, spends its cooldown and keeps both across a reconnect", async ({ page, peer }) => {
   await openGame(page, peer);
   await selectWanderer(page);
@@ -954,6 +1038,40 @@ test.describe("expedition contract", () => {
     expect(() => snapshot({ ability: { definition: "sunder", damage: -1, radius: 2, cooldownTicks: 180 } }))
       .toThrow(/Invalid server message/);
     expect(() => snapshot({ ability: { definition: "sunder", damage: 2, radius: 2, cooldownTicks: -5 } }))
+      .toThrow(/Invalid server message/);
+  });
+
+  test("keeps acquired passives through omission and clears only a published array", () => {
+    // A v1 snapshot and an older v2 baseline omit the key: the run owns nothing.
+    expect(snapshot().acquiredPassives).toEqual([]);
+
+    const lens = { itemId: 3, definition: "focusing_lens" };
+    const armed = snapshot({ acquiredPassives: [lens] });
+    expect(armed.acquiredPassives).toEqual([lens]);
+
+    // An omitted key in a delta retains the whole acquired list, identity included.
+    const retained = applyGameDelta(armed, delta({ view: { coins: 1 } }));
+    expect(retained?.acquiredPassives).toEqual([lens]);
+
+    // A published array is complete: the same one keeps it, an empty one clears it.
+    const kept = applyGameDelta(armed, delta({ view: { acquiredPassives: [lens] } }));
+    expect(kept?.acquiredPassives).toEqual([lens]);
+    const cleared = applyGameDelta(armed, delta({ view: { acquiredPassives: [] } }));
+    expect(cleared?.acquiredPassives).toEqual([]);
+
+    // The purchase delta carries the engine's item identity, not a client-derived one.
+    const bought = applyGameDelta(
+      snapshot({ coins: 6 }),
+      delta({ view: { coins: 0, acquiredPassives: [{ itemId: 7, definition: "focusing_lens" }] } }),
+    );
+    expect(bought?.acquiredPassives).toEqual([{ itemId: 7, definition: "focusing_lens" }]);
+
+    // Malformed entries are rejected before they reach the client state.
+    expect(() => snapshot({ acquiredPassives: [{ itemId: 0, definition: "focusing_lens" }] }))
+      .toThrow(/Invalid server message/);
+    expect(() => snapshot({ acquiredPassives: [{ itemId: 3, definition: "" }] }))
+      .toThrow(/Invalid server message/);
+    expect(() => snapshot({ acquiredPassives: "focusing_lens" }))
       .toThrow(/Invalid server message/);
   });
 });
