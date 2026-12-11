@@ -23,5 +23,5 @@ bool enemy_can_strike(const World& tick_start, Id attacker, Id target);
 // fires) when the player stands on a clear cardinal ray within reach and the cooldown is ready;
 // while that ray holds it stays put, and otherwise it steps toward the player along the dominant
 // axis on a movement tick.
-EnemyIntent decide_enemy(const World& tick_start, Id actor, Id player, Id tick);
+EnemyIntent decide_enemy(const World& tick_start, Id actor, Id player, Id tick, Id movement_cadence = kEnemyMovementCadence);
 } // namespace dcdc

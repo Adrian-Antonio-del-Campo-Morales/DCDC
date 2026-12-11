@@ -32,12 +32,14 @@ struct BuyOffer { std::string offer; };
 // catalogue character restriction allows this character, and the body slot does not already
 // hold that definition. A refused pickup changes neither the drop nor the loadout.
 struct PickUpLoot {};
+// An inventory, reward or skill decision in the Brood Warren campaign.
+struct BroodAction { std::string action, id; };
 // Use the player character's active ability. Ignored outside a running phase, by a character
 // without an ability, and while the ability's independent cooldown is still running.
 struct UseAbility {};
 
 using Command = std::variant<SelectCharacter, SetMovement, AttackAt, SelectWeapon, AdvanceFloor,
-                             ReturnToSelection, BuyOffer, UseAbility, PickUpLoot>;
+                             ReturnToSelection, BuyOffer, UseAbility, PickUpLoot, BroodAction>;
 
 struct FloorView { std::vector<std::string> rows; };
 enum class ActorKind { player, enemy };
@@ -168,6 +170,8 @@ struct GameView {
     unsigned coins = 0;
     // Shop offers available right now, in a fixed order. Empty outside the shop window.
     std::vector<ShopOfferView> shop_offers;
+    // Serialized optional campaign view, omitted from ordinary expedition publications.
+    std::string brood_view;
 };
 
 enum class Scenario { fixture, expedition };
@@ -186,6 +190,8 @@ struct SimulationConfig {
     // deterministic; the fixture scenario never opens it, and an expedition opens it only when
     // set. See metaprogression.hpp for the ledger itself.
     std::string profile_path;
+    bool brood_warren = false;
+    std::string brood_arena;
 };
 
 class Simulation {

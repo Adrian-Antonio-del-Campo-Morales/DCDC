@@ -1,0 +1,372 @@
+{
+  "hero": {
+    "id": "hero", "name": "Hero", "health": 200, "radius": 30, "speed": 360,
+    "damageMin": 8, "damageMax": 12, "reach": 135, "windupTicks": 9, "recoverTicks": 19, "moveWhileAttacking": 45,
+    "experienceForLevel": [200, 500, 850, 1200, 1700, 2300, 3000, 3800]
+  },
+
+  "statuses": [
+    { "id": "bleeding", "name": "Bleeding", "damage": 2, "everyTicks": 30, "lastsTicks": 180, "stacks": 3, "color": "#ff5a4c" },
+    { "id": "poison", "name": "Poison", "together": true, "damage": 1, "everyTicks": 60, "lastsTicks": 300, "stacks": 10, "color": "#7ee04a" },
+    { "id": "chill", "name": "Chill", "together": true, "each": { "speed": -7, "attackSpeed": -7 }, "lastsTicks": 240, "stacks": 6, "color": "#6fc8ff" },
+    { "id": "frozen", "name": "Frozen", "together": true, "stops": true, "lastsTicks": 60, "stacks": 1, "color": "#d6f4ff" },
+    { "id": "in-bloodlust", "name": "Bloodlust", "together": true, "each": { "damage": 6 }, "lastsTicks": 420, "stacks": 6, "color": "#ff7a6a" },
+    { "id": "in-stoneskin", "name": "Stoneskin", "together": true, "each": { "armor": 1 }, "lastsTicks": 300, "stacks": 3, "color": "#c8ab82" },
+    { "id": "in-tailwind", "name": "Tailwind", "together": true, "each": { "speed": 1, "attackSpeed": 4 }, "lastsTicks": 180, "stacks": 6, "color": "#ffe45e" }
+  ],
+
+  "effects": [
+    {
+      "id": "critical-hits", "name": "Critical hits", "dice": 1,
+      "when": "hit", "chance": 25,
+      "do": [{ "type": "critical", "damagePercent": 200 }]
+    },
+
+    {
+      "id": "vampirism", "name": "Vampirism", "build": "Blood", "startsAtLevel": 0,
+      "when": "death", "has": "bleeding", "within": 150, "chance": 100,
+      "do": [{ "type": "heal", "percentOfHealth": [8, 16, 25] }]
+    },
+    {
+      "id": "crit-proficiency", "name": "Crit Proficiency", "build": "Blood", "startsAtLevel": 0,
+      "when": "always",
+      "do": [{ "type": "critChance", "points": [8, 16, 25] }]
+    },
+    {
+      "id": "bloodlust", "name": "Bloodlust", "build": "Blood", "startsAtLevel": 0,
+      "when": "death", "has": "bleeding", "chance": 100,
+      "do": [{ "type": "gain", "status": "in-bloodlust", "count": [1, 2, 3] }]
+    },
+
+    {
+      "id": "toxic-shock", "name": "Toxic Shock", "build": "Venom", "startsAtLevel": 0,
+      "when": "again", "has": "poison", "chance": 100,
+      "do": [{ "type": "stackDamage", "percentOfStack": [60, 100, 150] }]
+    },
+    {
+      "id": "venomous-blood", "name": "Venomous Blood", "build": "Venom", "startsAtLevel": 0,
+      "when": "struck", "chance": [50, 75, 100],
+      "do": [{ "type": "apply", "status": "poison" }]
+    },
+    {
+      "id": "enfeeble", "name": "Enfeeble", "build": "Venom", "startsAtLevel": 0,
+      "when": "always", "has": "poison",
+      "do": [{ "type": "change", "stat": "damage", "by": [-20, -35, -50] }]
+    },
+
+    {
+      "id": "thorns", "name": "Thorns", "build": "Iron", "startsAtLevel": 0,
+      "when": "struck", "chance": 100,
+      "do": [{ "type": "strike", "damage": [6, 10, 16] }]
+    },
+    {
+      "id": "stoneskin", "name": "Stoneskin", "build": "Iron", "startsAtLevel": 0,
+      "when": "struck", "chance": 100,
+      "do": [{ "type": "gain", "status": "in-stoneskin", "count": [1, 2, 3] }]
+    },
+    {
+      "id": "weight-of-iron", "name": "Weight of Iron", "build": "Iron", "startsAtLevel": 0,
+      "when": "hit", "chance": 100,
+      "do": [{ "type": "alterDamage", "percentOfArmor": [40, 80, 130] }]
+    },
+
+    {
+      "id": "deep-freeze", "name": "Deep Freeze", "build": "Frost", "startsAtLevel": 0,
+      "when": "again", "has": "chill", "atLeast": 3, "chance": [15, 25, 40],
+      "do": [{ "type": "apply", "status": "frozen" }]
+    },
+    {
+      "id": "shatter", "name": "Shatter", "build": "Frost", "startsAtLevel": 0,
+      "when": "hit", "has": "frozen", "chance": 100,
+      "do": [{ "type": "alterDamage", "percent": [60, 110, 180] }]
+    },
+    {
+      "id": "frost-nova", "name": "Frost Nova", "build": "Frost", "startsAtLevel": 0,
+      "when": "death", "has": "chill", "chance": 100,
+      "do": [{ "type": "strike", "damage": [6, 11, 18], "others": 99, "within": 180 }, { "type": "apply", "status": "chill", "count": [1, 2, 3], "others": 99, "within": 180 }]
+    },
+
+    {
+      "id": "chain-lightning", "name": "Chain Lightning", "build": "Storm", "startsAtLevel": 0,
+      "when": "hit", "chance": [25, 35, 45],
+      "do": [{ "type": "strike", "percent": 50, "others": [1, 2, 3], "within": 220 }]
+    },
+    {
+      "id": "tailwind", "name": "Tailwind", "build": "Storm", "startsAtLevel": 0,
+      "when": "hit", "chance": [35, 65, 100],
+      "do": [{ "type": "gain", "status": "in-tailwind" }]
+    },
+    {
+      "id": "thunderclap", "name": "Thunderclap", "build": "Storm", "startsAtLevel": 0,
+      "when": "crit", "alsoWhenKilled": true, "chance": 100,
+      "do": [{ "type": "strike", "damage": [4, 7, 11] }, { "type": "strike", "damage": [4, 7, 11], "others": 99, "within": 150 }]
+    }
+  ],
+
+  "characters": [
+    {
+      "id": "vessa", "name": "Vessa the Reckless", "color": "#c8414b", "text": "Hits first, bleeds later.",
+      "trait": { "id": "reckless", "name": "Reckless", "build": "Blood", "when": "always", "do": [{ "type": "change", "stat": "damage", "by": 30 }, { "type": "change", "stat": "armor", "by": -1 }] },
+      "items": ["serrated-blade", "venom-dagger"]
+    },
+    {
+      "id": "orrin", "name": "Orrin the Plague Doctor", "color": "#6fae3c", "text": "Nobody stands near his patients for long.",
+      "trait": { "id": "miasma", "name": "Miasma", "build": "Venom", "when": "hit", "chance": 30, "do": [{ "type": "apply", "status": "poison", "others": 1, "within": 200 }] },
+      "items": ["venom-dagger", "serrated-blade"]
+    },
+    {
+      "id": "brannoc", "name": "Brannoc the Wall", "color": "#b08a5a", "text": "Has never taken a step back that he did not mean to.",
+      "trait": { "id": "braced", "name": "Braced", "build": "Iron", "when": "defend", "chance": 20, "do": [{ "type": "alterDamage", "percent": -50 }] },
+      "items": ["wardens-maul", "serrated-blade"]
+    },
+    {
+      "id": "ysolde", "name": "Ysolde Winterborn", "color": "#6fb7e0", "text": "The air around her hurts to breathe.",
+      "trait": { "id": "bitter-cold", "name": "Bitter Cold", "build": "Frost", "when": "always", "within": 200, "do": [{ "type": "change", "stat": "speed", "by": -15 }, { "type": "change", "stat": "attackSpeed", "by": -12 }] },
+      "items": ["rime-brand", "venom-dagger"]
+    },
+    {
+      "id": "kael", "name": "Kael Stormrunner", "color": "#e0bf3a", "text": "Strikes without breaking stride.",
+      "trait": { "id": "light-feet", "name": "Light Feet", "build": "Storm", "when": "always", "do": [{ "type": "change", "stat": "attackMove", "by": 20 }] },
+      "items": ["thunder-rapier", "serrated-blade"]
+    }
+  ],
+
+  "items": [
+    {
+      "id": "serrated-blade", "name": "Serrated Blade", "slot": "weapon", "build": "Blood", "color": "#ff5a4c",
+      "skills": [{ "id": "open-wound", "name": "Open Wound", "when": "crit", "alsoWhenKilled": true, "chance": 100, "do": [{ "type": "apply", "status": "bleeding" }] }]
+    },
+    {
+      "id": "venom-dagger", "name": "Venom Dagger", "slot": "weapon", "build": "Venom", "color": "#7ee04a",
+      "skills": [{ "id": "envenom", "name": "Envenom", "when": "hit", "alsoWhenKilled": true, "chance": 100, "do": [{ "type": "apply", "status": "poison" }] }]
+    },
+    {
+      "id": "wardens-maul", "name": "Warden's Maul", "slot": "weapon", "build": "Iron", "color": "#c8ab82",
+      "skills": [{ "id": "heavy-head", "name": "Heavy Head", "when": "always", "do": [{ "type": "change", "stat": "damage", "by": 60 }, { "type": "change", "stat": "attackSpeed", "by": -20 }] }]
+    },
+    {
+      "id": "rime-brand", "name": "Rime Brand", "slot": "weapon", "build": "Frost", "color": "#6fc8ff",
+      "skills": [{ "id": "biting-edge", "name": "Biting Edge", "when": "hit", "alsoWhenKilled": true, "chance": 100, "do": [{ "type": "apply", "status": "chill" }] }]
+    },
+    {
+      "id": "thunder-rapier", "name": "Thunder Rapier", "slot": "weapon", "build": "Storm", "color": "#ffe45e",
+      "skills": [
+        { "id": "light-blade", "name": "Light Blade", "when": "always", "do": [{ "type": "change", "stat": "attackSpeed", "by": 12 }, { "type": "change", "stat": "damage", "by": -15 }] },
+        { "id": "spark", "name": "Spark", "when": "hit", "chance": 35, "do": [{ "type": "strike", "damage": 7 }, { "type": "strike", "damage": 7, "others": 1, "within": 220 }] }
+      ]
+    },
+
+    {
+      "id": "crimson-hood", "name": "Crimson Hood", "slot": "helmet", "build": "Blood", "color": "#8f2f38",
+      "skills": [{ "id": "keen-eye", "name": "Keen Eye", "when": "always", "do": [{ "type": "critChance", "points": 10 }] }]
+    },
+    {
+      "id": "horned-helm", "name": "Horned Helm", "slot": "helmet", "build": "Iron", "color": "#8d8f99",
+      "skills": [
+        { "id": "steel-brow", "name": "Steel Brow", "when": "always", "do": [{ "type": "change", "stat": "armor", "by": 1 }] },
+        { "id": "horns", "name": "Horns", "when": "struck", "chance": 100, "do": [{ "type": "strike", "damage": 3 }] }
+      ]
+    },
+    {
+      "id": "rime-crown", "name": "Rime Crown", "slot": "helmet", "build": "Frost", "color": "#a9dcf5",
+      "skills": [{ "id": "frostbite", "name": "Frostbite", "when": "hit", "chance": 30, "do": [{ "type": "apply", "status": "chill", "count": 2 }] }]
+    },
+
+    {
+      "id": "butchers-apron", "name": "Butcher's Apron", "slot": "armor", "build": "Blood", "color": "#7a4a3a",
+      "skills": [
+        { "id": "stout", "name": "Stout", "when": "always", "do": [{ "type": "change", "stat": "health", "by": 30 }] },
+        { "id": "spoils", "name": "Spoils", "when": "death", "chance": 100, "do": [{ "type": "heal", "percentOfHealth": 4 }] }
+      ]
+    },
+    {
+      "id": "wardens-plate", "name": "Warden's Plate", "slot": "armor", "build": "Iron", "color": "#9aa0ac",
+      "skills": [{ "id": "plated", "name": "Plated", "when": "always", "do": [{ "type": "change", "stat": "armor", "by": 2 }, { "type": "change", "stat": "health", "by": 15 }, { "type": "change", "stat": "speed", "by": -8 }] }]
+    },
+    {
+      "id": "storm-coat", "name": "Storm Coat", "slot": "armor", "build": "Storm", "color": "#4a5f9a",
+      "skills": [
+        { "id": "windswept", "name": "Windswept", "when": "always", "do": [{ "type": "change", "stat": "speed", "by": 6 }] },
+        { "id": "slipstream", "name": "Slipstream", "when": "defend", "chance": 10, "do": [{ "type": "alterDamage", "percent": -100 }] }
+      ]
+    },
+
+    {
+      "id": "rotwalkers", "name": "Rotwalkers", "slot": "boots", "build": "Venom", "color": "#5f7a35",
+      "skills": [{ "id": "heavy-limbs", "name": "Heavy Limbs", "when": "always", "has": "poison", "do": [{ "type": "change", "stat": "speed", "by": -20 }, { "type": "change", "stat": "attackSpeed", "by": -15 }] }]
+    },
+    {
+      "id": "ironshods", "name": "Ironshods", "slot": "boots", "build": "Iron", "color": "#7d808a",
+      "skills": [{ "id": "planted", "name": "Planted", "when": "always", "do": [{ "type": "change", "stat": "armor", "by": 1 }, { "type": "change", "stat": "speed", "by": -3 }] }]
+    },
+    {
+      "id": "galewalkers", "name": "Galewalkers", "slot": "boots", "build": "Storm", "color": "#d8c25a",
+      "skills": [{ "id": "quick-step", "name": "Quick Step", "when": "always", "do": [{ "type": "change", "stat": "speed", "by": 8 }, { "type": "change", "stat": "attackSpeed", "by": 4 }] }]
+    },
+
+    {
+      "id": "plague-amulet", "name": "Plague Amulet", "slot": "amulet", "build": "Venom", "color": "#7ee04a",
+      "skills": [{ "id": "contagion", "name": "Contagion", "when": "death", "has": "poison", "chance": 100, "do": [{ "type": "jump" }] }]
+    },
+    {
+      "id": "heart-of-winter", "name": "Heart of Winter", "slot": "amulet", "build": "Frost", "color": "#6fc8ff",
+      "skills": [{ "id": "brittle", "name": "Brittle", "when": "always", "has": "chill", "atLeast": 3, "do": [{ "type": "change", "stat": "armor", "by": -3 }] }]
+    },
+    {
+      "id": "stormglass", "name": "Stormglass", "slot": "amulet", "build": "Storm", "color": "#ffe45e",
+      "skills": [{ "id": "bolt", "name": "Bolt", "when": "crit", "alsoWhenKilled": true, "chance": 100, "do": [{ "type": "strike", "percent": 60, "others": 2, "within": 250 }] }]
+    },
+
+    {
+      "id": "ring-of-thirst", "name": "Ring of Thirst", "slot": "ring", "build": "Blood", "color": "#ff5a4c",
+      "skills": [{ "id": "scent-of-blood", "name": "Scent of Blood", "when": "hit", "has": "bleeding", "chance": 100, "do": [{ "type": "alterDamage", "percent": 30 }] }]
+    },
+    {
+      "id": "ring-of-rot", "name": "Ring of Rot", "slot": "ring", "build": "Venom", "color": "#7ee04a",
+      "skills": [{ "id": "festering", "name": "Festering", "when": "hit", "chance": 50, "do": [{ "type": "apply", "status": "poison" }] }]
+    },
+    {
+      "id": "iron-band", "name": "Iron Band", "slot": "ring", "build": "Iron", "color": "#c8ab82",
+      "skills": [{ "id": "stubborn", "name": "Stubborn", "when": "always", "do": [{ "type": "change", "stat": "armor", "by": 1 }, { "type": "change", "stat": "damage", "by": 5 }] }]
+    },
+    {
+      "id": "icicle-ring", "name": "Icicle Ring", "slot": "ring", "build": "Frost", "color": "#6fc8ff",
+      "skills": [{ "id": "cold-touch", "name": "Cold Touch", "when": "struck", "chance": 100, "do": [{ "type": "apply", "status": "chill", "count": 2 }] }]
+    },
+    {
+      "id": "ring-of-sparks", "name": "Ring of Sparks", "slot": "ring", "build": "Storm", "color": "#ffe45e",
+      "skills": [{ "id": "quick-hands", "name": "Quick Hands", "when": "always", "do": [{ "type": "change", "stat": "attackSpeed", "by": 10 }] }]
+    }
+  ],
+
+  "enemies": [
+    {
+      "id": "runt", "name": "Runt", "health": 20, "radius": 20, "speed": 290,
+      "damageMin": 2, "damageMax": 3, "reach": 75, "windupTicks": 26, "recoverTicks": 46, "experience": 20
+    },
+    {
+      "id": "goblin", "name": "Goblin", "health": 60, "radius": 30, "speed": 235,
+      "damageMin": 10, "damageMax": 14, "reach": 100, "windupTicks": 30, "recoverTicks": 40, "experience": 60
+    },
+    {
+      "id": "ogre", "name": "Ogre", "health": 240, "radius": 50, "speed": 160,
+      "damageMin": 18, "damageMax": 24, "reach": 135, "windupTicks": 50, "recoverTicks": 60, "experience": 240
+    },
+    {
+      "id": "rat", "name": "Rat", "health": 30, "radius": 18, "speed": 320, "look": "rat", "color": "#8d8378",
+      "damageMin": 3, "damageMax": 5, "reach": 70, "windupTicks": 22, "recoverTicks": 42, "experience": 25
+    },
+    {
+      "id": "mite", "name": "Husk Mite", "health": 28, "radius": 18, "speed": 300, "look": "mite", "color": "#b9a06a",
+      "damageMin": 3, "damageMax": 4, "reach": 70, "windupTicks": 22, "recoverTicks": 40, "experience": 24, "immune": ["bleeding"]
+    },
+    {
+      "id": "stinger", "name": "Stinger", "health": 36, "radius": 20, "speed": 340, "look": "stinger", "color": "#e0b93a",
+      "damageMin": 3, "damageMax": 4, "reach": 70, "windupTicks": 12, "recoverTicks": 16, "experience": 32
+    },
+    {
+      "id": "shellback", "name": "Shellback", "health": 85, "radius": 36, "speed": 165, "look": "shell", "color": "#5f7d8c",
+      "damageMin": 12, "damageMax": 16, "reach": 105, "windupTicks": 38, "recoverTicks": 46, "experience": 85, "armor": 7, "grounded": 70, "immune": ["bleeding"]
+    },
+    {
+      "id": "bone-guard", "name": "Bone Guard", "health": 60, "radius": 28, "speed": 220, "look": "bones", "color": "#e6e0cc",
+      "damageMin": 8, "damageMax": 12, "reach": 120, "windupTicks": 30, "recoverTicks": 38, "experience": 65, "armor": 2, "immune": ["bleeding", "frozen"]
+    },
+    {
+      "id": "marsh-toad", "name": "Marsh Toad", "health": 115, "radius": 40, "speed": 205, "look": "toad", "color": "#8a6fb0",
+      "damageMin": 10, "damageMax": 14, "reach": 125, "windupTicks": 34, "recoverTicks": 42, "experience": 100, "immune": ["poison"]
+    },
+    {
+      "id": "spitter", "name": "Spitter", "health": 48, "radius": 26, "speed": 190, "look": "spitter", "color": "#c8643c",
+      "damageMin": 7, "damageMax": 10, "reach": 400, "arcDegrees": 15, "windupTicks": 50, "recoverTicks": 64, "experience": 55
+    },
+    {
+      "id": "brood-mother", "name": "Brood Mother", "health": 1000, "radius": 75, "speed": 140, "look": "brood", "color": "#7a3f5c",
+      "damageMin": 17, "damageMax": 23, "reach": 165, "windupTicks": 50, "recoverTicks": 52, "experience": 0,
+      "forms": [
+        { "name": "shell shut", "ticks": 660, "speed": 125, "armor": 8, "grounded": 50, "immune": ["bleeding"], "look": "brood-shut" },
+        { "name": "shell open", "ticks": 540, "speed": 205, "damageMin": 12, "damageMax": 17, "windupTicks": 38, "recoverTicks": 42, "arcDegrees": 90, "immune": ["poison", "frozen"], "look": "brood-open" }
+      ]
+    }
+  ],
+
+  "encounters": [
+    { "id": "swarm", "name": "Swarm", "strength": 170, "portal": { "openTicks": 3600, "arrivals": [{ "enemy": "runt", "count": 72 }] } },
+    { "id": "swarm-in-threes", "name": "Swarm in threes", "strength": 170, "portal": { "openTicks": 3600, "arrivals": [{ "enemy": "runt", "count": 72, "group": 3 }] } },
+    { "id": "pack", "name": "Pack", "strength": 170, "portal": { "openTicks": 3600, "arrivals": [{ "enemy": "goblin", "count": 24 }] } },
+    { "id": "pack-in-threes", "name": "Pack in threes", "strength": 170, "portal": { "openTicks": 3600, "arrivals": [{ "enemy": "goblin", "count": 24, "group": 3 }] } },
+    { "id": "giants", "name": "Giants", "strength": 170, "portal": { "openTicks": 3600, "arrivals": [{ "enemy": "ogre", "count": 6 }] } },
+    { "id": "giants-in-threes", "name": "Giants in threes", "strength": 170, "portal": { "openTicks": 3600, "arrivals": [{ "enemy": "ogre", "count": 6, "group": 3 }] } },
+    {
+      "id": "three-goblins", "name": "Three goblins",
+      "start": [{ "enemy": "goblin", "x": 180, "y": 560 }, { "enemy": "goblin", "x": 220, "y": 220 }, { "enemy": "goblin", "x": 600, "y": 160 }]
+    },
+
+    { "id": "rat-nest", "name": "Rat nest", "strength": 80, "size": 11, "pillars": 2, "waves": [{ "enemy": "rat", "count": 9, "group": 9 }, { "enemy": "rat", "count": 8, "group": 8, "atTick": 420 }] },
+    { "id": "goblin-patrol", "name": "Goblin patrol", "strength": 110, "size": 12, "pillars": 4, "waves": [{ "enemy": "goblin", "count": 4, "group": 2 }, { "enemy": "goblin", "count": 2, "group": 2, "atTick": 480 }] },
+    { "id": "toad-pond", "name": "Toad pond", "strength": 110, "size": 13, "pillars": 2, "waves": [{ "enemy": "marsh-toad", "count": 3 }] },
+    { "id": "shell-yard", "name": "Shell yard", "strength": 110, "size": 12, "pillars": 4, "waves": [{ "enemy": "shellback", "count": 3 }] },
+    { "id": "bone-hall", "name": "Bone hall", "strength": 135, "size": 13, "pillars": 6, "waves": [{ "enemy": "bone-guard", "count": 5 }] },
+    { "id": "mite-nest", "name": "Mite nest", "strength": 100, "size": 12, "pillars": 2, "waves": [{ "enemy": "mite", "count": 12, "group": 12 }, { "enemy": "mite", "count": 12, "group": 12, "atTick": 420 }] },
+    { "id": "stinger-hive", "name": "Stinger hive", "strength": 130, "size": 12, "pillars": 2, "waves": [{ "enemy": "stinger", "count": 6, "group": 3 }, { "enemy": "stinger", "count": 6, "group": 3, "atTick": 420 }] },
+    { "id": "spitter-gallery", "name": "Spitter gallery", "strength": 130, "size": 15, "pillars": 8, "waves": [{ "enemy": "spitter", "count": 3 }, { "enemy": "goblin", "count": 2 }] },
+    { "id": "crossroads", "name": "Crossroads", "strength": 130, "size": 13, "pillars": 4, "waves": [{ "enemy": "marsh-toad", "count": 2 }, { "enemy": "shellback", "count": 3 }] },
+    { "id": "great-nest", "name": "Great nest", "strength": 140, "size": 13, "pillars": 2, "waves": [{ "enemy": "mite", "count": 18, "group": 18 }, { "enemy": "mite", "count": 18, "group": 18, "atTick": 480 }] },
+    { "id": "ossuary", "name": "Ossuary", "strength": 165, "size": 14, "pillars": 6, "waves": [{ "enemy": "bone-guard", "count": 5 }, { "enemy": "bone-guard", "count": 4, "atTick": 720 }] },
+    { "id": "deep-bog", "name": "Deep bog", "strength": 155, "size": 14, "pillars": 2, "waves": [{ "enemy": "marsh-toad", "count": 4 }, { "enemy": "stinger", "count": 5, "group": 5, "atTick": 600 }] },
+    { "id": "siege", "name": "Siege", "strength": 120, "size": 15, "pillars": 6, "waves": [{ "enemy": "shellback", "count": 3 }, { "enemy": "spitter", "count": 5 }] },
+    { "id": "ogre-den", "name": "Ogre den", "strength": 180, "size": 14, "pillars": 4, "waves": [{ "enemy": "ogre", "count": 2 }, { "enemy": "rat", "count": 8, "group": 8, "atTick": 480 }] },
+    {
+      "id": "brood-chamber", "name": "Brood chamber", "strength": 210, "size": 17, "pillars": 4, "boss": true,
+      "waves": [
+        { "enemy": "brood-mother", "count": 1 }, { "enemy": "rat", "count": 5, "group": 5, "atTick": 840 }, { "enemy": "stinger", "count": 3, "group": 3, "atTick": 1740 },
+        { "enemy": "rat", "count": 6, "group": 6, "atTick": 2640 }, { "enemy": "stinger", "count": 4, "group": 4, "atTick": 3540 }, { "enemy": "rat", "count": 7, "group": 7, "atTick": 4440 },
+        { "enemy": "stinger", "count": 5, "group": 5, "atTick": 5340 }, { "enemy": "rat", "count": 8, "group": 8, "atTick": 6240 }, { "enemy": "rat", "count": 8, "group": 8, "atTick": 7140 }
+      ]
+    }
+  ],
+
+  "exploration": {
+    "name": "The Brood Warren",
+    "floors": [
+      { "name": "The Burrows", "rooms": 8, "treasures": 2, "loot": 2, "encounters": ["rat-nest", "goblin-patrol", "toad-pond", "shell-yard"] },
+      { "name": "The Sunken Halls", "rooms": 9, "treasures": 2, "loot": 2, "encounters": ["bone-hall", "mite-nest", "stinger-hive", "spitter-gallery", "crossroads"] },
+      { "name": "The Brood", "rooms": 9, "treasures": 2, "loot": 2, "encounters": ["great-nest", "ossuary", "deep-bog", "siege", "ogre-den"] }
+    ],
+    "boss": "brood-chamber",
+    "restPercent": 60,
+    "breatherPercent": 10,
+    "startPoints": 1,
+    "offers": 3,
+    "finds": [
+      { "item": "serrated-blade" }, { "item": "venom-dagger" }, { "item": "wardens-maul" }, { "item": "rime-brand" }, { "item": "thunder-rapier" },
+      { "item": "crimson-hood" }, { "item": "horned-helm" }, { "item": "rime-crown" }, { "item": "butchers-apron" }, { "item": "wardens-plate" },
+      { "item": "storm-coat" }, { "item": "rotwalkers" }, { "item": "ironshods" }, { "item": "galewalkers" }, { "item": "plague-amulet" },
+      { "item": "heart-of-winter" }, { "item": "stormglass" }, { "item": "ring-of-thirst" }, { "item": "ring-of-rot" }, { "item": "iron-band" },
+      { "item": "icicle-ring" }, { "item": "ring-of-sparks" },
+      { "name": "Skill tome", "points": 1 }, { "name": "Healing draught", "healsPercent": 50 }
+    ],
+    "builds": [
+      {
+        "name": "Blood", "color": "#ff5a4c", "text": "Critical hits open wounds, and whatever dies bleeding near you gives its health back.",
+        "on": ["critical-hits", "vampirism@3", "crit-proficiency@3", "bloodlust@3", "vessa", "serrated-blade", "rime-brand", "crimson-hood", "butchers-apron", "galewalkers", "stormglass", "ring-of-thirst", "ring-of-sparks"]
+      },
+      {
+        "name": "Venom", "color": "#7ee04a", "text": "Many small doses. The stack grows with every hit, weakens those who have it, and leaves the dead for the next.",
+        "on": ["critical-hits", "toxic-shock@3", "venomous-blood@3", "enfeeble@3", "orrin", "venom-dagger", "serrated-blade", "rime-crown", "butchers-apron", "rotwalkers", "plague-amulet", "ring-of-rot", "ring-of-sparks"]
+      },
+      {
+        "name": "Iron", "color": "#c8ab82", "text": "Stand still and let them come. Every blow you take makes you harder, and your armour is the weight behind the hammer.",
+        "on": ["critical-hits", "thorns@3", "weight-of-iron@3", "stoneskin@3", "brannoc", "wardens-maul", "serrated-blade", "horned-helm", "wardens-plate", "ironshods", "stormglass", "iron-band", "icicle-ring"]
+      },
+      {
+        "name": "Frost", "color": "#6fc8ff", "text": "Slow them, freeze them, break them. What dies cold bursts and chills the rest.",
+        "on": ["critical-hits", "frost-nova@3", "deep-freeze@3", "shatter@3", "ysolde", "rime-brand", "wardens-maul", "rime-crown", "butchers-apron", "galewalkers", "heart-of-winter", "icicle-ring", "ring-of-sparks"]
+      },
+      {
+        "name": "Storm", "color": "#ffe45e", "text": "Fast hands, fast feet, and lightning that never stops at the one you hit.",
+        "on": ["critical-hits", "chain-lightning@3", "thunderclap@3", "tailwind@3", "kael", "thunder-rapier", "serrated-blade", "crimson-hood", "storm-coat", "galewalkers", "stormglass", "ring-of-sparks", "ring-of-rot"]
+      }
+    ]
+  }
+}

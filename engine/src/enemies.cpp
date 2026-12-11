@@ -34,7 +34,7 @@ bool enemy_can_strike(const World& tick_start, Id attacker, Id target) {
     return true;
 }
 
-EnemyIntent decide_enemy(const World& tick_start, Id actor, Id player, Id tick) {
+EnemyIntent decide_enemy(const World& tick_start, Id actor, Id player, Id tick, Id movement_cadence) {
     EnemyIntent intent;
     intent.actor = actor;
 
@@ -53,7 +53,7 @@ EnemyIntent decide_enemy(const World& tick_start, Id actor, Id player, Id tick) 
         }
         return intent;
     }
-    if (tick % kEnemyMovementCadence != 0) return intent;
+    if (tick % movement_cadence != 0) return intent;
 
     const int dx = target->second.position.x - enemy->second.position.x;
     const int dy = target->second.position.y - enemy->second.position.y;

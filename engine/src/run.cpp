@@ -352,7 +352,7 @@ Run start_run(Id id, std::uint64_t seed, const ActorDefinition& character,
                           run.passive_modifiers);
     }
     add_spawns(run.world, catalogue, run.next_entity_id, run.next_effect_id);
-    place_loot(run, catalogue);
+    if (!catalogue.brood) place_loot(run, catalogue);
     return run;
 }
 

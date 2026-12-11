@@ -1,6 +1,7 @@
 #pragma once
 #include "world.hpp"
 #include "equipment.hpp"
+#include "brood.hpp"
 
 namespace dcdc {
 // An expedition spans this many floors by default; clearing the last boss wins the run.
@@ -30,6 +31,7 @@ struct Run {
     Id floor_count = kExpeditionFloors;
     std::uint64_t seed;
     World world;
+    std::optional<BroodProgress> brood;
     Loadout loadout;
     // Ticks until the player may attack again. Owned by the run so it survives publication.
     unsigned player_attack_cooldown = 0;

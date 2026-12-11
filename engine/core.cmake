@@ -15,6 +15,9 @@ find_package(Threads REQUIRED)
 find_package(SQLite3 REQUIRED)
 
 add_library(dcdc_core STATIC
+    "${DCDC_CORE_DIR}/src/brood.cpp"
+    "${DCDC_CORE_DIR}/src/brood_study.cpp"
+    "${DCDC_CORE_DIR}/src/brood_recording.cpp"
     "${DCDC_CORE_DIR}/src/combat.cpp"
     "${DCDC_CORE_DIR}/src/content.cpp"
     "${DCDC_CORE_DIR}/src/dungeon.cpp"
@@ -74,3 +77,13 @@ if (EXISTS "${DCDC_CORE_DIR}/effects-tests.cmake")
         target_include_directories(dcdc_effects_tests PRIVATE "${DCDC_CORE_DIR}/src")
     endif()
 endif()
+
+add_executable(dcdc_brood_tests "${DCDC_CORE_DIR}/tests/brood_tests.cpp")
+target_link_libraries(dcdc_brood_tests PRIVATE dcdc_core nlohmann_json::nlohmann_json)
+set_target_properties(dcdc_brood_tests PROPERTIES NO_SYSTEM_FROM_IMPORTED ON)
+add_test(NAME dcdc_brood_tests COMMAND dcdc_brood_tests "${DCDC_CORE_DATA_DIR}")
+
+add_executable(dcdc_brood "${DCDC_CORE_DIR}/tools/brood_cli.cpp")
+target_link_libraries(dcdc_brood PRIVATE dcdc_core nlohmann_json::nlohmann_json)
+target_compile_definitions(dcdc_brood PRIVATE "DCDC_DATA_DIR=\"${DCDC_CORE_DATA_DIR}\"")
+set_target_properties(dcdc_brood PROPERTIES NO_SYSTEM_FROM_IMPORTED ON)

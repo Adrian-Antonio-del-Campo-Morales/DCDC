@@ -20,7 +20,9 @@
 #include "connection.hpp"
 #include "host_control.hpp"
 
+#ifndef DCDC_WASM
 #include <libwebsockets.h>
+#endif
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -395,6 +397,7 @@ Json snapshot_message(const HostSession& session, const GameView& current, Id re
     message["entities"] = entities;
     if (version < kProtocolV2) return message;
 
+    if (!current.brood_view.empty()) message["brood"] = Json::parse(current.brood_view);
     message["weapons"] = weapons_json(current.weapons, version);
     message["activeWeaponSlot"] = current.active_weapon_slot;
     message["playerHealth"] = current.player_health;
@@ -493,6 +496,9 @@ Json delta_message(const HostSession& session, const GameView& current, Id revis
     // array clears the baseline when the last shot lands, hits a wall or expires.
     if (!same_projectiles(base.projectiles, current.projectiles)) {
         view["projectiles"] = projectiles_json(current.projectiles);
+    }
+    if (base.brood_view != current.brood_view) {
+        view["brood"] = current.brood_view.empty() ? Json(nullptr) : Json::parse(current.brood_view);
     }
     message["view"] = view.empty() ? Json(nullptr) : view;
     return message;
@@ -594,6 +600,23 @@ std::optional<QueuedCommand> decode_command_message(const Json& message) {
         queued.command = PickUpLoot{};
         return queued;
     }
+    if (intent_kind == "broodAction") {
+        const Json* action = field(*intent, "action");
+        const Json* id = field(*intent, "id");
+        if (!action || !id || !action->is_string() || !id->is_string()) return std::nullopt;
+        const auto kind = action->get<std::string>();
+        const auto value = id->get<std::string>();
+        const bool chunk = kind == "openPart";
+        const bool setup = kind == "setup" || kind == "variant";
+        if (value.size() > (chunk ? 8192u : setup ? 4096u : 80u) ||
+            (kind != "equip" && kind != "skill" && kind != "reward" && kind != "compare" &&
+             kind != "arena" && kind != "study" && kind != "ablation" && kind != "matrix" &&
+             kind != "branch" && kind != "save" && kind != "openStart" &&
+             !chunk && !setup && kind != "openFinish" && kind != "history" &&
+             kind != "studyMode" && kind != "pin" && kind != "comparePinned" && kind != "preview" && kind != "replayStudy" && kind != "compareHistory" && kind != "pause" && kind != "resume" && kind != "stop" && kind != "replace" && kind != "unequip")) return std::nullopt;
+        queued.command = BroodAction{kind, value};
+        return queued;
+    }
     if (intent_kind == "buyOffer") {
         // v2 economy: the shop offer id. Whether it exists, what it costs and what it does are
         // the engine's decisions, so an unknown or unaffordable id is a consumed no-op.
@@ -608,6 +631,7 @@ std::optional<QueuedCommand> decode_command_message(const Json& message) {
 }
 
 // ---------------------------------------------------------------------------------------
+#ifndef DCDC_WASM
 // Transport shared between the service thread and the owner thread
 // ---------------------------------------------------------------------------------------
 
@@ -873,7 +897,7 @@ private:
     void handle_command(Id connection, QueuedCommand command);
     void handle_closed(Id connection);
     void drop_active_session();
-    void publish(const GameView& current, bool force_baseline);
+    void publish(const GameView& current, bool force_baseline, bool clock_frozen = false);
     std::shared_ptr<Outbox> outbox_for(Id connection);
     Outbox::EnqueueResult send_to(Id connection, const std::string& message,
                                   std::size_t limit);
@@ -975,8 +999,10 @@ void LocalHost::run_tick() {
 
     const std::vector<Command> batch = close_tick_batch();
     simulation_.step(batch);
-    last_view_ = simulation_.view();
-    publish(last_view_, false);
+    auto current = simulation_.view();
+    const bool clock_frozen = !current.brood_view.empty() && current.tick == last_view_.tick;
+    last_view_ = std::move(current);
+    publish(last_view_, false, clock_frozen);
 
     if (wake_transport_) {
         wake_transport_ = false;
@@ -1112,7 +1138,8 @@ void LocalHost::handle_command(Id connection, QueuedCommand command) {
     if (state.version < kProtocolV2 &&
         (std::holds_alternative<BuyOffer>(command.command) ||
          std::holds_alternative<UseAbility>(command.command) ||
-         std::holds_alternative<PickUpLoot>(command.command))) {
+         std::holds_alternative<PickUpLoot>(command.command) ||
+         std::holds_alternative<BroodAction>(command.command))) {
         send_error(connection, "invalidMessage");
         return;
     }
@@ -1144,7 +1171,7 @@ void LocalHost::drop_active_session() {
     active_connection_ = 0;
 }
 
-void LocalHost::publish(const GameView& current, bool force_baseline) {
+void LocalHost::publish(const GameView& current, bool force_baseline, bool clock_frozen) {
     if (active_session_ == 0) return;
     const auto session = sessions_.find(active_session_);
     if (session == sessions_.end()) return;
@@ -1155,7 +1182,10 @@ void LocalHost::publish(const GameView& current, bool force_baseline) {
                                 static_fields_changed(*state.session.last_sent, current);
     state.force_baseline = false;
 
-    const Publication publication = choose_publication(current.tick, baseline_reset);
+    // Pausing stops simulation ticks but lab results and control changes still reach the page.
+    const Publication publication = clock_frozen && !baseline_reset
+        ? (state.session.last_sent->brood_view != current.brood_view ? Publication::delta : Publication::none)
+        : choose_publication(current.tick, baseline_reset);
     if (publication == Publication::none) return;
 
     const Id revision = state.session.revision + 1;
@@ -1217,6 +1247,7 @@ void LocalHost::refuse_version(Id connection, const char* reason) {
     log_line(reason);
 }
 
+#endif
 } // namespace
 
 // ---------------------------------------------------------------------------------------
@@ -1254,10 +1285,12 @@ std::string encode_delta_v2(const HostSession& session, const GameView& current,
     return delta_message(session, current, revision, kProtocolV2).dump();
 }
 
+#ifndef DCDC_WASM
 void run_local_host(Simulation& simulation, const HostOptions& options) {
     host::reset_shutdown();
     LocalHost local(simulation, options);
     local.serve(options.port);
 }
+#endif
 
 } // namespace dcdc
