@@ -1,3 +1,4 @@
+import type { BroodComparison, BroodEvent, BroodSignals, BroodStudy, BroodView } from "./brood";
 import type { Decoded } from "./connection";
 import { applyDelta as mergeSharedDelta } from "./protocol-v2";
 import type {
@@ -88,6 +89,111 @@ function asBoolean(value: unknown, path: string): boolean {
 
 function optional<T>(value: unknown, read: (input: unknown) => T, fallback: T): T {
   return value === undefined || value === null ? fallback : read(value);
+}
+
+function decodeBrood(value: unknown): BroodView {
+  const view = asObject(value, "brood");
+  const text = (raw: unknown) => asText(raw, "brood text");
+  const bool = (raw: unknown) => asBoolean(raw, "brood boolean");
+  const int = (raw: unknown) => asInteger(raw, "brood number", 0);
+  const list = (raw: unknown) => asArray(raw, "brood list").map((row) => asObject(row, "brood row"));
+  const choice = (row: JsonObject) => ({ id: text(row.id), name: text(row.name) });
+  const events = (raw: unknown): BroodEvent[] => list(raw).map((event) => ({
+    tick: int(event.tick), id: int(event.id ?? 0), cause: int(event.cause ?? 0), kind: text(event.kind), detail: text(event.detail), hp: int(event.hp),
+    actor: int(event.actor), target: int(event.target), value: int(event.value),
+  }));
+  const signals = (row: JsonObject): BroodSignals => ({
+    statuses: list(row.statuses ?? []).map(status => ({ actor: int(status.actor), name: text(status.name),
+      color: text(status.color), count: int(status.count) })),
+    windups: list(row.windups ?? []).map(windup => ({
+      actor: int(windup.actor), x: int(windup.x), y: int(windup.y), reach: int(windup.reach),
+      left: int(windup.left), dx: asInteger(windup.dx, "windup dx", -1), dy: asInteger(windup.dy, "windup dy", -1),
+    })),
+    strikes: list(row.strikes ?? []).map(strike => ({
+      actor: int(strike.actor), x: int(strike.x), y: int(strike.y), left: int(strike.left),
+      dx: asInteger(strike.dx, "strike dx", -1), dy: asInteger(strike.dy, "strike dy", -1),
+    })),
+    forms: list(row.forms ?? []).map(form => ({ actor: int(form.actor), name: text(form.name),
+      armor: int(form.armor), immune: asArray(form.immune, "boss immunities").map(text) })),
+  });
+  const frames = (raw: unknown) => list(raw).map(frame => ({
+    ...signals(frame), tick: int(frame.tick), actors: list(frame.actors).map(actor => decodeActor(actor, "replay actor")),
+    shots: decodeProjectiles(frame.shots, "replay shots"), exit: bool(frame.exit),
+  }));
+  function decodeStudy(raw: JsonObject): BroodStudy {
+    return {
+      encounter: text(raw.encounter), preset: raw.preset ? text(raw.preset) : "",
+      rows: list(raw.rows).map(row => ({
+        name: text(row.name), runs: int(row.runs), wins: int(row.wins), hp: int(row.hp),
+        dealt: int(row.dealt), taken: int(row.taken), healed: int(row.healed ?? 0), hpPercent: int(row.hpPercent ?? 0), ticks: int(row.ticks),
+        minHp: int(row.minHp ?? row.hp), maxHp: int(row.maxHp ?? row.hp), floor: int(row.floor ?? 0), rooms: int(row.rooms ?? 0),
+      })),
+      matrix: raw.matrix === undefined ? undefined : list(raw.matrix).map(decodeStudy),
+    };
+  }
+  function comparison(raw: unknown): BroodComparison | null {
+    if (raw === null) return null;
+    const result = asObject(raw, "brood comparison");
+    const report = (rawReport: unknown) => {
+      const row = asObject(rawReport, "brood report");
+      return { hp: int(row.hp), phase: text(row.phase), dealt: int(row.dealt), taken: int(row.taken),
+        healing: int(row.healing ?? 0), overheal: int(row.overheal ?? 0), events: events(row.events) };
+    };
+    const scene = result.scene == null ? null : asObject(result.scene, "replay scene");
+    return { original: report(result.original), alternative: report(result.alternative),
+      omitted: result.omitted === "" ? "" : text(result.omitted), same: bool(result.same),
+      branch: int(result.branch ?? 0), paired: bool(result.paired ?? false),
+      scene: scene === null ? null : {
+        player: int(scene.player), rows: asArray(scene.rows, "replay floor").map(text),
+        replayPlayer: int(scene.replayPlayer ?? scene.player),
+        replayRows: asArray(scene.replayRows ?? scene.rows, "alternative floor").map(text),
+        original: frames(scene.original), replay: frames(scene.replay),
+      },
+    };
+  }
+  const study = view.study === null || view.study === undefined ? null : asObject(view.study, "brood study");
+  const tools = {
+    pinned: bool(view.pinned ?? false), paused: bool(view.paused ?? false), stopped: bool(view.stopped ?? false), selected: int(view.selected ?? 0),
+    history: list(view.history ?? []).map(row => ({ floor: int(row.floor), room: int(row.room), name: text(row.name) })),
+    catalogue: list(view.catalogue ?? []).map(row => ({ ...choice(row), slot: text(row.slot),
+      build: text(row.build), effects: asArray(row.effects, "item effects").map(text) })),
+    skillCatalogue: list(view.skillCatalogue ?? []).map(choice),
+    characterCatalogue: list(view.characterCatalogue ?? []).map(choice),
+    canCompare: bool(view.canCompare ?? false), alternatives: list(view.alternatives ?? []).map(choice),
+    builds: list(view.builds ?? []).map(choice), comparison: comparison(view.comparison ?? null),
+    studying: bool(view.studying ?? false), canSave: bool(view.canSave ?? false), opening: bool(view.opening ?? false),
+    recording: view.recording ? text(view.recording) : "",
+    notice: view.notice ? text(view.notice) : "",
+    study: study === null ? null : decodeStudy(study),
+  };
+  if (view.encounters !== undefined) {
+    return {
+      ...tools,
+      arena: view.arena === "" ? "" : text(view.arena), encounters: list(view.encounters).map(choice),
+      characters: Object.fromEntries(Object.entries(asObject(view.characters, "brood characters"))
+        .map(([id, name]) => [id, text(name)])),
+    };
+  }
+  const sheet = (raw: unknown) => {
+    const row = asObject(raw, "character stats");
+    return { armor: asInteger(row.armor ?? 0, "armor", -1000), power: int(row.power ?? 100), move: int(row.move ?? 0),
+      attack: int(row.attack ?? 0), critical: int(row.critical ?? 0), reach: int(row.reach ?? 0), maxHp: int(row.maxHp ?? 0) };
+  };
+  const portal = view.portal == null ? null : asObject(view.portal, "portal");
+  return {
+    ...tools,
+    sheet: sheet(view.sheet ?? {}), preview: view.preview == null ? null : sheet(view.preview),
+    portal: portal ? { x: int(portal.x), y: int(portal.y) } : null,
+    map: list(view.map ?? []).map(row => ({ x: int(row.x), y: int(row.y), known: bool(row.known),
+      clear: bool(row.clear), treasure: bool(row.treasure), to: asArray(row.to, "room links").map(int) })),
+    rewardNear: bool(view.rewardNear ?? true), rewardX: int(view.rewardX ?? 0), rewardY: int(view.rewardY ?? 0),
+    floor: text(view.floor), room: int(view.room), rooms: int(view.rooms), encounter: text(view.encounter),
+    safe: bool(view.safe), xp: int(view.xp), level: int(view.level), points: int(view.points), maxHp: int(view.maxHp),
+    inventory: list(view.inventory).map((item) => ({ ...choice(item), slot: text(item.slot), worn: bool(item.worn) })),
+    skills: list(view.skills).map((skill) => ({ ...choice(skill), level: int(skill.level) })),
+    rewards: list(view.rewards).map(choice), events: events(view.events),
+    ...signals(view),
+  };
 }
 
 function decodeActor(value: unknown, path: string): GameActor {
@@ -312,6 +418,7 @@ function decodeView(message: JsonObject): GameView {
       asInteger(value, "ticksUntilAbility", 0), 0),
     // A v1 host and an older v2 snapshot publish no acquired passives; both read as an empty
     // list, which is the run's whole inventory because innate passives are never published.
+    brood: message.brood == null ? null : decodeBrood(message.brood),
     acquiredPassives: message.acquiredPassives === undefined || message.acquiredPassives === null
       ? []
       : decodeAcquiredPassives(message.acquiredPassives, "acquiredPassives"),
@@ -325,6 +432,7 @@ function decodeView(message: JsonObject): GameView {
 function decodeViewDelta(value: unknown): Partial<GameView> {
   const view = asObject(value, "delta.view");
   const partial: Partial<GameView> = {};
+  if (view.brood !== undefined) partial.brood = view.brood === null ? null : decodeBrood(view.brood);
   if (view.phase !== undefined) partial.phase = decodePhase(view.phase);
   if (view.floor !== undefined) {
     partial.floor = view.floor === null ? null : decodeFloor(view.floor, "delta.view.floor");

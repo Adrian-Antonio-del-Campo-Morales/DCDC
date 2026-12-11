@@ -1,5 +1,9 @@
 import type { GameActor, GameSnapshot, Projectile } from "./game";
 import { labelFor, playerOf } from "./game";
+import type { BroodSignals } from "./brood";
+import { broodStatusIcon } from "./brood-icons";
+import { drawCreature, parseColour } from "./brood-creatures";
+import { broodLooks } from "./brood-looks";
 
 /** Isometric canvas dimensions in CSS pixels. A tile is a 2:1 diamond. */
 const TILE_WIDTH = 64;
@@ -56,6 +60,16 @@ function clampUnit(value: number): number {
 function tileCenter(x: number, y: number): Point {
   const projected = projectTile(x, y, TILE_WIDTH, TILE_HEIGHT);
   return { x: projected.x, y: projected.y + TILE_HEIGHT / 2 };
+}
+
+export function pointerAim(canvas: HTMLCanvasElement, player: Point, clientX: number, clientY: number): Point {
+  const camera = cameras.get(canvas);
+  const box = canvas.getBoundingClientRect();
+  const origin = tileCenter(player.x, player.y);
+  const x = (clientX - box.left - box.width / 2 + (camera?.x ?? origin.x) - origin.x) / TILE_WIDTH;
+  const y = (clientY - box.top - box.height / 2 + (camera?.y ?? origin.y) - origin.y) / TILE_HEIGHT;
+  const dx = x + y, dy = y - x;
+  return Math.abs(dx) >= Math.abs(dy) ? { x: Math.sign(dx), y: 0 } : { x: 0, y: Math.sign(dy) };
 }
 
 function diamondPath(ctx: CanvasRenderingContext2D, center: Point, width: number, height: number): void {
@@ -359,7 +373,8 @@ function interpolateActors(previous: GameSnapshot | null, latest: GameSnapshot, 
 }
 
 /** Draw terrain and actors from coherent views. Blend positions using alpha in [0, 1]. */
-export function drawWorld(ctx: CanvasRenderingContext2D, views: readonly GameSnapshot[], alpha: number): void {
+export function drawWorld(ctx: CanvasRenderingContext2D, views: readonly GameSnapshot[], alpha: number,
+                          frameSignals?: BroodSignals): void {
   const canvas = ctx.canvas;
   const windowRef = canvas.ownerDocument?.defaultView ?? null;
   const dpr = Math.min(windowRef?.devicePixelRatio || 1, MAX_DEVICE_PIXEL_RATIO);
@@ -374,6 +389,7 @@ export function drawWorld(ctx: CanvasRenderingContext2D, views: readonly GameSna
     drawMessage(ctx, width, height, "Waiting for the engine…");
     return;
   }
+  const signals = frameSignals ?? (latest.brood && "statuses" in latest.brood ? latest.brood : undefined);
   const floor = latest.floor;
   if (!floor) {
     // The screen overlay explains the selection and end phases; the canvas stays empty.
@@ -409,6 +425,28 @@ export function drawWorld(ctx: CanvasRenderingContext2D, views: readonly GameSna
   const onScreen = cells.filter((cell) => visible(cell.center));
   for (const cell of onScreen) drawFloorTile(ctx, cell, offset);
 
+  if (signals) {
+    for (const windup of signals.windups) {
+      for (let distance = 1; distance <= windup.reach; distance += 1) {
+        const x = windup.x + windup.dx * distance, y = windup.y + windup.dy * distance;
+        const tile = floor.rows[y]?.[x];
+        if (!tile || tile === "#") break;
+        const center = tileCenter(x, y);
+        if (!visible(center)) continue;
+        diamondPath(ctx, { x: center.x + offset.x, y: center.y + offset.y },
+          TILE_WIDTH - 3, TILE_HEIGHT - 2);
+        ctx.fillStyle = windup.actor === latest.playerId ? "#74c5ff87" : windup.left < 10 ? "#ff725496" : "#ff9b545c";
+        ctx.strokeStyle = "#ffb06d";
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+  }
+
+  if (latest.brood && "rewardNear" in latest.brood && latest.brood.rewards.length > 0) {
+    const reward = tileCenter(latest.brood.rewardX, latest.brood.rewardY);
+    drawLoot(ctx, { x: reward.x + offset.x, y: reward.y + offset.y }, "rare");
+  }
   const standing: Standing[] = [];
   for (const cell of onScreen) {
     if (cell.solid) {
@@ -428,6 +466,27 @@ export function drawWorld(ctx: CanvasRenderingContext2D, views: readonly GameSna
         paint: () => drawExit(ctx, { x: cell.center.x + offset.x, y: cell.center.y + offset.y }, latest.exitAvailable),
       });
     }
+  }
+
+  if (latest.brood && "portal" in latest.brood && latest.brood.portal) {
+    const portal = tileCenter(latest.brood.portal.x, latest.brood.portal.y);
+    if (visible(portal)) standing.push({
+      depth: latest.brood.portal.x + latest.brood.portal.y + 0.4,
+      order: 1, id: 0,
+      paint: () => {
+        const x = portal.x + offset.x, y = portal.y + offset.y - 13;
+        const glow = ctx.createRadialGradient(x, y, 2, x, y, 28);
+        glow.addColorStop(0, "#dbafffbb");
+        glow.addColorStop(1, "#7b42df00");
+        ctx.fillStyle = glow;
+        ctx.fillRect(x - 29, y - 29, 58, 58);
+        ctx.beginPath();
+        ctx.ellipse(x, y, 13, 23, 0, 0, Math.PI * 2);
+        ctx.strokeStyle = "#c49bff";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      },
+    });
   }
 
   if (latest.loot) {
@@ -452,7 +511,76 @@ export function drawWorld(ctx: CanvasRenderingContext2D, views: readonly GameSna
       depth: actor.x + actor.y + 0.5,
       order: 2,
       id: actor.id,
-      paint: () => drawActor(ctx, { actor, center }, isPlayer, actor.boss === true),
+      paint: () => {
+        const art = signals ? broodLooks[actor.definition] : undefined;
+        const form = signals?.forms.find(candidate => candidate.actor === actor.id);
+        const artName = form?.name === "shell open" ? "brood-open" :
+          form?.name === "shell shut" ? "brood-shut" : art?.[0];
+        let drawn = false;
+        if (art && artName) {
+          ctx.save();
+          const scale = actor.boss ? 50 : 34;
+          const sign = player && player.x + player.y < actor.x + actor.y ? -1 : 1;
+          const spot = (f: number, s: number, z: number): [number, number] =>
+            [center.x + (f * sign - s) * scale, center.y + ((f * sign + s) * .40 - z) * scale];
+          const rgb = (colour: [number, number, number], light = 1, white = 0, alpha = 1) =>
+            `rgba(${colour.map(n => Math.min(255, n * light + white * 45)).join(",")},${alpha})`;
+          drawn = drawCreature(artName, {
+            c: ctx, t: scale, time: latest.tick, walk: latest.tick / 8, flash: 0,
+            back: signals?.windups.some(windup => windup.actor === actor.id) ? .65 : 0,
+            strike: 0, colour: parseColour(art[1]) ?? [170, 140, 120],
+            spot, near: (f, s) => f * sign + s,
+            ball: (f, s, z, radius, colour) => {
+              const [x, y] = spot(f, s, z);
+              ctx.fillStyle = rgb(colour);
+              ctx.beginPath();
+              ctx.arc(x, y, radius * scale, 0, Math.PI * 2);
+              ctx.fill();
+            },
+            rgb,
+          });
+          ctx.restore();
+          if (drawn) drawHealthBadge(ctx, center, String(actor.hp), "#e8d1b3");
+        }
+        if (!drawn) drawActor(ctx, { actor, center }, isPlayer, actor.boss === true);
+        if (!signals) return;
+        const effects = new Map<string, { color: string; count: number }>();
+        for (const status of signals.statuses) {
+          if (status.actor !== actor.id) continue;
+          effects.set(status.name, {
+            color: status.color, count: status.count + (effects.get(status.name)?.count ?? 0),
+          });
+        }
+        let x = center.x - effects.size * 8 / 2;
+        for (const [name, status] of effects) {
+          const icon = broodStatusIcon(name);
+          ctx.save();
+          ctx.fillStyle = status.color;
+          if (icon) {
+            ctx.translate(x, center.y - 42);
+            ctx.scale(.42, .42);
+            ctx.fill(icon);
+          }
+          ctx.restore();
+          if (status.count > 1) {
+            ctx.fillStyle = "#fff";
+            ctx.font = "bold 9px system-ui";
+            ctx.fillText(String(status.count), x + 7, center.y - 33);
+          }
+          x += 16;
+        }
+        if (form) {
+          ctx.save();
+          ctx.textAlign = "center";
+          ctx.font = "bold 11px system-ui";
+          ctx.strokeStyle = "#111926";
+          ctx.lineWidth = 3;
+          ctx.strokeText(form.name, center.x, center.y - 48);
+          ctx.fillStyle = form.armor > 0 ? "#ffc77d" : "#9de1e0";
+          ctx.fillText(form.name, center.x, center.y - 48);
+          ctx.restore();
+        }
+      },
     });
   }
 
@@ -471,4 +599,18 @@ export function drawWorld(ctx: CanvasRenderingContext2D, views: readonly GameSna
   // Depth order with stable tie-breaks keeps nearby actors and walls readable.
   standing.sort((a, b) => a.depth - b.depth || a.order - b.order || a.id - b.id);
   for (const entry of standing) entry.paint();
+  for (const strike of signals?.strikes ?? []) {
+    const from = tileCenter(strike.x, strike.y);
+    const to = tileCenter(strike.x + strike.dx, strike.y + strike.dy);
+    ctx.save();
+    ctx.globalAlpha = strike.left / 8;
+    ctx.strokeStyle = "#b9e8ff";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(from.x + offset.x, from.y + offset.y - 14);
+    ctx.quadraticCurveTo((from.x + to.x) / 2 + offset.x, (from.y + to.y) / 2 + offset.y - 30,
+      to.x + offset.x, to.y + offset.y - 6);
+    ctx.stroke();
+    ctx.restore();
+  }
 }
