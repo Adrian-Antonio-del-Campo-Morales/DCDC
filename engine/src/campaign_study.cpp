@@ -1,4 +1,4 @@
-#include "brood.hpp"
+#include "campaign.hpp"
 #include "combat.hpp"
 #include "run.hpp"
 
@@ -11,7 +11,7 @@
 
 namespace dcdc {
 
-std::vector<Command> brood_bot_input(const Run& run, const Catalogue& catalogue) {
+std::vector<Command> campaign_bot_input(const Run& run, const Catalogue& catalogue) {
     const auto player = run.world.entities.find(run.player_id);
     if (player == run.world.entities.end()) return {};
     const auto& hero = player->second;
@@ -21,7 +21,7 @@ std::vector<Command> brood_bot_input(const Run& run, const Catalogue& catalogue)
         return weapon_definition_at(run.loadout, catalogue, other) ? std::vector<Command>{SelectWeapon{other}}
                                                                   : std::vector<Command>{};
     }
-    if (weapon->id == run.brood->omitted_item) {
+    if (weapon->id == run.campaign->omitted_item) {
         const unsigned other = 1 - run.loadout.active_slot;
         if (weapon_definition_at(run.loadout, catalogue, other)) {
             return {SetMovement{0, 0}, SelectWeapon{other}};
@@ -31,7 +31,7 @@ std::vector<Command> brood_bot_input(const Run& run, const Catalogue& catalogue)
     constexpr std::array<Tile, 4> directions{{{1, 0}, {0, 1}, {-1, 0}, {0, -1}}};
     using Point = std::pair<int, int>;
     std::set<Point> threatened;
-    for (const auto& [_, windup] : run.brood->windups) {
+    for (const auto& [_, windup] : run.campaign->windups) {
         for (int offset = 1; offset <= windup.reach; ++offset) {
             Tile tile{windup.from.x + offset * windup.dx, windup.from.y + offset * windup.dy};
             if (is_solid(run.world.floor.grid, tile)) break;
@@ -61,16 +61,16 @@ std::vector<Command> brood_bot_input(const Run& run, const Catalogue& catalogue)
         if (id != hero.id && enemy.hp > 0) occupied[{enemy.position.x, enemy.position.y}] = true;
     }
     std::set<Point> goals;
-    if (occupied.empty() && run.brood->cleared && run.brood->rooms.size() > 1) {
-        const auto& progress = *run.brood;
+    if (occupied.empty() && run.campaign->cleared && run.campaign->rooms.size() > 1) {
+        const auto& progress = *run.campaign;
         if (progress.points > 0) {
-            const auto build = std::find_if(catalogue.brood->builds.begin(), catalogue.brood->builds.end(),
+            const auto build = std::find_if(catalogue.campaign->builds.begin(), catalogue.campaign->builds.end(),
                 [&](const auto& preset) { return preset.character == hero.definition; });
-            if (build != catalogue.brood->builds.end()) {
+            if (build != catalogue.campaign->builds.end()) {
                 for (const auto& [id, wanted] : build->skills) {
                     const auto level = progress.skills.find(id);
                     if (level == progress.skills.end() || level->second < wanted) {
-                        return {SetMovement{0, 0}, BroodAction{"skill", id}};
+                        return {SetMovement{0, 0}, CampaignAction{"skill", id}};
                     }
                 }
             }
@@ -80,7 +80,7 @@ std::vector<Command> brood_bot_input(const Run& run, const Catalogue& catalogue)
         if (!progress.rewards.empty()) {
             if (tile_distance(hero.position, centre) <= 1) {
                 const auto reward = progress.rewards.front();
-                return {SetMovement{0, 0}, BroodAction{"reward", std::to_string(reward)}};
+                return {SetMovement{0, 0}, CampaignAction{"reward", std::to_string(reward)}};
             }
             goals.emplace(centre.x, centre.y);
         } else if (exit_unlocked(run)) {
@@ -115,15 +115,15 @@ std::vector<Command> brood_bot_input(const Run& run, const Catalogue& catalogue)
     return {SetMovement{0, 0}};
 }
 
-std::string brood_study_matrix(const std::vector<std::string>& reports) {
+std::string campaign_study_matrix(const std::vector<std::string>& reports) {
     nlohmann::json matrix = nlohmann::json::array();
     for (const auto& report : reports) matrix.push_back(nlohmann::json::parse(report));
     return nlohmann::json{{"encounter", "All encounters"}, {"preset", ""},
                           {"rows", nlohmann::json::array()}, {"matrix", matrix}}.dump();
 }
 
-std::string brood_study_result(const BroodContent& content, const std::string& encounter,
-                               const std::vector<BroodTrial>& trials, const std::string& preset) {
+std::string campaign_study_result(const CampaignContent& content, const std::string& encounter,
+                               const std::vector<CampaignTrial>& trials, const std::string& preset) {
     using Json = nlohmann::json;
     Json rows = Json::array();
     std::vector<std::string> labels;

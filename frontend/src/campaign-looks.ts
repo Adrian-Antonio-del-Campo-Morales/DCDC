@@ -1,4 +1,4 @@
-export const broodLooks: Record<string, [string, string]> = {
+export const campaignLooks: Record<string, [string, string]> = {
   "rat": [
     "rat",
     "#8d8378"
@@ -27,8 +27,8 @@ export const broodLooks: Record<string, [string, string]> = {
     "spitter",
     "#c8643c"
   ],
-  "brood-mother": [
-    "brood",
+  "nest-matriarch": [
+    "matriarch",
     "#7a3f5c"
   ]
 };

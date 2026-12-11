@@ -1,5 +1,5 @@
-#include "brood.hpp"
-#include "brood_recording.hpp"
+#include "campaign.hpp"
+#include "campaign_recording.hpp"
 #include "content.hpp"
 
 #include <nlohmann/json.hpp>
@@ -19,11 +19,11 @@ using namespace dcdc;
 using Json = nlohmann::json;
 
 Json view(const Simulation& simulation) {
-    return Json::parse(simulation.view().brood_view);
+    return Json::parse(simulation.view().campaign_view);
 }
 
 void action(Simulation& simulation, std::string name, std::string value = {}) {
-    simulation.step({BroodAction{std::move(name), std::move(value)}});
+    simulation.step({CampaignAction{std::move(name), std::move(value)}});
 }
 
 Json await(Simulation& simulation, const std::string& field) {
@@ -39,10 +39,10 @@ Json await(Simulation& simulation, const std::string& field) {
 void open(Simulation& simulation, const std::string& path) {
     std::ifstream input(path, std::ios::binary);
     if (!input) throw std::runtime_error("Cannot open " + path);
-    std::vector<char> bytes(kBroodArchiveBytes + 1);
+    std::vector<char> bytes(kCampaignArchiveBytes + 1);
     input.read(bytes.data(), bytes.size());
     const std::string source(bytes.data(), static_cast<std::size_t>(input.gcount()));
-    read_brood_archive(source);
+    read_campaign_archive(source);
     action(simulation, "openStart");
     for (std::size_t offset = 0; offset < source.size(); offset += 4096) {
         action(simulation, "openPart", source.substr(offset, 4096));
@@ -63,7 +63,7 @@ Id seed_of(const std::string& seed) {
 
 Json catalogue(const std::string& command, const std::string& file) {
     auto definitions = load_catalogue(DCDC_DATA_DIR);
-    const auto content = load_brood(file, definitions);
+    const auto content = load_campaign(file, definitions);
     if (command == "effects") return Json::parse(content.source).at("effects");
     if (command == "catalogue") return Json::parse(content.source);
     if (command == "encounters") return Json::parse(content.source).at("encounters");
@@ -83,8 +83,8 @@ Json sample(SimulationConfig config, const std::string& character, const std::fi
     auto simulation = make_simulation(config);
     simulation->step({SelectCharacter{character}});
     if (simulation->view().phase == Phase::selection) throw std::runtime_error("Unknown character: " + character);
-    for (Id tick = 0; tick < (config.brood_arena.empty() ? 72000u : 9000u); ++tick) {
-        if (!brood_bot_step(*simulation)) break;
+    for (Id tick = 0; tick < (config.campaign_arena.empty() ? 72000u : 9000u); ++tick) {
+        if (!campaign_bot_step(*simulation)) break;
     }
     const auto phase = simulation->view().phase;
     if (phase == Phase::running) action(*simulation, "stop");
@@ -112,18 +112,18 @@ int main(int argc, char** argv) {
             const auto text = document.dump(2) + "\n";
             std::istringstream proposed(text);
             auto definitions = load_catalogue(DCDC_DATA_DIR);
-            const auto updated = parse_brood(proposed, definitions);
+            const auto updated = parse_campaign(proposed, definitions);
             write_file(argv[5], text);
             result = {{"file", argv[5]}, {"fingerprint", updated.fingerprint}};
         } else if (command == "validate" || command == "effects" || command == "catalogue" || command == "encounters") {
-            result = catalogue(command, argc > 2 ? argv[2] : std::string(DCDC_DATA_DIR) + "/brood-warren.json");
+            result = catalogue(command, argc > 2 ? argv[2] : std::string(DCDC_DATA_DIR) + "/campaign.json");
         } else {
             SimulationConfig config;
             config.content_directory = DCDC_DATA_DIR;
             config.scenario = Scenario::expedition;
-            config.brood_warren = true;
+            config.campaign_enabled = true;
             if (command == "sample" && argc == 6) {
-                if (std::string(argv[2]) != "expedition") config.brood_arena = argv[2];
+                if (std::string(argv[2]) != "expedition") config.campaign_arena = argv[2];
                 config.seed = seed_of(argv[4]);
                 result = sample(config, argv[3], argv[5]);
             } else if (command == "corpus" && argc == 5) {
@@ -131,9 +131,9 @@ int main(int argc, char** argv) {
                 config.seed = seed_of(argv[4]);
                 if (!std::filesystem::create_directory(directory)) throw std::runtime_error("Use a new corpus directory");
                 result = Json::array();
-                for (const auto& encounter : catalogue("encounters", config.content_directory + "/brood-warren.json")) {
-                    config.brood_arena = encounter.at("id").get<std::string>();
-                    result.push_back(sample(config, argv[3], directory / (config.brood_arena + ".dcdc-fight")));
+                for (const auto& encounter : catalogue("encounters", config.content_directory + "/campaign.json")) {
+                    config.campaign_arena = encounter.at("id").get<std::string>();
+                    result.push_back(sample(config, argv[3], directory / (config.campaign_arena + ".dcdc-fight")));
                 }
                 write_file(directory / "index.json", result.dump(2) + "\n");
             } else if ((command == "check" || command == "rooms" || command == "trace" || command == "compare" ||

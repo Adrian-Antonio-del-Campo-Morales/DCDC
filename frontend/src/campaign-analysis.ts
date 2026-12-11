@@ -1,11 +1,11 @@
-import type { BroodComparison, BroodEvent } from "./brood";
+import type { CampaignComparison, CampaignEvent } from "./campaign";
 
-type Measure = [string, (event: BroodEvent) => boolean, (event: BroodEvent) => string];
-const detail = (e: BroodEvent) => e.detail;
-const damage = (e: BroodEvent) => ["hit", "critical", "damage"].includes(e.kind);
+type Measure = [string, (event: CampaignEvent) => boolean, (event: CampaignEvent) => string];
+const detail = (e: CampaignEvent) => e.detail;
+const damage = (e: CampaignEvent) => ["hit", "critical", "damage"].includes(e.kind);
 const measure = (name: string, kind: string): Measure => [name, e => e.kind === kind, detail];
 
-export function drawBroodAnalysis(doc: Document, comparison: BroodComparison): HTMLElement {
+export function drawCampaignAnalysis(doc: Document, comparison: CampaignComparison): HTMLElement {
   const { original, alternative } = comparison;
   const player = comparison.scene?.player ?? 1;
   const measures: Measure[] = [
@@ -23,7 +23,7 @@ export function drawBroodAnalysis(doc: Document, comparison: BroodComparison): H
     ["Combat by five-second interval", () => true, e => `${Math.floor(e.tick / 300) * 5}s`],
   ];
   const panel = doc.createElement("details");
-  panel.className = "brood__section";
+  panel.className = "campaign__section";
   const summary = doc.createElement("summary");
   summary.textContent = "Combat analysis";
   const healing = doc.createElement("p");
@@ -64,11 +64,11 @@ export function drawBroodAnalysis(doc: Document, comparison: BroodComparison): H
   return panel;
 }
 
-function signature(event: BroodEvent): string {
+function signature(event: CampaignEvent): string {
   return `${event.kind} · ${event.detail} · ${event.actor} → ${event.target}`;
 }
 
-function index(events: BroodEvent[]): Map<string, BroodEvent> {
+function index(events: CampaignEvent[]): Map<string, CampaignEvent> {
   const seen = new Map<string, number>();
   return new Map(events.map(event => {
     const key = signature(event);
@@ -78,7 +78,7 @@ function index(events: BroodEvent[]): Map<string, BroodEvent> {
   }));
 }
 
-function trail(event: BroodEvent | undefined, events: Map<number, BroodEvent>): string {
+function trail(event: CampaignEvent | undefined, events: Map<number, CampaignEvent>): string {
   if (!event) return "Absent";
   const parents: string[] = [];
   let cause = events.get(event.cause);
@@ -90,9 +90,9 @@ function trail(event: BroodEvent | undefined, events: Map<number, BroodEvent>): 
   return parents.length ? result + " ← " + parents.join(" ← ") : result;
 }
 
-function drawCausalDifferences(doc: Document, original: BroodEvent[], alternative: BroodEvent[]): HTMLElement {
+function drawCausalDifferences(doc: Document, original: CampaignEvent[], alternative: CampaignEvent[]): HTMLElement {
   const left = index(original), right = index(alternative);
-  const causes = (events: BroodEvent[]) => new Map(events.map(event => [event.id, event]));
+  const causes = (events: CampaignEvent[]) => new Map(events.map(event => [event.id, event]));
   const a = causes(original), b = causes(alternative);
   const changes = [...new Set([...left.keys(), ...right.keys()])].map(key => {
     const before = left.get(key), after = right.get(key);

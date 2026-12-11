@@ -4,7 +4,7 @@
 // MSYS2 runtime directory on PATH to load libwebsockets.dll, and the native route leaves a
 // run in progress, so the host is stopped and started again between runs.
 //
-//   npm run host:native                            # fixture floor, seed 1, port 8765
+//   npm run host:native                            # DCDC campaign, seed 1, port 8765
 //   npm run host:native -- --scenario expedition --seed 8
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -15,7 +15,6 @@ const root = fileURLToPath(new URL("../..", import.meta.url));
 const executable = process.env.DCDC_HOST_EXE ?? fileURLToPath(new URL(
   "../../build/host-agent/dcdc_host" + (process.platform === "win32" ? ".exe" : ""), import.meta.url));
 const msys2Bin = "C:/msys64/mingw64/bin";
-const fixture = ["--content", "data", "--scenario", "fixture", "--seed", "1", "--port", "8765"];
 
 if (!existsSync(executable)) {
   console.error(`No host binary at ${executable}. Build it first; see engine/HOST.md.`);
@@ -23,7 +22,7 @@ if (!existsSync(executable)) {
 }
 
 const args = process.argv.slice(2);
-const host = spawn(executable, args.length > 0 ? args : fixture, {
+const host = spawn(executable, args, {
   cwd: root,
   stdio: "inherit",
   env: { ...process.env, PATH: `${msys2Bin}${delimiter}${process.env.PATH ?? ""}` },

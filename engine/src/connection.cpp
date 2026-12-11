@@ -397,7 +397,7 @@ Json snapshot_message(const HostSession& session, const GameView& current, Id re
     message["entities"] = entities;
     if (version < kProtocolV2) return message;
 
-    if (!current.brood_view.empty()) message["brood"] = Json::parse(current.brood_view);
+    if (!current.campaign_view.empty()) message["campaign"] = Json::parse(current.campaign_view);
     message["weapons"] = weapons_json(current.weapons, version);
     message["activeWeaponSlot"] = current.active_weapon_slot;
     message["playerHealth"] = current.player_health;
@@ -497,8 +497,8 @@ Json delta_message(const HostSession& session, const GameView& current, Id revis
     if (!same_projectiles(base.projectiles, current.projectiles)) {
         view["projectiles"] = projectiles_json(current.projectiles);
     }
-    if (base.brood_view != current.brood_view) {
-        view["brood"] = current.brood_view.empty() ? Json(nullptr) : Json::parse(current.brood_view);
+    if (base.campaign_view != current.campaign_view) {
+        view["campaign"] = current.campaign_view.empty() ? Json(nullptr) : Json::parse(current.campaign_view);
     }
     message["view"] = view.empty() ? Json(nullptr) : view;
     return message;
@@ -600,7 +600,7 @@ std::optional<QueuedCommand> decode_command_message(const Json& message) {
         queued.command = PickUpLoot{};
         return queued;
     }
-    if (intent_kind == "broodAction") {
+    if (intent_kind == "campaignAction") {
         const Json* action = field(*intent, "action");
         const Json* id = field(*intent, "id");
         if (!action || !id || !action->is_string() || !id->is_string()) return std::nullopt;
@@ -614,7 +614,7 @@ std::optional<QueuedCommand> decode_command_message(const Json& message) {
              kind != "branch" && kind != "save" && kind != "openStart" &&
              !chunk && !setup && kind != "openFinish" && kind != "history" &&
              kind != "studyMode" && kind != "pin" && kind != "comparePinned" && kind != "preview" && kind != "replayStudy" && kind != "compareHistory" && kind != "pause" && kind != "resume" && kind != "stop" && kind != "replace" && kind != "unequip")) return std::nullopt;
-        queued.command = BroodAction{kind, value};
+        queued.command = CampaignAction{kind, value};
         return queued;
     }
     if (intent_kind == "buyOffer") {
@@ -1000,7 +1000,7 @@ void LocalHost::run_tick() {
     const std::vector<Command> batch = close_tick_batch();
     simulation_.step(batch);
     auto current = simulation_.view();
-    const bool clock_frozen = !current.brood_view.empty() && current.tick == last_view_.tick;
+    const bool clock_frozen = !current.campaign_view.empty() && current.tick == last_view_.tick;
     last_view_ = std::move(current);
     publish(last_view_, false, clock_frozen);
 
@@ -1139,7 +1139,7 @@ void LocalHost::handle_command(Id connection, QueuedCommand command) {
         (std::holds_alternative<BuyOffer>(command.command) ||
          std::holds_alternative<UseAbility>(command.command) ||
          std::holds_alternative<PickUpLoot>(command.command) ||
-         std::holds_alternative<BroodAction>(command.command))) {
+         std::holds_alternative<CampaignAction>(command.command))) {
         send_error(connection, "invalidMessage");
         return;
     }
@@ -1184,7 +1184,7 @@ void LocalHost::publish(const GameView& current, bool force_baseline, bool clock
 
     // Pausing stops simulation ticks but lab results and control changes still reach the page.
     const Publication publication = clock_frozen && !baseline_reset
-        ? (state.session.last_sent->brood_view != current.brood_view ? Publication::delta : Publication::none)
+        ? (state.session.last_sent->campaign_view != current.campaign_view ? Publication::delta : Publication::none)
         : choose_publication(current.tick, baseline_reset);
     if (publication == Publication::none) return;
 

@@ -6,7 +6,7 @@ import {
   type GameIntent, type GameMessage, type GameSnapshot,
 } from "./game";
 import { renderUI } from "./ui";
-import { renderBrood } from "./brood";
+import { renderCampaign } from "./campaign";
 
 /** Published views arrive every third tick: 20 updates per second at 60 ticks. */
 const PUBLICATION_INTERVAL_MS = 50;
@@ -55,17 +55,17 @@ export function startClient(page: Document, url: string): () => void {
    * already allows it. */
   const allowed = (state: GameSnapshot, intent: GameIntent): boolean => {
     if (intent.kind === "selectCharacter") return state.phase === "selection";
-    if (intent.kind === "broodAction") {
-      const brood = state.brood;
-      if (!brood) return false;
+    if (intent.kind === "campaignAction") {
+      const campaign = state.campaign;
+      if (!campaign) return false;
       if (intent.action === "arena" || intent.action === "setup") return state.phase === "selection";
-      if (intent.action === "compare" || intent.action === "branch" || intent.action === "variant" || intent.action === "history" || intent.action === "pin" || intent.action === "comparePinned") return brood.canCompare;
+      if (intent.action === "compare" || intent.action === "branch" || intent.action === "variant" || intent.action === "history" || intent.action === "pin" || intent.action === "comparePinned") return campaign.canCompare;
       if (intent.action === "study" || intent.action === "studyMode" || intent.action === "replayStudy" || intent.action === "compareHistory" || intent.action === "ablation" || intent.action === "matrix" || intent.action === "save" || intent.action.startsWith("open")) return true;
       if (intent.action === "pause" || intent.action === "resume" || intent.action === "stop") return state.phase === "running";
-      return "safe" in brood && state.phase === "running" && brood.safe && !brood.paused;
+      return "safe" in campaign && state.phase === "running" && campaign.safe && !campaign.paused;
     }
     if (intent.kind === "returnToSelection") return state.phase === "victory" || state.phase === "defeat";
-    if (state.phase !== "running" || state.brood?.paused) return false;
+    if (state.phase !== "running" || state.campaign?.paused) return false;
     switch (intent.kind) {
       case "setMovement":
         return true;
@@ -113,9 +113,15 @@ export function startClient(page: Document, url: string): () => void {
 
   const render = (): void => {
     const state = current();
-    renderUI(hud, screen, state, status, send);
+    renderUI(hud, screen, state, status, (intent) => {
+      const currentCampaign = current()?.campaign;
+      if (intent.kind === "selectCharacter" && currentCampaign && "arena" in currentCampaign && currentCampaign.arena) {
+        send({ kind: "campaignAction", action: "arena", id: "" });
+      }
+      send(intent);
+    });
     const card = screen.hidden ? null : screen.querySelector<HTMLElement>(".screen__card");
-    renderBrood(hud, state?.brood ?? null, send, card ?? hud);
+    renderCampaign(hud, state?.campaign ?? null, send, card ?? hud);
   };
 
   const handleMessage = (message: GameMessage): void => {
@@ -150,7 +156,7 @@ export function startClient(page: Document, url: string): () => void {
   let lastPointerShot = -1;
   const attackByPointer = (): void => {
     const state = current();
-    if (!pointer || !state?.brood || state.phase !== "running" || state.brood.paused ||
+    if (!pointer || !state?.campaign || state.phase !== "running" || state.campaign.paused ||
         state.ticksUntilAttack > 0 || state.tick === lastPointerShot) return;
     const player = state.entities.find(actor => actor.id === state.playerId);
     if (!player) return;
@@ -161,7 +167,7 @@ export function startClient(page: Document, url: string): () => void {
     }
   };
   const pointerDown = (event: PointerEvent): void => {
-    if (!current()?.brood) return;
+    if (!current()?.campaign) return;
     if (event.button === 2) {
       handleAction({ kind: "cycleWeapon" });
     } else if (event.button === 0) {
@@ -176,7 +182,7 @@ export function startClient(page: Document, url: string): () => void {
   };
   const pointerUp = (event: PointerEvent): void => { if (pointer?.id === event.pointerId) pointer = null; };
   const stopPointer = (): void => { pointer = null; };
-  const contextMenu = (event: MouseEvent): void => { if (current()?.brood) event.preventDefault(); };
+  const contextMenu = (event: MouseEvent): void => { if (current()?.campaign) event.preventDefault(); };
   canvas.addEventListener("pointerdown", pointerDown);
   canvas.addEventListener("pointermove", pointerMove);
   canvas.addEventListener("lostpointercapture", pointerUp);

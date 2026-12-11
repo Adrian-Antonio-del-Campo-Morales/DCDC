@@ -20,9 +20,9 @@ constexpr std::uint16_t kDefaultPort = 8765;
 
 struct Options {
     std::string content_directory = "data";
-    std::string scenario = "expedition";
-    bool brood_warren = false;
-    std::string brood_arena;
+    std::string scenario = "campaign";
+    bool campaign_enabled = false;
+    std::string campaign_arena;
     std::uint16_t port = kDefaultPort;
     std::uint64_t seed = 1;
     unsigned participants = 1;
@@ -39,10 +39,10 @@ void print_usage() {
         << "usage: dcdc_host [options]\n"
            "\n"
            "  --content <dir>     catalogue directory, default DCDC_CONTENT_DIR or \"data\"\n"
-           "  --scenario <name>   expedition: the procedural game on protocol v2 (default)\n"
-           "                      fixture: the first-slice sandbox on protocol v1\n"
-           "  --brood            play The Brood Warren campaign on the tile engine\n"
-           "  --arena <id>       play one Brood Warren encounter (implies --brood)\n"
+           "  --scenario <name>   campaign: play DCDC on protocol v2 (default)\n"
+           "                      expedition: procedural regression scenario on protocol v2\n"
+           "                      fixture: the first-slice regression scenario\n"
+           "  --arena <id>       play one campaign encounter (implies --campaign)\n"
            "  --floors <n>        expedition floors, 2 to 5, default 2\n"
            "  --seed <number>     floor generation and run seed, default 1\n"
            "  --port <port>       loopback WebSocket port, default 8765\n"
@@ -82,16 +82,16 @@ Options parse_options(int argc, char* argv[]) {
             options.help = true;
         } else if (argument == "--content") {
             options.content_directory = next("--content");
-        } else if (argument == "--brood") {
-            options.brood_warren = true;
+        } else if (argument == "--campaign") {
+            options.campaign_enabled = true;
         } else if (argument == "--arena") {
-            options.brood_warren = true;
-            options.brood_arena = next("--arena");
-            if (options.brood_arena.empty()) throw std::runtime_error("--arena requires an encounter ID");
+            options.campaign_enabled = true;
+            options.campaign_arena = next("--arena");
+            if (options.campaign_arena.empty()) throw std::runtime_error("--arena requires an encounter ID");
         } else if (argument == "--scenario") {
             options.scenario = next("--scenario");
-            if (options.scenario != "expedition" && options.scenario != "fixture") {
-                throw std::runtime_error("--scenario: expected 'expedition' or 'fixture', got '" +
+            if (options.scenario != "campaign" && options.scenario != "expedition" && options.scenario != "fixture") {
+                throw std::runtime_error("--scenario: expected 'campaign', 'expedition' or 'fixture', got '" +
                                          options.scenario + "'");
             }
         } else if (argument == "--port") {
@@ -126,10 +126,14 @@ Options parse_options(int argc, char* argv[]) {
             throw std::runtime_error("unknown argument '" + argument + "'");
         }
     }
-    if (options.brood_warren && options.scenario == "fixture") {
-        throw std::runtime_error("The Brood Warren requires the expedition scenario");
+    if (options.campaign_enabled) {
+        if (options.scenario == "fixture") throw std::runtime_error("The fixture cannot run a campaign encounter");
+        options.scenario = "campaign";
     }
-    if (!options.brood_arena.empty() && !options.profile_path.empty()) {
+    // Historical --floors invocations select the procedural regression scenario.
+    if (options.floors_given && options.scenario == "campaign" && !options.campaign_enabled) options.scenario = "expedition";
+    options.campaign_enabled = options.scenario == "campaign";
+    if (!options.campaign_arena.empty() && !options.profile_path.empty()) {
         throw std::runtime_error("Practice arenas do not grant profile progression");
     }
     if (!options.profile_path.empty() && options.scenario == "fixture") {
@@ -160,12 +164,12 @@ int main(int argc, char* argv[]) {
         dcdc::SimulationConfig config;
         config.content_directory = options.content_directory;
         config.seed = options.seed;
-        config.scenario = options.scenario == "expedition" ? dcdc::Scenario::expedition
-                                                           : dcdc::Scenario::fixture;
+        config.scenario = options.scenario == "fixture" ? dcdc::Scenario::fixture
+                                                         : dcdc::Scenario::expedition;
         config.participants = options.participants;
-        config.floors = options.brood_warren ? 3 : options.floors;
-        config.brood_warren = options.brood_warren;
-        config.brood_arena = options.brood_arena;
+        config.floors = options.campaign_enabled ? 3 : options.floors;
+        config.campaign_enabled = options.campaign_enabled;
+        config.campaign_arena = options.campaign_arena;
         config.profile_path = options.profile_path;
 
         dcdc::HostOptions host_options;

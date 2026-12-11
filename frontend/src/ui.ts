@@ -551,6 +551,9 @@ function describeScreen(view: GameSnapshot | null, status: string): Story | null
       // True for the default two-floor run and for a configured --floors run alike.
       return { title: "Victory", detail: "The dungeon is cleared. You leave the dungeon.", restart: true };
     case "defeat":
+      if (view.campaign?.stopped) {
+        return { title: "Expedition ended", detail: "Review your fights in the Combat Lab.", restart: true };
+      }
       return {
         title: "Defeat",
         detail: `You fell on floor ${view.floorId ?? 1}. The dungeon keeps its secrets.`,

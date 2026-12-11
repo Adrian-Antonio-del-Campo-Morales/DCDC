@@ -138,10 +138,10 @@ struct AbilityDefinition {
 };
 // A permanent upgrade is earned in a profile and raises the player's attacks per level.
 struct UpgradeDefinition { std::string id; int damage_bonus_per_level = 0; };
-struct BroodContent;
+struct CampaignContent;
 
 struct Catalogue {
-    std::shared_ptr<const BroodContent> brood;
+    std::shared_ptr<const CampaignContent> campaign;
     std::map<std::string, ActorDefinition> actors;
     std::map<std::string, WeaponDefinition> weapons;
     std::map<std::string, PassiveDefinition> passives;

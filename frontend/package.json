@@ -6,7 +6,6 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "host:demo": "node tests/dev-host.ts",
-    "host:brood": "node tests/native-host.ts --scenario expedition --brood",
     "host:native": "node tests/native-host.ts",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",

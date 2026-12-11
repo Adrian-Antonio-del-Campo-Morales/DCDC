@@ -22,12 +22,12 @@ Two wires are served:
 
 ## Launch
 
-Expedition, for the browser:
+DCDC campaign, for the browser:
 
 ```sh
-build/host-agent/dcdc_host.exe --content data --scenario expedition --seed 1 --port 8765
+build/host-agent/dcdc_host.exe --content data --seed 1 --port 8765
 
-# Five floors instead of the default two; the wire is unchanged.
+# Run the five-floor procedural regression scenario.
 build/host-agent/dcdc_host.exe --content data --scenario expedition --floors 5 --port 8765
 ```
 
@@ -49,8 +49,8 @@ hanging (see "Known limitations"). The wire itself is documented in `docs/protoc
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--content <dir>` | `DCDC_CONTENT_DIR`, then `data` | Catalogue directory (`catalogue.json`) |
-| `--scenario <name>` | `expedition` | `expedition`: the procedural game, protocol v2. `fixture`: the first-slice sandbox, protocol v1 and v2 |
-| `--floors <2..5>` | `2` | Expedition length. Bosses open the exit and shop before the last floor. A five-floor expedition includes the Warden Ascendant encounter. Rejected with `--scenario fixture` |
+| `--scenario <name>` | `campaign` | `campaign`: DCDC with the Combat Lab, protocol v2. The `expedition` and `fixture` scenarios support automated regressions |
+| `--floors <2..5>` | `2` for `expedition` | Selects the procedural regression scenario and sets its length. A five-floor run includes the Warden Ascendant encounter |
 | `--seed <number>` | `1` | Floor generation and run seed |
 | `--port <port>` | `8765` | Loopback WebSocket port |
 | `--participants <1\|2\|4>` | `1` | Enemy-intent partitions handed to the engine |

@@ -18,7 +18,7 @@
 export const PROTOCOL_VERSION = 2 as const;
 
 export type GamePhase = "selection" | "running" | "victory" | "defeat";
-import type { BroodView } from "./brood";
+import type { CampaignView } from "./campaign";
 
 export type ActorKind = "player" | "enemy";
 export type WeaponKind = "melee" | "ranged";
@@ -165,7 +165,7 @@ export type GameView = {
    * these authoritative positions on Canvas.
    */
   projectiles?: Projectile[];
-  brood?: BroodView | null;
+  campaign?: CampaignView | null;
 };
 
 /** Fields every server message repeats, so a stale message is recognisable on its own. */
@@ -209,7 +209,7 @@ export type Intent =
   | { kind: "selectWeapon"; slot: number }
   | { kind: "buyOffer"; offer: string }
   | { kind: "pickUpLoot" }
-  | { kind: "broodAction"; action: "arena" | "equip" | "skill" | "reward" | "compare" | "branch" | "study" | "ablation" | "matrix" | "save" | "openStart" | "openPart" | "openFinish" | "setup" | "variant" | "history" | "pause" | "resume" | "stop" | "replace" | "unequip" | "studyMode" | "replayStudy" | "compareHistory" | "preview" | "pin" | "comparePinned"; id: string }
+  | { kind: "campaignAction"; action: "arena" | "equip" | "skill" | "reward" | "compare" | "branch" | "study" | "ablation" | "matrix" | "save" | "openStart" | "openPart" | "openFinish" | "setup" | "variant" | "history" | "pause" | "resume" | "stop" | "replace" | "unequip" | "studyMode" | "replayStudy" | "compareHistory" | "preview" | "pin" | "comparePinned"; id: string }
   | { kind: "useAbility" }
   | { kind: "advanceFloor" }
   | { kind: "returnToSelection" };

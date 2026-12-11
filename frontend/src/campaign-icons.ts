@@ -1,4 +1,4 @@
-// Status artwork from the Brood Warren icon set.
+// Status artwork from the DCDC icon set.
 const paths: Record<string, string> = {
   "Bleeding": "M12 1.500c4.500 6.500 7.500 10 7.500 13.500a7.500 7.500 0 0 1-15 0C4.500 11.500 7.500 8 12 1.500z",
   "Poison": "M8 1.500h8V4h-1.200v5l6 10a2.300 2.300 0 0 1-2 3.500H5.200a2.300 2.300 0 0 1-2-3.500l6-10V4H8z",
@@ -11,7 +11,7 @@ const paths: Record<string, string> = {
 
 const cache = new Map<string, Path2D>();
 
-export function broodStatusIcon(name: string): Path2D | undefined {
+export function campaignStatusIcon(name: string): Path2D | undefined {
   const shape = paths[name];
   if (!shape) return undefined;
   let icon = cache.get(name);

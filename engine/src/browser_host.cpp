@@ -41,8 +41,7 @@ EMSCRIPTEN_KEEPALIVE const char* dcdc_init() {
         dcdc::SimulationConfig config;
         config.content_directory = "data";
         config.scenario = dcdc::Scenario::expedition;
-        config.brood_warren = true;
-        config.seed = 2;
+        config.campaign_enabled = true;
         simulation = dcdc::make_simulation(config);
         output.clear();
     } catch (const std::exception& error) {

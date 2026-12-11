@@ -1,4 +1,4 @@
-import type { BroodComparison, BroodEvent, BroodSignals, BroodStudy, BroodView } from "./brood";
+import type { CampaignComparison, CampaignEvent, CampaignSignals, CampaignStudy, CampaignView } from "./campaign";
 import type { Decoded } from "./connection";
 import { applyDelta as mergeSharedDelta } from "./protocol-v2";
 import type {
@@ -45,6 +45,7 @@ const LABELS: Readonly<Record<string, string>> = {
   ember_staff: "Ember staff",
   duelist_coat: "Duelist coat",
   sunder: "Sunder",
+  "nest-matriarch": "The Matriarch",
 };
 
 /** Human label for a character, enemy or weapon definition published by the engine. */
@@ -91,18 +92,21 @@ function optional<T>(value: unknown, read: (input: unknown) => T, fallback: T): 
   return value === undefined || value === null ? fallback : read(value);
 }
 
-function decodeBrood(value: unknown): BroodView {
-  const view = asObject(value, "brood");
-  const text = (raw: unknown) => asText(raw, "brood text");
-  const bool = (raw: unknown) => asBoolean(raw, "brood boolean");
-  const int = (raw: unknown) => asInteger(raw, "brood number", 0);
-  const list = (raw: unknown) => asArray(raw, "brood list").map((row) => asObject(row, "brood row"));
+function decodeCampaign(value: unknown): CampaignView {
+  const view = asObject(value, "campaign");
+  const text = (raw: unknown) => asText(raw, "campaign text");
+  const bool = (raw: unknown) => asBoolean(raw, "campaign boolean");
+  const int = (raw: unknown) => asInteger(raw, "campaign number", 0);
+  const list = (raw: unknown) => asArray(raw, "campaign list").map((row) => asObject(row, "campaign row"));
   const choice = (row: JsonObject) => ({ id: text(row.id), name: text(row.name) });
-  const events = (raw: unknown): BroodEvent[] => list(raw).map((event) => ({
+  const events = (raw: unknown): CampaignEvent[] => list(raw).map((event) => ({
     tick: int(event.tick), id: int(event.id ?? 0), cause: int(event.cause ?? 0), kind: text(event.kind), detail: text(event.detail), hp: int(event.hp),
     actor: int(event.actor), target: int(event.target), value: int(event.value),
+    base: event.base === undefined ? undefined : int(event.base),
+    before: event.before === undefined ? undefined : int(event.before),
+    after: event.after === undefined ? undefined : int(event.after),
   }));
-  const signals = (row: JsonObject): BroodSignals => ({
+  const signals = (row: JsonObject): CampaignSignals => ({
     statuses: list(row.statuses ?? []).map(status => ({ actor: int(status.actor), name: text(status.name),
       color: text(status.color), count: int(status.count) })),
     windups: list(row.windups ?? []).map(windup => ({
@@ -117,10 +121,16 @@ function decodeBrood(value: unknown): BroodView {
       armor: int(form.armor), immune: asArray(form.immune, "boss immunities").map(text) })),
   });
   const frames = (raw: unknown) => list(raw).map(frame => ({
-    ...signals(frame), tick: int(frame.tick), actors: list(frame.actors).map(actor => decodeActor(actor, "replay actor")),
+    ...signals(frame), tick: int(frame.tick), actors: list(frame.actors).map(actor => ({
+      ...decodeActor(actor, "replay actor"), recovery: actor.recovery === undefined ? undefined : int(actor.recovery),
+    })),
+    level: frame.level === undefined ? undefined : int(frame.level),
+    experience: frame.experience === undefined ? undefined : int(frame.experience),
+    points: frame.points === undefined ? undefined : int(frame.points),
+    weapon: typeof frame.weapon === "string" ? frame.weapon : undefined,
     shots: decodeProjectiles(frame.shots, "replay shots"), exit: bool(frame.exit),
   }));
-  function decodeStudy(raw: JsonObject): BroodStudy {
+  function decodeStudy(raw: JsonObject): CampaignStudy {
     return {
       encounter: text(raw.encounter), preset: raw.preset ? text(raw.preset) : "",
       rows: list(raw.rows).map(row => ({
@@ -131,11 +141,11 @@ function decodeBrood(value: unknown): BroodView {
       matrix: raw.matrix === undefined ? undefined : list(raw.matrix).map(decodeStudy),
     };
   }
-  function comparison(raw: unknown): BroodComparison | null {
+  function comparison(raw: unknown): CampaignComparison | null {
     if (raw === null) return null;
-    const result = asObject(raw, "brood comparison");
+    const result = asObject(raw, "campaign comparison");
     const report = (rawReport: unknown) => {
-      const row = asObject(rawReport, "brood report");
+      const row = asObject(rawReport, "campaign report");
       return { hp: int(row.hp), phase: text(row.phase), dealt: int(row.dealt), taken: int(row.taken),
         healing: int(row.healing ?? 0), overheal: int(row.overheal ?? 0), events: events(row.events) };
     };
@@ -151,7 +161,7 @@ function decodeBrood(value: unknown): BroodView {
       },
     };
   }
-  const study = view.study === null || view.study === undefined ? null : asObject(view.study, "brood study");
+  const study = view.study === null || view.study === undefined ? null : asObject(view.study, "campaign study");
   const tools = {
     pinned: bool(view.pinned ?? false), paused: bool(view.paused ?? false), stopped: bool(view.stopped ?? false), selected: int(view.selected ?? 0),
     history: list(view.history ?? []).map(row => ({ floor: int(row.floor), room: int(row.room), name: text(row.name) })),
@@ -170,7 +180,7 @@ function decodeBrood(value: unknown): BroodView {
     return {
       ...tools,
       arena: view.arena === "" ? "" : text(view.arena), encounters: list(view.encounters).map(choice),
-      characters: Object.fromEntries(Object.entries(asObject(view.characters, "brood characters"))
+      characters: Object.fromEntries(Object.entries(asObject(view.characters, "campaign characters"))
         .map(([id, name]) => [id, text(name)])),
     };
   }
@@ -418,7 +428,7 @@ function decodeView(message: JsonObject): GameView {
       asInteger(value, "ticksUntilAbility", 0), 0),
     // A v1 host and an older v2 snapshot publish no acquired passives; both read as an empty
     // list, which is the run's whole inventory because innate passives are never published.
-    brood: message.brood == null ? null : decodeBrood(message.brood),
+    campaign: message.campaign == null ? null : decodeCampaign(message.campaign),
     acquiredPassives: message.acquiredPassives === undefined || message.acquiredPassives === null
       ? []
       : decodeAcquiredPassives(message.acquiredPassives, "acquiredPassives"),
@@ -432,7 +442,7 @@ function decodeView(message: JsonObject): GameView {
 function decodeViewDelta(value: unknown): Partial<GameView> {
   const view = asObject(value, "delta.view");
   const partial: Partial<GameView> = {};
-  if (view.brood !== undefined) partial.brood = view.brood === null ? null : decodeBrood(view.brood);
+  if (view.campaign !== undefined) partial.campaign = view.campaign === null ? null : decodeCampaign(view.campaign);
   if (view.phase !== undefined) partial.phase = decodePhase(view.phase);
   if (view.floor !== undefined) {
     partial.floor = view.floor === null ? null : decodeFloor(view.floor, "delta.view.floor");

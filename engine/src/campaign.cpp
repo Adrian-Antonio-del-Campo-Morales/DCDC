@@ -1,5 +1,5 @@
-#include "brood.hpp"
-#include "brood_recording.hpp"
+#include "campaign.hpp"
+#include "campaign_recording.hpp"
 
 #include "combat.hpp"
 #include "run.hpp"
@@ -23,7 +23,7 @@ std::vector<int> numbers(const Json& entry, const char* field, int fallback = 0)
     if (value->is_array()) {
         auto result = value->get<std::vector<int>>();
         if (!result.empty()) return result;
-        throw std::runtime_error(std::string("Brood Warren: empty levels for ") + field);
+        throw std::runtime_error(std::string("DCDC: empty levels for ") + field);
     }
     return {value->get<int>()};
 }
@@ -32,12 +32,12 @@ int at(const std::vector<int>& values, int level) {
     return values[std::min(static_cast<std::size_t>(level - 1), values.size() - 1)];
 }
 
-BroodEffect read_effect(const Json& entry) {
-    BroodEffect effect;
+CampaignEffect read_effect(const Json& entry) {
+    CampaignEffect effect;
     effect.name = entry.at("name").get<std::string>();
     effect.when = entry.at("when").get<std::string>();
     static const std::set<std::string> triggers{"again", "always", "crit", "death", "defend", "hit", "struck"};
-    if (!triggers.count(effect.when)) throw std::runtime_error("Brood Warren: unknown trigger " + effect.when);
+    if (!triggers.count(effect.when)) throw std::runtime_error("DCDC: unknown trigger " + effect.when);
     effect.status = entry.value("has", "");
     effect.chance = numbers(entry, "chance", 100);
     effect.within = entry.value("within", 0);
@@ -47,7 +47,7 @@ BroodEffect read_effect(const Json& entry) {
         const auto type = operation.at("type").get<std::string>();
         static const std::set<std::string> operations{"alterDamage", "apply", "change", "critChance", "critical",
             "gain", "heal", "jump", "stackDamage", "strike"};
-        if (!operations.count(type)) throw std::runtime_error("Brood Warren: unknown operation " + type);
+        if (!operations.count(type)) throw std::runtime_error("DCDC: unknown operation " + type);
         effect.operations.push_back({
             type, operation.value("stat", ""), operation.value("status", ""),
             numbers(operation, "by"), numbers(operation, "count", 1), numbers(operation, "damage"),
@@ -66,20 +66,20 @@ int tiles(int hundredths) { return (hundredths + 50) / 100; }
 
 } // namespace
 
-BroodContent load_brood(const std::string& path, Catalogue& catalogue) {
+CampaignContent load_campaign(const std::string& path, Catalogue& catalogue) {
     std::ifstream input(path);
-    if (!input) throw std::runtime_error("Brood Warren: cannot open " + path);
-    return parse_brood(input, catalogue);
+    if (!input) throw std::runtime_error("DCDC: cannot open " + path);
+    return parse_campaign(input, catalogue);
 }
 
-BroodContent parse_brood(std::istream& source, Catalogue& catalogue) {
+CampaignContent parse_campaign(std::istream& source, Catalogue& catalogue) {
     Json root;
     source >> root;
-    BroodContent content;
+    CampaignContent content;
     content.source = root.dump();
-    content.fingerprint = brood_fingerprint(content.source);
+    content.fingerprint = campaign_fingerprint(content.source);
     for (const auto& entry : root.at("statuses")) {
-        content.statuses.emplace(entry.at("id").get<std::string>(), BroodStatus{
+        content.statuses.emplace(entry.at("id").get<std::string>(), CampaignStatus{
             entry.at("name").get<std::string>(), entry.at("color").get<std::string>(),
             entry.value("damage", 0), entry.value("everyTicks", 0), entry.at("lastsTicks").get<int>(),
             entry.at("stacks").get<int>(), entry.value("together", false), entry.value("stops", false),
@@ -88,20 +88,20 @@ BroodContent parse_brood(std::istream& source, Catalogue& catalogue) {
     }
     for (const auto& entry : root.at("effects")) {
         const auto id = entry.at("id").get<std::string>();
-        if (!content.skills.emplace(id, read_effect(entry)).second) throw std::runtime_error("Brood Warren: duplicate skill " + id);
+        if (!content.skills.emplace(id, read_effect(entry)).second) throw std::runtime_error("DCDC: duplicate skill " + id);
         content.skill_order.push_back(id);
     }
-    if (!content.skills.count("critical-hits")) throw std::runtime_error("Brood Warren: missing base critical hits");
+    if (!content.skills.count("critical-hits")) throw std::runtime_error("DCDC: missing base critical hits");
     const auto& hero = root.at("hero");
     content.hero_windup = hero.at("windupTicks").get<unsigned>();
     content.hero_damage_min = hero.at("damageMin").get<int>();
     content.hero_damage_max = hero.at("damageMax").get<int>();
     if (content.hero_damage_min < 0 || content.hero_damage_max < content.hero_damage_min ||
-        content.hero_damage_max > 10000) throw std::runtime_error("Brood Warren: invalid hero damage range");
+        content.hero_damage_max > 10000) throw std::runtime_error("DCDC: invalid hero damage range");
     content.levels = hero.at("experienceForLevel").get<std::vector<int>>();
     for (const auto& entry : root.at("items")) {
         const auto id = entry.at("id").get<std::string>();
-        BroodItem item{entry.at("name").get<std::string>(), entry.at("slot").get<std::string>(),
+        CampaignItem item{entry.at("name").get<std::string>(), entry.at("slot").get<std::string>(),
                        entry.at("build").get<std::string>(), {}};
         for (const auto& skill : entry.at("skills")) item.effects.push_back(read_effect(skill));
         if (item.slot == "weapon") {
@@ -112,13 +112,13 @@ BroodContent parse_brood(std::istream& source, Catalogue& catalogue) {
             weapon.cooldown_ticks = hero.at("windupTicks").get<unsigned>() + hero.at("recoverTicks").get<unsigned>();
             catalogue.weapons.emplace(id, std::move(weapon));
         }
-        if (!content.items.emplace(id, std::move(item)).second) throw std::runtime_error("Brood Warren: duplicate item " + id);
+        if (!content.items.emplace(id, std::move(item)).second) throw std::runtime_error("DCDC: duplicate item " + id);
         content.item_order.push_back(id);
     }
     for (const auto& entry : root.at("characters")) {
         const auto id = entry.at("id").get<std::string>();
         const auto& trait = entry.at("trait");
-        content.characters.emplace(id, BroodCharacter{entry.at("name").get<std::string>(),
+        content.characters.emplace(id, CampaignCharacter{entry.at("name").get<std::string>(),
                                                        trait.at("build").get<std::string>(), read_effect(trait)});
         ActorDefinition player{};
         player.id = id;
@@ -137,7 +137,7 @@ BroodContent parse_brood(std::istream& source, Catalogue& catalogue) {
         enemy.attack_range = std::max(1, tiles(entry.at("reach").get<int>()));
         enemy.attack_cooldown_ticks = entry.at("windupTicks").get<unsigned>() + entry.at("recoverTicks").get<unsigned>();
         if (entry.value("look", "") == "spitter") enemy.projectile = ProjectileDefinition{24, 8};
-        BroodEnemy details{entry.value("armor", 0), entry.value("experience", 0),
+        CampaignEnemy details{entry.value("armor", 0), entry.value("experience", 0),
                            scaled_damage(entry.at("damageMax").get<int>()),
                            entry.at("windupTicks").get<unsigned>(), entry.value("grounded", 0),
                            entry.value("speed", 180), enemy.attack_range,
@@ -161,7 +161,7 @@ BroodContent parse_brood(std::istream& source, Catalogue& catalogue) {
         catalogue.actors.emplace(id, std::move(enemy));
     }
     for (const auto& entry : root.at("encounters")) {
-        BroodEncounter encounter{entry.at("name").get<std::string>(), entry.value("size", 12),
+        CampaignEncounter encounter{entry.at("name").get<std::string>(), entry.value("size", 12),
                                  entry.value("pillars", 0), entry.value("strength", 100),
                                  entry.value("boss", false), {}};
         for (const auto& spawn : entry.value("start", Json::array())) {
@@ -177,12 +177,12 @@ BroodContent parse_brood(std::istream& source, Catalogue& catalogue) {
             const auto& portal = entry.at("portal");
             encounter.portal_ticks = portal.at("openTicks").get<int>();
             if (encounter.portal_ticks < 120 || encounter.portal_ticks > 36000) {
-                throw std::runtime_error("Brood Warren: invalid portal duration");
+                throw std::runtime_error("DCDC: invalid portal duration");
             }
             for (const auto& arrival : portal.at("arrivals")) {
                 const int count = arrival.at("count").get<int>();
                 const int group = arrival.value("group", 1);
-                if (count < 1 || group < 1) throw std::runtime_error("Brood Warren: empty portal wave");
+                if (count < 1 || group < 1) throw std::runtime_error("DCDC: empty portal wave");
                 encounter.waves.push_back({arrival.at("enemy").get<std::string>(), 0, count, group,
                                            std::max(1, encounter.portal_ticks / ((count + group - 1) / group)),
                                            -1, -1, encounter.portal_ticks});
@@ -191,13 +191,13 @@ BroodContent parse_brood(std::istream& source, Catalogue& catalogue) {
         if (encounter.size < 7 || encounter.size > 24 || encounter.pillars < 0 ||
             encounter.pillars > encounter.size * encounter.size / 4 ||
             encounter.strength < 1 || encounter.strength > 1000 || encounter.waves.empty()) {
-            throw std::runtime_error("Brood Warren: invalid encounter layout");
+            throw std::runtime_error("DCDC: invalid encounter layout");
         }
         for (const auto& wave : encounter.waves) {
             if (wave.count < 1 || wave.count > 200 || wave.group < 1 || wave.group > 200 ||
                 wave.tick < 0 || wave.tick > 24000 || wave.x > 800 || wave.y > 800 ||
                 content.enemies.count(wave.enemy) == 0) {
-                throw std::runtime_error("Brood Warren: invalid enemy wave");
+                throw std::runtime_error("DCDC: invalid enemy wave");
             }
         }
         content.encounters.emplace(entry.at("id").get<std::string>(), std::move(encounter));
@@ -209,30 +209,30 @@ BroodContent parse_brood(std::istream& source, Catalogue& catalogue) {
     content.breather = exploration.at("breatherPercent").get<int>();
     content.offers = exploration.at("offers").get<int>();
     for (const auto& entry : exploration.at("floors")) {
-        BroodFloor floor{entry.at("name").get<std::string>(), entry.at("rooms").get<int>(),
+        CampaignFloor floor{entry.at("name").get<std::string>(), entry.at("rooms").get<int>(),
                          entry.at("treasures").get<int>(), entry.at("loot").get<int>(),
                          entry.at("encounters").get<std::vector<std::string>>()};
         if (floor.rooms < 3 || floor.rooms > 12 || floor.treasures < 0 ||
             floor.treasures > floor.rooms - 2 || floor.encounters.empty()) {
-            throw std::runtime_error("Brood Warren: invalid expedition floor");
+            throw std::runtime_error("DCDC: invalid expedition floor");
         }
         for (const auto& encounter : floor.encounters) {
-            if (!content.encounters.count(encounter)) throw std::runtime_error("Brood Warren: unknown encounter " + encounter);
+            if (!content.encounters.count(encounter)) throw std::runtime_error("DCDC: unknown encounter " + encounter);
         }
         content.floors.push_back(std::move(floor));
     }
     if (content.floors.size() != 3 || content.encounters.count(content.boss) == 0) {
-        throw std::runtime_error("Brood Warren: expected three floors and a finale");
+        throw std::runtime_error("DCDC: expected three floors and a finale");
     }
     for (const auto& entry : exploration.at("finds")) {
-        BroodFind find{entry.value("item", ""), entry.value("points", 0), entry.value("healsPercent", 0)};
+        CampaignFind find{entry.value("item", ""), entry.value("points", 0), entry.value("healsPercent", 0)};
         if (!find.item.empty() && !content.items.count(find.item)) {
-            throw std::runtime_error("Brood Warren: unknown reward " + find.item);
+            throw std::runtime_error("DCDC: unknown reward " + find.item);
         }
         content.finds.push_back(std::move(find));
     }
     for (const auto& entry : exploration.at("builds")) {
-        BroodBuild build;
+        CampaignBuild build;
         build.name = entry.at("name").get<std::string>();
         for (const auto& piece : entry.at("on").get<std::vector<std::string>>()) {
             if (piece == "critical-hits") continue;
@@ -241,20 +241,20 @@ BroodContent parse_brood(std::istream& source, Catalogue& catalogue) {
                 const auto skill = piece.substr(0, separator);
                 const int level = std::stoi(piece.substr(separator + 1));
                 if (!content.skills.count(skill) || level < 1 || level > 3) {
-                    throw std::runtime_error("Brood Warren: invalid preset skill " + piece);
+                    throw std::runtime_error("DCDC: invalid preset skill " + piece);
                 }
                 build.skills.emplace(skill, level);
             } else if (content.characters.count(piece)) {
                 build.character = piece;
             } else if (content.items.count(piece)) {
                 build.items.push_back(piece);
-            } else throw std::runtime_error("Brood Warren: unknown preset item " + piece);
+            } else throw std::runtime_error("DCDC: unknown preset item " + piece);
         }
-        if (build.character.empty()) throw std::runtime_error("Brood Warren: build without a character");
+        if (build.character.empty()) throw std::runtime_error("DCDC: build without a character");
         content.builds.push_back(std::move(build));
     }
     if (content.statuses.empty() || content.finds.empty() || content.offers < 1) {
-        throw std::runtime_error("Brood Warren: incomplete campaign");
+        throw std::runtime_error("DCDC: incomplete campaign");
     }
     return content;
 }
@@ -263,13 +263,13 @@ namespace {
 
 constexpr int room_stride = 18;
 
-Tile centre(const BroodRoom& room) {
+Tile centre(const CampaignRoom& room) {
     return {room.left + room.size / 2, room.top + room.size / 2};
 }
 
 void carve(FloorView& grid, Tile tile) { grid.rows.at(tile.y).at(tile.x) = '.'; }
 
-void carve_room(FloorView& grid, const BroodRoom& room, int pillars, Id seed) {
+void carve_room(FloorView& grid, const CampaignRoom& room, int pillars, Id seed) {
     for (int y = 0; y < room.size; ++y) {
         for (int x = 0; x < room.size; ++x) carve(grid, {room.left + x, room.top + y});
     }
@@ -283,15 +283,15 @@ void carve_room(FloorView& grid, const BroodRoom& room, int pillars, Id seed) {
     }
 }
 
-BroodLayout build_layout(const BroodContent& content, std::vector<BroodRoom> rooms, Id seed, bool branched = false) {
-    BroodLayout layout;
+CampaignLayout build_layout(const CampaignContent& content, std::vector<CampaignRoom> rooms, Id seed) {
+    CampaignLayout layout;
     layout.rooms = std::move(rooms);
     Floor& floor = layout.floor;
     const int columns = std::min(3, static_cast<int>(layout.rooms.size()));
     const int rows = (static_cast<int>(layout.rooms.size()) + columns - 1) / columns;
     floor.grid.rows.assign(rows * room_stride + 1, std::string(columns * room_stride + 1, '#'));
     for (std::size_t i = 0; i < layout.rooms.size(); ++i) {
-        BroodRoom& room = layout.rooms[i];
+        CampaignRoom& room = layout.rooms[i];
         const int row = static_cast<int>(i) / columns;
         int column = static_cast<int>(i) % columns;
         if (row % 2) column = columns - 1 - column;
@@ -313,37 +313,32 @@ BroodLayout build_layout(const BroodContent& content, std::vector<BroodRoom> roo
         }
         layout.rooms[a].links.emplace_back(b, gate);
         layout.rooms[b].links.emplace_back(a, gate);
-        if (!branched) layout.rooms[a].gate = gate;
         floor.grid.rows[gate.y][gate.x] = '#';
     };
-    if (branched) {
-        // Reserve the last room as a leaf. Grow a seeded tree through adjacent cells so
-        // alternative routes cannot intersect or bypass an unopened door.
-        std::set<std::size_t> connected{0};
-        std::size_t round = 0;
-        const auto adjacent = [&](std::size_t a, std::size_t b) {
-            return tile_distance(centre(layout.rooms[a]), centre(layout.rooms[b])) == room_stride;
-        };
-        while (connected.size() + 1 < layout.rooms.size()) {
-            std::vector<std::pair<std::size_t, std::size_t>> edges;
-            for (const auto a : connected) {
-                for (std::size_t b = 1; b + 1 < layout.rooms.size(); ++b) {
-                    if (!connected.count(b) && adjacent(a, b)) edges.emplace_back(a, b);
-                }
+    // Reserve the last room as a leaf. Grow a seeded tree through adjacent cells so
+    // alternative routes cannot intersect or bypass an unopened door.
+    std::set<std::size_t> connected{0};
+    std::size_t round = 0;
+    const auto adjacent = [&](std::size_t a, std::size_t b) {
+        return tile_distance(centre(layout.rooms[a]), centre(layout.rooms[b])) == room_stride;
+    };
+    while (connected.size() + 1 < layout.rooms.size()) {
+        std::vector<std::pair<std::size_t, std::size_t>> edges;
+        for (const auto a : connected) {
+            for (std::size_t b = 1; b + 1 < layout.rooms.size(); ++b) {
+                if (!connected.count(b) && adjacent(a, b)) edges.emplace_back(a, b);
             }
-            if (edges.empty()) throw std::runtime_error("Disconnected Brood Warren floor");
-            const auto [a, b] = edges[roll_index(seed, 923 + round++, edges.size())];
-            connect(a, b);
-            connected.insert(b);
         }
-        const std::size_t last = layout.rooms.size() - 1;
-        if (last > 0) {
-            std::vector<std::size_t> neighbors;
-            for (const auto a : connected) if (adjacent(a, last)) neighbors.push_back(a);
-            connect(neighbors.at(roll_index(seed, 997, neighbors.size())), last);
-        }
-    } else {
-        for (std::size_t i = 1; i < layout.rooms.size(); ++i) connect(i - 1, i);
+        if (edges.empty()) throw std::runtime_error("Disconnected DCDC floor");
+        const auto [a, b] = edges[roll_index(seed, 923 + round++, edges.size())];
+        connect(a, b);
+        connected.insert(b);
+    }
+    const std::size_t last = layout.rooms.size() - 1;
+    if (last > 0) {
+        std::vector<std::size_t> neighbors;
+        for (const auto a : connected) if (adjacent(a, last)) neighbors.push_back(a);
+        connect(neighbors.at(roll_index(seed, 997, neighbors.size())), last);
     }
     floor.entry = centre(layout.rooms.front());
     floor.boss = centre(layout.rooms.back());
@@ -351,7 +346,7 @@ BroodLayout build_layout(const BroodContent& content, std::vector<BroodRoom> roo
     return layout;
 }
 
-bool inside(const BroodRoom& room, Tile tile) {
+bool inside(const CampaignRoom& room, Tile tile) {
     return tile.x >= room.left && tile.x < room.left + room.size &&
            tile.y >= room.top && tile.y < room.top + room.size;
 }
@@ -362,16 +357,12 @@ bool occupied(const Run& run, Tile tile) {
     });
 }
 
-void open_gate(Run& run, const BroodRoom& room) {
-    if (room.gate.x || room.gate.y) carve(run.world.floor.grid, room.gate);
-}
-
 } // namespace
 
-BroodLayout make_brood_floor(const BroodContent& content, Id seed, std::size_t index, unsigned rules) {
+CampaignLayout make_campaign_floor(const CampaignContent& content, Id seed, std::size_t index) {
     const auto& floor = content.floors.at(index);
     const auto first = roll_index(seed, 73 + index, floor.encounters.size());
-    std::vector<BroodRoom> rooms(static_cast<std::size_t>(floor.rooms));
+    std::vector<CampaignRoom> rooms(static_cast<std::size_t>(floor.rooms));
     for (std::size_t i = 1, combat = 0; i < rooms.size(); ++i) {
         auto& room = rooms[i];
         const bool last = i + 1 == rooms.size();
@@ -384,29 +375,29 @@ BroodLayout make_brood_floor(const BroodContent& content, Id seed, std::size_t i
             room.loot = combat++ < static_cast<std::size_t>(floor.loot);
         }
     }
-    return build_layout(content, std::move(rooms), seed, rules >= 3);
+    return build_layout(content, std::move(rooms), seed);
 }
 
-BroodLayout make_brood_arena(const BroodContent& content, const std::string& encounter, Id seed) {
-    BroodRoom room;
+CampaignLayout make_campaign_arena(const CampaignContent& content, const std::string& encounter, Id seed) {
+    CampaignRoom room;
     room.encounter = encounter;
     return build_layout(content, {room}, seed);
 }
 
-void enter_brood_floor(Run& run, const Catalogue& catalogue, std::vector<BroodRoom> rooms) {
-    const auto& content = *catalogue.brood;
-    if (!run.brood) {
-        run.brood.emplace();
-        run.brood->points = content.start_points;
+void enter_campaign_floor(Run& run, const Catalogue& catalogue, std::vector<CampaignRoom> rooms) {
+    const auto& content = *catalogue.campaign;
+    if (!run.campaign) {
+        run.campaign.emplace();
+        run.campaign->points = content.start_points;
         for (const auto& weapon : run.loadout.weapons) {
-            if (weapon) run.brood->inventory.insert(weapon->definition);
+            if (weapon) run.campaign->inventory.insert(weapon->definition);
         }
     } else {
         auto& player = run.world.entities.at(run.player_id);
-        const int maximum = brood_max_health(run, catalogue);
+        const int maximum = campaign_max_health(run, catalogue);
         player.hp = std::min(maximum, player.hp + maximum * content.rest / 100);
     }
-    auto& progress = *run.brood;
+    auto& progress = *run.campaign;
     progress.rooms = std::move(rooms);
     progress.room = 0;
     progress.visited = {0};
@@ -426,39 +417,38 @@ void enter_brood_floor(Run& run, const Catalogue& catalogue, std::vector<BroodRo
     progress.damage_causes.clear();
 }
 
-Id brood_log(Run& run, Id tick, std::string kind, std::string detail, Id actor, Id target,
-             int value, Id cause) {
-    if (!run.brood) return 0;
-    const Id id = run.brood->next_event++;
+Id campaign_log(Run& run, Id tick, std::string kind, std::string detail, Id actor, Id target,
+             int value, Id cause, CampaignEventDetail numbers) {
+    if (!run.campaign) return 0;
+    const Id id = run.campaign->next_event++;
     if (value > 0 && (kind == "damage" || kind == "hit" || kind == "critical")) {
-        run.brood->damage_causes[target] = id;
+        run.campaign->damage_causes[target] = id;
     }
-    auto& events = run.brood->events;
+    auto& events = run.campaign->events;
     const auto player = run.world.entities.find(run.player_id);
     const int hp = player == run.world.entities.end() ? 0 : player->second.hp;
     if (kind == "heal") {
-        run.brood->healing += value;
-        run.brood->expedition_healing += value;
+        run.campaign->healing += value;
+        run.campaign->expedition_healing += value;
     }
-    if (kind == "overheal") run.brood->wasted += value;
+    if (kind == "overheal") run.campaign->wasted += value;
     if (kind == "damage" || kind == "hit" || kind == "critical") {
         if (target == run.player_id) {
-            run.brood->taken += value;
-            run.brood->expedition_taken += value;
+            run.campaign->taken += value;
+            run.campaign->expedition_taken += value;
         } else if (actor == run.player_id) {
-            run.brood->dealt += value;
-            run.brood->expedition_dealt += value;
+            run.campaign->dealt += value;
+            run.campaign->expedition_dealt += value;
         }
     }
-    if (run.brood->rules < 3 && events.size() == 512) events.erase(events.begin(), events.begin() + 128);
-    events.push_back({tick, actor, target, id, cause, std::move(kind), std::move(detail), value, hp});
+    events.push_back({tick, actor, target, id, cause, std::move(kind), std::move(detail), value, hp, numbers});
     return id;
 }
 
 namespace {
 
-void offer_rewards(Run& run, const BroodContent& content, int offers) {
-    auto& progress = *run.brood;
+void offer_rewards(Run& run, const CampaignContent& content, int offers) {
+    auto& progress = *run.campaign;
     progress.rewards.clear();
     std::vector<std::size_t> candidates;
     for (std::size_t index = 0; index < content.finds.size(); ++index) {
@@ -472,12 +462,12 @@ void offer_rewards(Run& run, const BroodContent& content, int offers) {
     }
 }
 
-void spawn_wave(Run& run, const Catalogue& catalogue, BroodWave& wave, Id tick) {
-    auto& progress = *run.brood;
+void spawn_wave(Run& run, const Catalogue& catalogue, CampaignWave& wave, Id tick) {
+    auto& progress = *run.campaign;
     const auto& room = progress.rooms[progress.room];
-    const auto& encounter = catalogue.brood->encounters.at(room.encounter);
+    const auto& encounter = catalogue.campaign->encounters.at(room.encounter);
     const auto& base = catalogue.actors.at(wave.enemy);
-    const bool boss = encounter.boss && wave.enemy == "brood-mother";
+    const bool boss = encounter.boss && wave.enemy == encounter.waves.front().enemy;
     const int count_before = wave.count;
     const int count = std::min(wave.count, wave.group);
     const Tile hero = run.world.entities.at(run.player_id).position;
@@ -494,7 +484,7 @@ void spawn_wave(Run& run, const Catalogue& catalogue, BroodWave& wave, Id tick) 
         if (candidates.empty()) break;
         const Id id = run.next_entity_id++;
         Tile tile = candidates[roll_index(run.seed, id, candidates.size())];
-        if (progress.rules >= 3 && (wave.x >= 0 || wave.portal > 0)) {
+        if ((wave.x >= 0 || wave.portal > 0)) {
             const Tile anchor{room.left + (wave.x >= 0 ? 1 + wave.x * (room.size - 3) / 800 : room.size - 3),
                               room.top + (wave.y >= 0 ? 1 + wave.y * (room.size - 3) / 800 : 2 + i % 3)};
             tile = *std::min_element(candidates.begin(), candidates.end(), [&](Tile a, Tile b) {
@@ -506,24 +496,24 @@ void spawn_wave(Run& run, const Catalogue& catalogue, BroodWave& wave, Id tick) 
         enemy.boss = boss;
         run.world.entities.emplace(id, std::move(enemy));
         progress.spawned[id] = tick;
-        if (progress.rules >= 3) brood_log(run, tick, "spawn", wave.enemy, id, 0);
+        campaign_log(run, tick, "spawn", wave.enemy, id, 0);
         --wave.count;
     }
-    if (progress.rules >= 3 && wave.portal > 0 && wave.count == 0) return;
-    if (progress.rules >= 3 && wave.portal > 0 && count <= count_before - wave.count) {
+    if (wave.portal > 0 && wave.count == 0) return;
+    if (wave.portal > 0 && count <= count_before - wave.count) {
         const int groups = wave.group_index + 1 + (wave.count + wave.group - 1) / wave.group;
         wave.tick = 60 + (wave.portal - 60) * ++wave.group_index / groups;
-    } else wave.tick += std::max(1, wave.portal > 0 && progress.rules >= 3 ? 1 : wave.interval);
+    } else wave.tick += std::max(1, wave.portal > 0 ? 1 : wave.interval);
 }
 
 } // namespace
 
-void update_brood_room(Run& run, const Catalogue& catalogue, Id tick) {
-    auto& progress = *run.brood;
-    const auto& content = *catalogue.brood;
+void update_campaign_room(Run& run, const Catalogue& catalogue, Id tick) {
+    auto& progress = *run.campaign;
+    const auto& content = *catalogue.campaign;
     const auto player = run.world.entities.find(run.player_id);
     if (player == run.world.entities.end() || player->second.hp <= 0) return;
-    if (progress.cleared && progress.rules >= 3) {
+    if (progress.cleared) {
         for (const auto& [next, gate] : progress.rooms[progress.room].links) {
             if (!inside(progress.rooms[next], player->second.position)) continue;
             progress.room_rewards[progress.room] = std::move(progress.rewards);
@@ -535,24 +525,10 @@ void update_brood_room(Run& run, const Catalogue& catalogue, Id tick) {
             if (!progress.cleared) run.world.floor.grid.rows[gate.y][gate.x] = '#';
             break;
         }
-    } else if (progress.cleared && progress.room + 1 < progress.rooms.size() &&
-               inside(progress.rooms[progress.room + 1], player->second.position)) {
-        const Tile entrance = progress.rooms[progress.room].gate;
-        run.world.floor.grid.rows[entrance.y][entrance.x] = '#';
-        ++progress.room;
-        progress.visited.insert(progress.room);
-        progress.rewards.clear();
-        progress.cleared = false;
-        progress.active = false;
     }
     const auto unlock = [&] {
         progress.completed.insert(progress.room);
-        if (progress.rules >= 3) {
-            for (const auto& [_, gate] : progress.rooms[progress.room].links) carve(run.world.floor.grid, gate);
-        } else {
-            open_gate(run, progress.rooms[progress.room]);
-            if (progress.room > 0) open_gate(run, progress.rooms[progress.room - 1]);
-        }
+        for (const auto& [_, gate] : progress.rooms[progress.room].links) carve(run.world.floor.grid, gate);
     };
     const auto& room = progress.rooms[progress.room];
     if (progress.cleared) return;
@@ -561,20 +537,20 @@ void update_brood_room(Run& run, const Catalogue& catalogue, Id tick) {
         progress.active = true;
         progress.entered = tick;
         progress.dealt = progress.taken = progress.healing = progress.wasted = 0;
-        if (progress.rules >= 3) progress.events.clear();
+        progress.events.clear();
         if (room.treasure) {
             offer_rewards(run, content, content.offers);
             progress.cleared = true;
             unlock();
-            brood_log(run, tick, "treasure", "Treasure room");
+            campaign_log(run, tick, "treasure", "Treasure room");
             return;
         }
         const auto& encounter = content.encounters.at(room.encounter);
         progress.pending = encounter.waves;
         progress.swing.reset();
         progress.last_swing.reset();
-        if (progress.rules >= 3) for (auto& wave : progress.pending) if (wave.portal > 0) wave.tick = 60;
-        brood_log(run, tick, "encounter", encounter.name);
+        for (auto& wave : progress.pending) if (wave.portal > 0) wave.tick = 60;
+        campaign_log(run, tick, "encounter", encounter.name);
     }
     for (auto& wave : progress.pending) {
         if (wave.count > 0 && tick - progress.entered >= static_cast<Id>(wave.tick)) {
@@ -584,11 +560,11 @@ void update_brood_room(Run& run, const Catalogue& catalogue, Id tick) {
     const auto living = std::any_of(run.world.entities.begin(), run.world.entities.end(), [](const auto& entry) {
         return entry.second.kind == ActorKind::enemy && entry.second.hp > 0;
     });
-    if (living || (progress.rules >= 3 && tick - progress.entered < static_cast<Id>(content.encounters.at(room.encounter).portal_ticks)) ||
+    if (living || tick - progress.entered < static_cast<Id>(content.encounters.at(room.encounter).portal_ticks) ||
         std::any_of(progress.pending.begin(), progress.pending.end(),
-                              [](const BroodWave& wave) { return wave.count > 0; })) return;
+                              [](const CampaignWave& wave) { return wave.count > 0; })) return;
     progress.cleared = true;
-    const int maximum = brood_max_health(run, catalogue);
+    const int maximum = campaign_max_health(run, catalogue);
     player->second.hp = std::min(maximum, player->second.hp + maximum * content.breather / 100);
     if (room.loot) offer_rewards(run, content, std::min(2, content.offers));
     unlock();
@@ -600,12 +576,12 @@ void update_brood_room(Run& run, const Catalogue& catalogue, Id tick) {
         }
     }
     ++progress.encounters_cleared;
-    brood_log(run, tick, "cleared", content.encounters.at(room.encounter).name);
+    campaign_log(run, tick, "cleared", content.encounters.at(room.encounter).name);
 }
 
-bool brood_action(Run& run, const Catalogue& catalogue, const std::string& action, const std::string& id, bool replay) {
-    auto& progress = *run.brood;
-    const auto& content = *catalogue.brood;
+bool campaign_action(Run& run, const Catalogue& catalogue, const std::string& action, const std::string& id, bool replay) {
+    auto& progress = *run.campaign;
+    const auto& content = *catalogue.campaign;
     if (!progress.cleared && !replay) return false;
     auto& player = run.world.entities.at(run.player_id);
     const auto equip = [&](const std::string& item_id) {
@@ -628,7 +604,7 @@ bool brood_action(Run& run, const Catalogue& catalogue, const std::string& actio
             }
             progress.worn.push_back(item_id);
         }
-        player.hp = std::min(player.hp, brood_max_health(run, catalogue));
+        player.hp = std::min(player.hp, campaign_max_health(run, catalogue));
         return true;
     };
     if (action == "equip") return equip(id);
@@ -646,7 +622,7 @@ bool brood_action(Run& run, const Catalogue& catalogue, const std::string& actio
             if (worn == progress.worn.end()) return false;
             progress.worn.erase(worn);
         }
-        player.hp = std::min(player.hp, brood_max_health(run, catalogue));
+        player.hp = std::min(player.hp, campaign_max_health(run, catalogue));
         return true;
     }
     if (action == "replace") {
@@ -671,7 +647,7 @@ bool brood_action(Run& run, const Catalogue& catalogue, const std::string& actio
         if (worn == progress.worn.end() ||
             std::find(progress.worn.begin(), progress.worn.end(), to) != progress.worn.end()) return false;
         *worn = to;
-        player.hp = std::min(player.hp, brood_max_health(run, catalogue));
+        player.hp = std::min(player.hp, campaign_max_health(run, catalogue));
         return true;
     }
     if (action == "skill") {
@@ -684,8 +660,7 @@ bool brood_action(Run& run, const Catalogue& catalogue, const std::string& actio
         return true;
     }
     if (action == "reward") {
-        if (progress.rules >= 3 &&
-            tile_distance(player.position, centre(progress.rooms.at(progress.room))) > 1) return false;
+        if (tile_distance(player.position, centre(progress.rooms.at(progress.room))) > 1) return false;
         const auto reward = std::find_if(progress.rewards.begin(), progress.rewards.end(), [&](std::size_t option) {
             return std::to_string(option) == id;
         });
@@ -702,7 +677,7 @@ bool brood_action(Run& run, const Catalogue& catalogue, const std::string& actio
                 (item.slot != "weapon" && worn < (item.slot == "ring" ? 2 : 1))) equip(find.item);
         }
         progress.points += find.points;
-        const int maximum = brood_max_health(run, catalogue);
+        const int maximum = campaign_max_health(run, catalogue);
         player.hp = std::min(maximum, player.hp + maximum * find.heals / 100);
         return true;
     }
@@ -711,11 +686,11 @@ bool brood_action(Run& run, const Catalogue& catalogue, const std::string& actio
 
 namespace {
 
-using Effect = std::pair<const BroodEffect*, int>;
+using Effect = std::pair<const CampaignEffect*, int>;
 
 std::vector<Effect> effects(const Run& run, const Catalogue& catalogue, const std::string& weapon) {
-    const auto& content = *catalogue.brood;
-    const auto& progress = *run.brood;
+    const auto& content = *catalogue.campaign;
+    const auto& progress = *run.campaign;
     const auto player = run.world.entities.find(run.player_id);
     std::vector<Effect> result;
     if (player == run.world.entities.end()) return result;
@@ -725,24 +700,14 @@ std::vector<Effect> effects(const Run& run, const Catalogue& catalogue, const st
         if (id == progress.omitted_item || item == content.items.end()) return;
         for (const auto& effect : item->second.effects) result.emplace_back(&effect, 1);
     };
-    if (progress.rules >= 3) {
-        for (const auto& skill : content.skill_order) {
-            const auto level = progress.skills.find(skill);
-            if (skill == "critical-hits") result.emplace_back(&content.skills.at(skill), 1);
-            else if (level != progress.skills.end() && level->second > 0) result.emplace_back(&content.skills.at(skill), level->second);
-        }
-        if (character != content.characters.end()) result.emplace_back(&character->second.trait, 1);
-        for (const auto& item : content.item_order) {
-            if (item == weapon || std::find(progress.worn.begin(), progress.worn.end(), item) != progress.worn.end()) add(item);
-        }
-    } else {
-        if (character != content.characters.end()) result.emplace_back(&character->second.trait, 1);
-        result.emplace_back(&content.skills.at("critical-hits"), 1);
-        for (const auto& entry : progress.skills) {
-            if (entry.second > 0) result.emplace_back(&content.skills.at(entry.first), entry.second);
-        }
-        for (const auto& item : progress.worn) add(item);
-        add(weapon);
+    for (const auto& skill : content.skill_order) {
+        const auto level = progress.skills.find(skill);
+        if (skill == "critical-hits") result.emplace_back(&content.skills.at(skill), 1);
+        else if (level != progress.skills.end() && level->second > 0) result.emplace_back(&content.skills.at(skill), level->second);
+    }
+    if (character != content.characters.end()) result.emplace_back(&character->second.trait, 1);
+    for (const auto& item : content.item_order) {
+        if (item == weapon || std::find(progress.worn.begin(), progress.worn.end(), item) != progress.worn.end()) add(item);
     }
     return result;
 }
@@ -753,8 +718,8 @@ std::string held_weapon(const Run& run) {
 }
 
 int stacks(const Run& run, Id actor, const std::string& id) {
-    const auto found = run.brood->statuses.find(actor);
-    if (found == run.brood->statuses.end()) return 0;
+    const auto found = run.campaign->statuses.find(actor);
+    if (found == run.campaign->statuses.end()) return 0;
     int count = 0;
     for (const auto& status : found->second) {
         if (status.status == id) count += status.count;
@@ -762,10 +727,10 @@ int stacks(const Run& run, Id actor, const std::string& id) {
     return count;
 }
 
-const BroodEnemy::Form* current_form(const Run& run, const BroodEnemy& enemy, Id actor, Id tick) {
+const CampaignEnemy::Form* current_form(const Run& run, const CampaignEnemy& enemy, Id actor, Id tick) {
     if (enemy.forms.empty()) return nullptr;
-    const auto found = run.brood->spawned.find(actor);
-    if (found == run.brood->spawned.end()) return nullptr;
+    const auto found = run.campaign->spawned.find(actor);
+    if (found == run.campaign->spawned.end()) return nullptr;
     int cycle = 0;
     for (const auto& form : enemy.forms) cycle += form.ticks;
     if (cycle <= 0) return nullptr;
@@ -787,9 +752,9 @@ bool within(const Run& run, Id source, Id target, int reach) {
 int stats(const Run& run, const Catalogue& catalogue, Id actor, const std::string& stat,
           const std::string& weapon) {
     int value = 0;
-    const auto& content = *catalogue.brood;
-    const auto statuses = run.brood->statuses.find(actor);
-    if (statuses != run.brood->statuses.end()) {
+    const auto& content = *catalogue.campaign;
+    const auto statuses = run.campaign->statuses.find(actor);
+    if (statuses != run.campaign->statuses.end()) {
         for (const auto& status : statuses->second) {
             const auto& modifiers = content.statuses.at(status.status).stats;
             const auto found = modifiers.find(stat);
@@ -813,8 +778,8 @@ int armor(const Run& run, const Catalogue& catalogue, Id actor, Id tick, const s
     int base = 0;
     const auto found = run.world.entities.find(actor);
     if (found != run.world.entities.end()) {
-        const auto enemy = catalogue.brood->enemies.find(found->second.definition);
-        if (enemy != catalogue.brood->enemies.end()) {
+        const auto enemy = catalogue.campaign->enemies.find(found->second.definition);
+        if (enemy != catalogue.campaign->enemies.end()) {
             const auto* form = current_form(run, enemy->second, actor, tick);
             base = form == nullptr ? enemy->second.armor : form->armor;
         }
@@ -827,19 +792,25 @@ Id effect_tag(const std::string& name, Id key) {
     return key;
 }
 
-bool fires(const Run& run, const BroodEffect& effect, int level, Id target, Id key, int bonus = 0) {
+bool fires(Run& run, const CampaignEffect& effect, int level, Id target, Id key, int bonus = 0, Id tick = 0, Id cause = 0) {
     if (!effect.status.empty() && stacks(run, target, effect.status) < effect.at_least) return false;
     if (!within(run, run.player_id, target, effect.within)) return false;
     const int chance = std::clamp(at(effect.chance, level) + bonus, 0, 100);
-    return chance == 100 || static_cast<int>(roll_index(run.seed ^ run.brood->dice_salt, effect_tag(effect.name, key), 100)) < chance;
+    if (chance == 100) return true;
+    const auto roll = static_cast<int>(roll_index(run.seed ^ run.campaign->dice_salt, effect_tag(effect.name, key), 100));
+    if (tick) {
+        campaign_log(run, tick, "roll", effect.name, run.player_id, target, roll, cause, {chance});
+    }
+    return roll < chance;
 }
 
 void damage(Run& run, Id tick, Id actor, Id target, int amount, const std::string& name, Id cause) {
     const auto victim = run.world.entities.find(target);
     if (victim == run.world.entities.end() || victim->second.hp <= 0 || amount <= 0) return;
-    const int applied = std::min(victim->second.hp, amount);
+    const int before = victim->second.hp;
+    const int applied = std::min(before, amount);
     victim->second.hp -= applied;
-    brood_log(run, tick, "damage", name, actor, target, applied, cause);
+    campaign_log(run, tick, "damage", name, actor, target, applied, cause, {amount, before, victim->second.hp});
 }
 
 std::vector<Id> neighbours(const Run& run, Id target, int maximum, int reach) {
@@ -867,7 +838,7 @@ AppliedStatus apply_status(Run& run, const Catalogue& catalogue, Id tick, Id sou
                            const std::string& id, int amount, Id cause) {
     const auto entity = run.world.entities.find(target);
     if (entity == run.world.entities.end() || amount <= 0) return {};
-    const auto& content = *catalogue.brood;
+    const auto& content = *catalogue.campaign;
     const auto enemy = content.enemies.find(entity->second.definition);
     if (enemy != content.enemies.end()) {
         const auto* form = current_form(run, enemy->second, target, tick);
@@ -875,13 +846,13 @@ AppliedStatus apply_status(Run& run, const Catalogue& catalogue, Id tick, Id sou
         if (std::find(immune.begin(), immune.end(), id) != immune.end()) return {};
     }
     const auto& definition = content.statuses.at(id);
-    auto& statuses = run.brood->statuses[target];
+    auto& statuses = run.campaign->statuses[target];
     const auto first = std::find_if(statuses.begin(), statuses.end(), [&](const auto& status) {
         return status.status == id;
     });
     const bool again = first != statuses.end();
     const int count = std::min(definition.limit, stacks(run, target, id) + amount);
-    const Id event = brood_log(run, tick, "status", definition.name, source, target, count, cause);
+    const Id event = campaign_log(run, tick, "status", definition.name, source, target, count, cause);
     if (definition.together && again) {
         first->count = std::min(definition.limit, first->count + amount);
         first->until = tick + definition.lasts;
@@ -904,7 +875,7 @@ AppliedStatus apply_status(Run& run, const Catalogue& catalogue, Id tick, Id sou
 void react_to_stack(Run& run, const Catalogue& catalogue, Id tick, Id target, const std::string& id,
                     const std::vector<Effect>& active, Id key, Id cause) {
     for (const auto& [effect, level] : active) {
-        if (effect->when != "again" || effect->status != id || !fires(run, *effect, level, target, key)) continue;
+        if (effect->when != "again" || effect->status != id || !fires(run, *effect, level, target, key, 0, tick, cause)) continue;
         for (const auto& operation : effect->operations) {
             if (operation.type == "apply") {
                 apply_status(run, catalogue, tick, run.player_id, target, operation.status, at(operation.count, level), cause);
@@ -917,7 +888,7 @@ void react_to_stack(Run& run, const Catalogue& catalogue, Id tick, Id target, co
 }
 
 void resolve_operations(Run& run, const Catalogue& catalogue, Id tick, Id subject, int base,
-                        const std::vector<Effect>& active, const BroodEffect& effect, int level, Id key, Id cause) {
+                        const std::vector<Effect>& active, const CampaignEffect& effect, int level, Id key, Id cause) {
     for (const auto& operation : effect.operations) {
         const int others = at(operation.others, level);
         const auto targets = others ? neighbours(run, subject, others, operation.within)
@@ -926,7 +897,7 @@ void resolve_operations(Run& run, const Catalogue& catalogue, Id tick, Id subjec
             for (Id target : targets) {
                 const auto actor = run.world.entities.find(target);
                 if (actor == run.world.entities.end() ||
-                    (run.brood->rules >= 3 && !effect.also_when_killed && actor->second.hp <= 0)) continue;
+                    (!effect.also_when_killed && actor->second.hp <= 0)) continue;
                 const auto applied = apply_status(run, catalogue, tick, run.player_id, target,
                                                   operation.status, at(operation.count, level), cause);
                 if (applied.again) react_to_stack(run, catalogue, tick, target, operation.status, active, key, applied.event);
@@ -937,14 +908,12 @@ void resolve_operations(Run& run, const Catalogue& catalogue, Id tick, Id subjec
             const int amount = (at(operation.damage, level) + 2) / 3 + base * at(operation.percent, level) / 100;
             for (Id target : targets) {
                 int effective = amount;
-                if (run.brood->rules >= 3) {
-                    const auto victim = run.world.entities.find(target);
-                    if (victim != run.world.entities.end()) {
-                        const auto enemy = catalogue.brood->enemies.find(victim->second.definition);
-                        if (enemy != catalogue.brood->enemies.end()) {
-                            const auto* form = current_form(run, enemy->second, target, tick);
-                            effective = effective * (100 - (form ? form->grounded : enemy->second.grounded)) / 100;
-                        }
+                const auto victim = run.world.entities.find(target);
+                if (victim != run.world.entities.end()) {
+                    const auto enemy = catalogue.campaign->enemies.find(victim->second.definition);
+                    if (enemy != catalogue.campaign->enemies.end()) {
+                        const auto* form = current_form(run, enemy->second, target, tick);
+                        effective = effective * (100 - (form ? form->grounded : enemy->second.grounded)) / 100;
                     }
                 }
                 damage(run, tick, run.player_id, target, effective, effect.name, cause);
@@ -953,56 +922,51 @@ void resolve_operations(Run& run, const Catalogue& catalogue, Id tick, Id subjec
             const auto player = run.world.entities.find(run.player_id);
             if (player == run.world.entities.end() || player->second.hp <= 0) continue;
             const int requested = std::max(1, base * at(operation.health, level) / 100);
-            const int healed = std::max(0, std::min(brood_max_health(run, catalogue) - player->second.hp, requested));
-            if (run.brood->rules >= 3 && requested > healed) {
-                brood_log(run, tick, "overheal", effect.name, run.player_id, run.player_id, requested - healed, cause);
+            const int healed = std::max(0, std::min(campaign_max_health(run, catalogue) - player->second.hp, requested));
+            if (requested > healed) {
+                campaign_log(run, tick, "overheal", effect.name, run.player_id, run.player_id, requested - healed, cause);
             }
             if (healed > 0) {
                 player->second.hp += healed;
-                brood_log(run, tick, "heal", effect.name, run.player_id, run.player_id, healed, cause);
+                campaign_log(run, tick, "heal", effect.name, run.player_id, run.player_id, healed, cause,
+                          {requested, player->second.hp - healed, player->second.hp});
             }
         } else if (operation.type == "jump") {
             const auto closest = neighbours(run, subject, 1, 0);
             if (closest.empty()) continue;
-            if (run.brood->rules >= 3) {
-                run.brood->jumps.push_back({tick + 1, closest.front(), key, cause, effect.status,
-                                            stacks(run, subject, effect.status)});
-                continue;
-            }
-            const auto applied = apply_status(run, catalogue, tick, run.player_id, closest.front(),
-                                              effect.status, stacks(run, subject, effect.status), cause);
-            if (applied.again) react_to_stack(run, catalogue, tick, closest.front(), effect.status, active, key, applied.event);
+            run.campaign->jumps.push_back({tick + 1, closest.front(), key, cause, effect.status,
+                                           stacks(run, subject, effect.status)});
         }
     }
 }
 
 } // namespace
 
-int brood_max_health(const Run& run, const Catalogue& catalogue) {
+int campaign_max_health(const Run& run, const Catalogue& catalogue) {
     const auto player = run.world.entities.find(run.player_id);
     if (player == run.world.entities.end()) return 0;
     return std::max(1, catalogue.actors.at(player->second.definition).initial_hp +
                         stats(run, catalogue, run.player_id, "health", held_weapon(run)) / 5);
 }
 
-bool brood_stopped(const Run& run, const Catalogue& catalogue, Id actor) {
-    if (!run.brood) return false;
-    const auto found = run.brood->statuses.find(actor);
-    if (found == run.brood->statuses.end()) return false;
+bool campaign_stopped(const Run& run, const Catalogue& catalogue, Id actor) {
+    if (!run.campaign) return false;
+    const auto found = run.campaign->statuses.find(actor);
+    if (found == run.campaign->statuses.end()) return false;
     return std::any_of(found->second.begin(), found->second.end(), [&](const auto& affliction) {
-        return catalogue.brood->statuses.at(affliction.status).stops;
+        return catalogue.campaign->statuses.at(affliction.status).stops;
     });
 }
 
-unsigned brood_cadence(const Run& run, const Catalogue& catalogue, Id actor,
+unsigned campaign_cadence(const Run& run, const Catalogue& catalogue, Id actor,
                        unsigned base, bool movement, const std::string& weapon, Id tick) {
-    if (!run.brood) return base;
+    if (!run.campaign) return base;
     int speed = 100 + stats(run, catalogue, actor, movement ? "speed" : "attackSpeed", weapon);
-    if (movement && run.brood->rules >= 3 && actor != run.player_id) {
+    if (movement && actor != run.player_id) {
         const auto found = run.world.entities.find(actor);
         if (found != run.world.entities.end()) {
-            const auto enemy = catalogue.brood->enemies.find(found->second.definition);
-            if (enemy != catalogue.brood->enemies.end()) {
+            const auto enemy = catalogue.campaign->enemies.find(found->second.definition);
+            if (enemy != catalogue.campaign->enemies.end()) {
                 const auto* form = tick ? current_form(run, enemy->second, actor, tick) : nullptr;
                 speed = speed * (form ? form->speed : enemy->second.speed) / 180;
             }
@@ -1014,9 +978,9 @@ unsigned brood_cadence(const Run& run, const Catalogue& catalogue, Id actor,
     return std::max(1u, base * 100 / static_cast<unsigned>(std::clamp(speed, 30, 250)));
 }
 
-void brood_tick(Run& run, const Catalogue& catalogue, Id tick) {
-    auto& progress = *run.brood;
-    const auto& content = *catalogue.brood;
+void campaign_tick(Run& run, const Catalogue& catalogue, Id tick) {
+    auto& progress = *run.campaign;
+    const auto& content = *catalogue.campaign;
     for (auto& [actor, statuses] : progress.statuses) {
         statuses.erase(std::remove_if(statuses.begin(), statuses.end(), [tick](const auto& status) {
             return status.until < tick;
@@ -1043,24 +1007,24 @@ void brood_tick(Run& run, const Catalogue& catalogue, Id tick) {
         if (const auto* form = current_form(run, enemy->second, id, tick)) {
             actor.attack_damage = form->damage;
             actor.attack_cooldown = form->attack_cooldown;
-            if (progress.rules >= 3) actor.attack_range = form->reach;
+            actor.attack_range = form->reach;
         }
     }
 }
 
-bool brood_prepare_hit(Run& run, const Catalogue& catalogue, Hit& hit, Id tick) {
-    if (!run.brood) return false;
-    const Id ordinal = ++run.brood->hits[{hit.source, hit.target}];
+bool campaign_prepare_hit(Run& run, const Catalogue& catalogue, Hit& hit, Id tick, Id parent, int& rolled_damage) {
+    if (!run.campaign) return false;
+    const Id ordinal = ++run.campaign->hits[{hit.source, hit.target}];
     const Id key = (hit.source * 0x9E3779B97F4A7C15ULL) ^ (hit.target << 32) ^ ordinal;
-    run.brood->attack_key = key;
+    run.campaign->attack_key = key;
     const auto weapon = hit.source == run.player_id ? hit.definition : held_weapon(run);
     const auto active = effects(run, catalogue, weapon);
     bool critical = false;
     int crit_bonus = 0;
     if (hit.source == run.player_id) {
-        if (run.brood->rules >= 3 && find_weapon(catalogue, hit.definition)) {
-            const auto& content = *catalogue.brood;
-            const auto roll = roll_index(run.seed ^ run.brood->dice_salt, key ^ 0x4845524f,
+        if (find_weapon(catalogue, hit.definition)) {
+            const auto& content = *catalogue.campaign;
+            const auto roll = roll_index(run.seed ^ run.campaign->dice_salt, key ^ 0x4845524f,
                                          content.hero_damage_max - content.hero_damage_min + 1);
             hit.base_damage = scaled_damage(content.hero_damage_min + static_cast<int>(roll));
         }
@@ -1069,105 +1033,103 @@ bool brood_prepare_hit(Run& run, const Catalogue& catalogue, Hit& hit, Id tick) 
                 if (op.type == "critChance") crit_bonus += at(op.points, level);
             }
         }
-        for (const auto& [effect, level] : active) {
-            if (run.brood->rules >= 3 || effect->when != "hit") continue;
-            for (const auto& op : effect->operations) {
-                if (op.type == "critical" && fires(run, *effect, level, hit.target, key, crit_bonus)) {
-                    hit.base_damage = hit.base_damage * at(op.critical, level) / 100;
-                    critical = true;
-                }
-            }
-        }
     } else if (const auto& source = run.world.entities.find(hit.source); source != run.world.entities.end()) {
-        const auto enemy = catalogue.brood->enemies.find(source->second.definition);
-        if (enemy != catalogue.brood->enemies.end()) {
+        const auto enemy = catalogue.campaign->enemies.find(source->second.definition);
+        if (enemy != catalogue.campaign->enemies.end()) {
             const auto* form = current_form(run, enemy->second, hit.source, tick);
             const int maximum = form ? form->damage_max : enemy->second.damage_max;
             if (maximum > hit.base_damage) {
-                hit.base_damage += static_cast<int>(roll_index(run.seed ^ run.brood->dice_salt, key, maximum - hit.base_damage + 1));
+                hit.base_damage += static_cast<int>(roll_index(run.seed ^ run.campaign->dice_salt, key, maximum - hit.base_damage + 1));
             }
         }
     }
+    rolled_damage = hit.base_damage;
     hit.base_damage = std::max(0, hit.base_damage *
                                (100 + stats(run, catalogue, hit.source, "damage", weapon)) / 100);
+    const auto adjustment = [&](const std::string& source, int before) {
+        if (before != hit.base_damage) {
+            campaign_log(run, tick, "damage-adjustment", source, hit.source, hit.target,
+                      std::abs(hit.base_damage - before), parent, {-1, before, hit.base_damage});
+        }
+    };
+    adjustment("Damage stat", rolled_damage);
     for (const auto& [effect, level] : active) {
         const bool outgoing = hit.source == run.player_id && effect->when == "hit";
         const bool incoming = hit.target == run.player_id && effect->when == "defend";
         if (!outgoing && !incoming) continue;
         for (const auto& op : effect->operations) {
-            if (op.type == "critical" && run.brood->rules >= 3 && outgoing &&
-                fires(run, *effect, level, hit.target, key, crit_bonus)) {
+            const int before = hit.base_damage;
+            if (op.type == "critical" && outgoing &&
+                fires(run, *effect, level, hit.target, key, crit_bonus, tick, parent)) {
                 hit.base_damage = hit.base_damage * at(op.critical, level) / 100;
                 critical = true;
-            } else if (op.type == "alterDamage" && fires(run, *effect, level, outgoing ? hit.target : hit.source, key)) {
+            } else if (op.type == "alterDamage" && fires(run, *effect, level, outgoing ? hit.target : hit.source, key, 0, tick, parent)) {
                 const int hero_armor = armor(run, catalogue, run.player_id, tick, weapon);
                 hit.base_damage = hit.base_damage * (100 + at(op.percent, level)) / 100 +
-                    (run.brood->rules >= 3 ? std::max(0, hero_armor) : hero_armor) * at(op.armor, level) / 100;
+                    std::max(0, hero_armor) * at(op.armor, level) / 100;
             }
+            adjustment(effect->name, before);
         }
     }
     if (hit.base_damage > 0) {
         const int before = hit.base_damage;
         hit.base_damage = std::max(1, before - armor(run, catalogue, hit.target, tick, weapon));
-        if (run.brood->rules >= 3 && before > hit.base_damage) {
-            brood_log(run, tick, "mitigated", hit.definition, hit.source, hit.target, before - hit.base_damage);
+        if (before > hit.base_damage) {
+            campaign_log(run, tick, "mitigated", hit.definition, hit.source, hit.target, before - hit.base_damage, parent);
         }
+        adjustment("Armour", before);
     }
     return critical;
 }
 
-void brood_after_hit(Run& run, const Catalogue& catalogue, const Hit& hit, Id tick, int applied,
-                     bool critical, Id parent) {
+void campaign_after_hit(Run& run, const Catalogue& catalogue, const Hit& hit, Id tick, int applied,
+                     bool critical, Id parent, CampaignEventDetail numbers) {
     const bool outgoing = hit.source == run.player_id;
     const auto target = run.world.entities.find(hit.target);
     if (target == run.world.entities.end()) return;
-    const Id cause = brood_log(run, tick, critical ? "critical" : "hit", hit.definition, hit.source, hit.target, applied, parent);
+    const Id cause = campaign_log(run, tick, critical ? "critical" : "hit", hit.definition, hit.source, hit.target, applied, parent, numbers);
     if (!outgoing && hit.target != run.player_id) return;
     const auto active = effects(run, catalogue, outgoing ? hit.definition : held_weapon(run));
     const Id subject = outgoing ? hit.target : hit.source;
-    if (run.brood->rules >= 3) {
-        std::vector<Effect> pending;
-        const auto collect = [&](const std::string& when, bool after_damage) {
-            for (const auto& [effect, level] : active) {
-                if (effect->when != when || (after_damage && target->second.hp <= 0 && !effect->also_when_killed)) continue;
-                if (fires(run, *effect, level, subject, run.brood->attack_key)) pending.emplace_back(effect, level);
-            }
-        };
-        collect(outgoing ? "hit" : "defend", false);
-        if (outgoing && critical) collect("crit", true);
-        const auto attacker = run.world.entities.find(subject);
-        if (!outgoing && attacker != run.world.entities.end() && attacker->second.hp > 0) collect("struck", false);
-        for (const auto& [effect, level] : pending) {
-            resolve_operations(run, catalogue, tick, subject, applied, active, *effect, level, run.brood->attack_key, cause);
+    std::vector<Effect> pending;
+    const auto collect = [&](const std::string& when, bool after_damage) {
+        for (const auto& [effect, level] : active) {
+            if (effect->when != when || (after_damage && target->second.hp <= 0 && !effect->also_when_killed)) continue;
+            if (std::none_of(effect->operations.begin(), effect->operations.end(), [](const auto& operation) {
+                    return operation.type != "alterDamage" && operation.type != "critical";
+                })) continue;
+            if (fires(run, *effect, level, subject, run.campaign->attack_key, 0, tick, cause)) pending.emplace_back(effect, level);
         }
-        return;
-    }
-    for (const auto& [effect, level] : active) {
-        if (!(outgoing ? effect->when == "hit" || (critical && effect->when == "crit")
-                       : effect->when == "struck")) continue;
-        if (outgoing && target->second.hp <= 0 && !effect->also_when_killed) continue;
-        if (!fires(run, *effect, level, subject, run.brood->attack_key)) continue;
-        resolve_operations(run, catalogue, tick, subject, applied, active, *effect, level, run.brood->attack_key, cause);
+    };
+    collect(outgoing ? "hit" : "defend", false);
+    if (outgoing && critical) collect("crit", true);
+    const auto attacker = run.world.entities.find(subject);
+    if (!outgoing && attacker != run.world.entities.end() && attacker->second.hp > 0) collect("struck", false);
+    for (const auto& [effect, level] : pending) {
+        resolve_operations(run, catalogue, tick, subject, applied, active, *effect, level, run.campaign->attack_key, cause);
     }
 }
 
-void brood_defeated(Run& run, const Catalogue& catalogue, Id actor, Id tick) {
-    auto& progress = *run.brood;
-    const auto& content = *catalogue.brood;
+void campaign_defeated(Run& run, const Catalogue& catalogue, Id actor, Id tick) {
+    auto& progress = *run.campaign;
+    const auto& content = *catalogue.campaign;
     const auto& dead = run.world.entities.at(actor);
     const auto enemy = content.enemies.find(dead.definition);
     const auto last = progress.damage_causes.find(actor);
-    const Id cause = brood_log(run, tick, "defeat", dead.definition, 0, actor, 0,
+    const Id cause = campaign_log(run, tick, "defeat", dead.definition, 0, actor, 0,
                                last == progress.damage_causes.end() ? 0 : last->second);
     if (enemy != content.enemies.end()) {
         progress.xp += enemy->second.experience;
         const int level = 1 + static_cast<int>(std::upper_bound(content.levels.begin(), content.levels.end(), progress.xp)
                                                - content.levels.begin());
         progress.points += level - progress.level;
+        if (level > progress.level) {
+            campaign_log(run, tick, "level", "Level up", run.player_id, run.player_id, level, cause);
+        }
         progress.level = level;
         const auto active = effects(run, catalogue, held_weapon(run));
         for (const auto& [effect, skill_level] : active) {
-            if (effect->when != "death" || !fires(run, *effect, skill_level, actor, tick ^ actor)) continue;
+            if (effect->when != "death" || !fires(run, *effect, skill_level, actor, tick ^ actor, 0, tick, cause)) continue;
             resolve_operations(run, catalogue, tick, actor, catalogue.actors.at(dead.definition).initial_hp,
                                active, *effect, skill_level, tick ^ actor, cause);
         }
@@ -1182,21 +1144,21 @@ void brood_defeated(Run& run, const Catalogue& catalogue, Id actor, Id tick) {
 
 namespace dcdc {
 
-unsigned brood_windup_ticks(const Run& run, const Catalogue& catalogue, Id actor, Id tick) {
-    if (!run.brood || !run.brood->windups_enabled) return 0;
+unsigned campaign_windup_ticks(const Run& run, const Catalogue& catalogue, Id actor, Id tick) {
+    if (!run.campaign) return 0;
     const auto found = run.world.entities.find(actor);
     if (found == run.world.entities.end()) return 0;
-    const auto enemy = catalogue.brood->enemies.find(found->second.definition);
-    if (enemy == catalogue.brood->enemies.end()) return 0;
+    const auto enemy = catalogue.campaign->enemies.find(found->second.definition);
+    if (enemy == catalogue.campaign->enemies.end()) return 0;
     const auto* form = current_form(run, enemy->second, actor, tick);
     return form ? form->windup : enemy->second.windup;
 }
 
 namespace {
 
-Json show_statuses(const Run& run, const BroodContent& content) {
+Json show_statuses(const Run& run, const CampaignContent& content) {
     Json result = Json::array();
-    for (const auto& [actor, statuses] : run.brood->statuses) {
+    for (const auto& [actor, statuses] : run.campaign->statuses) {
         for (const auto& state : statuses) {
             const auto& definition = content.statuses.at(state.status);
             result.push_back({{"actor", actor}, {"name", definition.name}, {"color", definition.color},
@@ -1208,12 +1170,12 @@ Json show_statuses(const Run& run, const BroodContent& content) {
 
 Json show_windups(const Run& run, Id tick) {
     Json result = Json::array();
-    for (const auto& [actor, prep] : run.brood->windups) {
+    for (const auto& [actor, prep] : run.campaign->windups) {
         result.push_back({{"actor", actor}, {"x", prep.from.x}, {"y", prep.from.y},
                           {"dx", prep.dx}, {"dy", prep.dy}, {"reach", prep.reach},
                           {"left", prep.due > tick ? prep.due - tick : 0}});
     }
-    if (const auto& swing = run.brood->swing; swing) {
+    if (const auto& swing = run.campaign->swing; swing) {
         result.push_back({{"actor", run.player_id}, {"x", swing->from.x}, {"y", swing->from.y},
             {"dx", swing->dx}, {"dy", swing->dy}, {"reach", 1}, {"left", swing->due > tick ? swing->due - tick : 0}});
     }
@@ -1222,14 +1184,14 @@ Json show_windups(const Run& run, Id tick) {
 
 Json show_strikes(const Run& run, Id tick) {
     Json result = Json::array();
-    if (const auto& swing = run.brood->last_swing; swing && tick < swing->due + 8) {
+    if (const auto& swing = run.campaign->last_swing; swing && tick < swing->due + 8) {
         result.push_back({{"actor", run.player_id}, {"x", swing->from.x}, {"y", swing->from.y},
             {"dx", swing->dx}, {"dy", swing->dy}, {"left", swing->due + 8 - tick}});
     }
     return result;
 }
 
-Json show_forms(const Run& run, const BroodContent& content, Id tick) {
+Json show_forms(const Run& run, const CampaignContent& content, Id tick) {
     Json result = Json::array();
     for (const auto& [actor, entity] : run.world.entities) {
         const auto enemy = content.enemies.find(entity.definition);
@@ -1242,15 +1204,19 @@ Json show_forms(const Run& run, const BroodContent& content, Id tick) {
     return result;
 }
 
-Json event_json(const BroodEvent& event, Id offset) {
-    return {{"tick", event.tick - offset}, {"id", event.id}, {"cause", event.cause}, {"kind", event.kind}, {"detail", event.detail},
+Json event_json(const CampaignEvent& event, Id offset) {
+    Json row{{"tick", event.tick - offset}, {"id", event.id}, {"cause", event.cause}, {"kind", event.kind}, {"detail", event.detail},
             {"actor", event.actor}, {"target", event.target}, {"value", event.value}, {"hp", event.player_hp}};
+    if (event.numbers.base >= 0) row["base"] = event.numbers.base;
+    if (event.numbers.before >= 0) row["before"] = event.numbers.before;
+    if (event.numbers.after >= 0) row["after"] = event.numbers.after;
+    return row;
 }
 
 } // namespace
 
-std::string brood_report(const Run& run, Phase phase, Id from) {
-    const auto& progress = *run.brood;
+std::string campaign_report(const Run& run, Phase phase, Id from) {
+    const auto& progress = *run.campaign;
     const auto player = run.world.entities.find(run.player_id);
     const int hp = player == run.world.entities.end() ? 0 : player->second.hp;
     Json journal = Json::array(), entities = Json::array();
@@ -1265,32 +1231,36 @@ std::string brood_report(const Run& run, Phase phase, Id from) {
     Json report{{"hp", hp}, {"phase", stopped ? "Stopped" : phase == Phase::defeat ? "Defeat" :
                                        progress.cleared || phase == Phase::victory ? "Cleared" : "In progress"},
                 {"dealt", progress.dealt}, {"taken", progress.taken}, {"entities", entities}, {"events", journal}};
-    if (progress.rules >= 3) {
-        report["healing"] = progress.healing;
-        report["overheal"] = progress.wasted;
-    }
+    report["healing"] = progress.healing;
+    report["overheal"] = progress.wasted;
     return report.dump();
 }
 
-std::string brood_frame(const Run& run, const Catalogue& catalogue, Id tick, Id from) {
+std::string campaign_frame(const Run& run, const Catalogue& catalogue, Id tick) {
     Json actors = Json::array(), shots = Json::array();
     for (const auto& [id, actor] : run.world.entities) {
         actors.push_back({{"id", id}, {"kind", actor.kind == ActorKind::player ? "player" : "enemy"},
                           {"definition", actor.definition}, {"x", actor.position.x}, {"y", actor.position.y},
                           {"hp", actor.hp}, {"boss", actor.boss}});
+        actors.back()["recovery"] = actor.kind == ActorKind::player
+            ? run.player_attack_cooldown : actor.cooldown_remaining;
     }
     for (const auto& [id, p] : run.world.projectiles) {
         shots.push_back({{"id", id}, {"owner", p.owner}, {"x", p.position.x}, {"y", p.position.y},
                          {"dx", p.dx}, {"dy", p.dy}, {"telegraphTicks", p.telegraph_ticks},
                          {"lifetimeTicks", p.lifetime_ticks}});
     }
-    return Json{{"tick", tick - from}, {"actors", actors}, {"shots", shots}, {"exit", run.floor_cleared},
-                {"statuses", show_statuses(run, *catalogue.brood)}, {"windups", show_windups(run, tick)},
-                {"strikes", show_strikes(run, tick)},
-                {"forms", show_forms(run, *catalogue.brood, tick)}}.dump();
+    Json frame{{"actors", actors}, {"shots", shots}, {"exit", run.floor_cleared},
+               {"statuses", show_statuses(run, *catalogue.campaign)}, {"windups", show_windups(run, tick)},
+               {"strikes", show_strikes(run, tick)}, {"forms", show_forms(run, *catalogue.campaign, tick)}};
+    frame["level"] = run.campaign->level;
+    frame["experience"] = run.campaign->xp;
+    frame["points"] = run.campaign->points;
+    frame["weapon"] = held_weapon(run);
+    return frame.dump();
 }
 
-std::string brood_comparison_result(const std::string& original, const std::string& alternative,
+std::string campaign_comparison_result(const std::string& original, const std::string& alternative,
                                     const std::string& omitted, Id branch, const Run* start,
                                     const std::vector<std::string>& original_frames,
                                     const std::vector<std::string>& replay_frames, const Run* other) {
@@ -1310,10 +1280,10 @@ std::string brood_comparison_result(const std::string& original, const std::stri
 
 namespace {
 
-void append_tools(Json& view, const BroodContent& content, const BroodTools& tools) {
+void append_tools(Json& view, const CampaignContent& content, const CampaignTools& tools) {
     Json alternatives = Json::array(), builds = Json::array();
     if (tools.baseline) {
-        for (const auto& item : tools.baseline->brood->worn) {
+        for (const auto& item : tools.baseline->campaign->worn) {
             alternatives.push_back({{"id", item}, {"name", content.items.count(item) ? content.items.at(item).name : item}});
         }
         for (const auto& slot : tools.baseline->loadout.weapons) {
@@ -1321,7 +1291,7 @@ void append_tools(Json& view, const BroodContent& content, const BroodTools& too
                 alternatives.push_back({{"id", slot->definition}, {"name", content.items.at(slot->definition).name}});
             }
         }
-        for (const auto& [id, level] : tools.baseline->brood->skills) {
+        for (const auto& [id, level] : tools.baseline->campaign->skills) {
             if (level > 0) alternatives.push_back({{"id", id}, {"name", content.skills.count(id) ? content.skills.at(id).name : id}});
         }
     }
@@ -1365,8 +1335,8 @@ void append_tools(Json& view, const BroodContent& content, const BroodTools& too
 
 } // namespace
 
-std::string describe_brood_selection(const BroodContent& content, const std::string& arena,
-                                     const BroodTools& tools) {
+std::string describe_campaign_selection(const CampaignContent& content, const std::string& arena,
+                                     const CampaignTools& tools) {
     Json encounters = Json::array(), characters = Json::object();
     for (const auto& [id, encounter] : content.encounters) {
         encounters.push_back({{"id", id}, {"name", encounter.name}});
@@ -1377,8 +1347,8 @@ std::string describe_brood_selection(const BroodContent& content, const std::str
     return view.dump();
 }
 
-bool configure_brood_build(Run& run, const Catalogue& catalogue, const std::string& spec, bool opening) {
-    const auto& content = *catalogue.brood;
+bool configure_campaign_build(Run& run, const Catalogue& catalogue, const std::string& spec, bool opening) {
+    const auto& content = *catalogue.campaign;
     if (spec.size() > 4096) return false;
     try {
         const auto build = Json::parse(spec);
@@ -1397,17 +1367,17 @@ bool configure_brood_build(Run& run, const Catalogue& catalogue, const std::stri
             if (!content.skills.count(id) || id == "critical-hits" || level < 1 || level > 3) return false;
         }
         player.definition = character;
-        run.brood->skills = skills;
-        run.brood->worn.clear();
-        run.brood->inventory = std::move(unique);
+        run.campaign->skills = skills;
+        run.campaign->worn.clear();
+        run.campaign->inventory = std::move(unique);
         run.loadout.weapons = {};
         run.loadout.active_slot = 0;
         std::size_t at = 0;
         for (const auto& id : items) {
             if (content.items.at(id).slot == "weapon") run.loadout.weapons[at++] = Item{run.next_item_id++, id, {}, {}};
-            else run.brood->worn.push_back(id);
+            else run.campaign->worn.push_back(id);
         }
-        const int max_hp = brood_max_health(run, catalogue);
+        const int max_hp = campaign_max_health(run, catalogue);
         player.hp = opening ? max_hp : std::min(player.hp, max_hp);
         return true;
     } catch (const std::exception&) {
@@ -1415,9 +1385,9 @@ bool configure_brood_build(Run& run, const Catalogue& catalogue, const std::stri
     }
 }
 
-bool prepare_brood_build(Run& run, const Catalogue& catalogue, const std::string& name) {
-    auto& progress = *run.brood;
-    const auto& content = *catalogue.brood;
+bool prepare_campaign_build(Run& run, const Catalogue& catalogue, const std::string& name) {
+    auto& progress = *run.campaign;
+    const auto& content = *catalogue.campaign;
     auto& player = run.world.entities.at(run.player_id);
     const auto build = std::find_if(content.builds.begin(), content.builds.end(), [&](const auto& candidate) {
         return name.empty() ? candidate.character == player.definition : candidate.name == name;
@@ -1436,12 +1406,12 @@ bool prepare_brood_build(Run& run, const Catalogue& catalogue, const std::string
             run.loadout.weapons[weapon_slot++] = Item{run.next_item_id++, item, {}, {}};
         }
     }
-    if (name.empty()) player.hp = brood_max_health(run, catalogue);
-    else player.hp = std::min(player.hp, brood_max_health(run, catalogue));
+    if (name.empty()) player.hp = campaign_max_health(run, catalogue);
+    else player.hp = std::min(player.hp, campaign_max_health(run, catalogue));
     return true;
 }
 
-std::string brood_stat_sheet(const Run& run, const Catalogue& catalogue, Id tick) {
+std::string campaign_stat_sheet(const Run& run, const Catalogue& catalogue, Id tick) {
     const auto weapon = held_weapon(run);
     const auto* weapon_definition = find_weapon(catalogue, weapon);
     const auto active = effects(run, catalogue, weapon);
@@ -1454,15 +1424,15 @@ std::string brood_stat_sheet(const Run& run, const Catalogue& catalogue, Id tick
     }
     return Json{{"armor", armor(run, catalogue, run.player_id, tick, weapon)},
                {"power", 100 + stats(run, catalogue, run.player_id, "damage", weapon)},
-               {"move", brood_cadence(run, catalogue, run.player_id, 6, true, weapon)},
+               {"move", campaign_cadence(run, catalogue, run.player_id, 6, true, weapon)},
                {"critical", std::clamp(critical, 0, 100)}, {"reach", weapon_definition ? weapon_definition->range : 0},
-               {"attack", weapon_definition ? brood_cadence(run, catalogue, run.player_id,
-                   weapon_definition->cooldown_ticks, false, weapon) : 0}, {"maxHp", brood_max_health(run, catalogue)}}.dump();
+               {"attack", weapon_definition ? campaign_cadence(run, catalogue, run.player_id,
+                   weapon_definition->cooldown_ticks, false, weapon) : 0}, {"maxHp", campaign_max_health(run, catalogue)}}.dump();
 }
 
-std::string describe_brood(const Run& run, const Catalogue& catalogue, const BroodTools& tools) {
-    const auto& progress = *run.brood;
-    const auto& content = *catalogue.brood;
+std::string describe_campaign(const Run& run, const Catalogue& catalogue, const CampaignTools& tools) {
+    const auto& progress = *run.campaign;
+    const auto& content = *catalogue.campaign;
     const auto& room = progress.rooms.at(progress.room);
     Json inventory = Json::array(), skills = Json::array(), rewards = Json::array(),
          events = Json::array();
@@ -1499,8 +1469,8 @@ std::string describe_brood(const Run& run, const Catalogue& catalogue, const Bro
     }
     const auto reward_at = centre(room);
     const auto hero = run.world.entities.find(run.player_id);
-    const bool near_reward = progress.rules < 3 || (hero != run.world.entities.end() &&
-        tile_distance(hero->second.position, reward_at) <= 1);
+    const bool near_reward = hero != run.world.entities.end() &&
+        tile_distance(hero->second.position, reward_at) <= 1;
     Json portal;
     if (progress.active && !progress.cleared && !room.encounter.empty()) {
         const auto open = content.encounters.at(room.encounter).portal_ticks;
@@ -1510,13 +1480,13 @@ std::string describe_brood(const Run& run, const Catalogue& catalogue, const Bro
     }
     Json view{
         {"portal", portal}, {"map", map}, {"rewardNear", near_reward}, {"rewardX", reward_at.x}, {"rewardY", reward_at.y},
-        {"sheet", Json::parse(brood_stat_sheet(run, catalogue, tools.tick))},
+        {"sheet", Json::parse(campaign_stat_sheet(run, catalogue, tools.tick))},
         {"preview", tools.preview.empty() || !progress.cleared ? Json(nullptr) : Json::parse(tools.preview)},
         {"floor", content.floors.at(run.floor_id - 1).name}, {"room", progress.room + 1},
         {"rooms", progress.rooms.size()}, {"encounter", room.treasure ? "Treasure room" :
             room.encounter.empty() ? "Entrance" : content.encounters.at(room.encounter).name},
         {"safe", progress.cleared}, {"xp", progress.xp}, {"level", progress.level},
-        {"points", progress.points}, {"maxHp", brood_max_health(run, catalogue)},
+        {"points", progress.points}, {"maxHp", campaign_max_health(run, catalogue)},
         {"inventory", inventory}, {"skills", skills}, {"rewards", rewards}, {"events", events},
         {"statuses", show_statuses(run, content)}, {"windups", show_windups(run, tools.tick)},
         {"strikes", show_strikes(run, tools.tick)},

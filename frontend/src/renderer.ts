@@ -1,9 +1,9 @@
 import type { GameActor, GameSnapshot, Projectile } from "./game";
 import { labelFor, playerOf } from "./game";
-import type { BroodSignals } from "./brood";
-import { broodStatusIcon } from "./brood-icons";
-import { drawCreature, parseColour } from "./brood-creatures";
-import { broodLooks } from "./brood-looks";
+import type { CampaignSignals } from "./campaign";
+import { campaignStatusIcon } from "./campaign-icons";
+import { drawCreature, parseColour } from "./campaign-creatures";
+import { campaignLooks } from "./campaign-looks";
 
 /** Isometric canvas dimensions in CSS pixels. A tile is a 2:1 diamond. */
 const TILE_WIDTH = 64;
@@ -374,7 +374,7 @@ function interpolateActors(previous: GameSnapshot | null, latest: GameSnapshot, 
 
 /** Draw terrain and actors from coherent views. Blend positions using alpha in [0, 1]. */
 export function drawWorld(ctx: CanvasRenderingContext2D, views: readonly GameSnapshot[], alpha: number,
-                          frameSignals?: BroodSignals): void {
+                          frameSignals?: CampaignSignals, focused: readonly number[] = []): void {
   const canvas = ctx.canvas;
   const windowRef = canvas.ownerDocument?.defaultView ?? null;
   const dpr = Math.min(windowRef?.devicePixelRatio || 1, MAX_DEVICE_PIXEL_RATIO);
@@ -389,7 +389,7 @@ export function drawWorld(ctx: CanvasRenderingContext2D, views: readonly GameSna
     drawMessage(ctx, width, height, "Waiting for the engine…");
     return;
   }
-  const signals = frameSignals ?? (latest.brood && "statuses" in latest.brood ? latest.brood : undefined);
+  const signals = frameSignals ?? (latest.campaign && "statuses" in latest.campaign ? latest.campaign : undefined);
   const floor = latest.floor;
   if (!floor) {
     // The screen overlay explains the selection and end phases; the canvas stays empty.
@@ -412,7 +412,11 @@ export function drawWorld(ctx: CanvasRenderingContext2D, views: readonly GameSna
 
   const player = playerOf(latest);
   // Without a player entity the camera centres on the middle of the published floor.
-  const focus = player
+  const highlighted = actors.filter(actor => focused.includes(actor.id));
+  const focus = highlighted.length
+    ? { x: highlighted.reduce((sum, actor) => sum + actor.x, 0) / highlighted.length,
+        y: highlighted.reduce((sum, actor) => sum + actor.y, 0) / highlighted.length }
+    : player
     ? { x: player.x, y: player.y }
     : { x: (floor.rows[0].length - 1) / 2, y: (floor.rows.length - 1) / 2 };
   const camera = updateCamera(canvas, latest.floorId, tileCenter(focus.x, focus.y), cells, width, height);
@@ -443,8 +447,8 @@ export function drawWorld(ctx: CanvasRenderingContext2D, views: readonly GameSna
     }
   }
 
-  if (latest.brood && "rewardNear" in latest.brood && latest.brood.rewards.length > 0) {
-    const reward = tileCenter(latest.brood.rewardX, latest.brood.rewardY);
+  if (latest.campaign && "rewardNear" in latest.campaign && latest.campaign.rewards.length > 0) {
+    const reward = tileCenter(latest.campaign.rewardX, latest.campaign.rewardY);
     drawLoot(ctx, { x: reward.x + offset.x, y: reward.y + offset.y }, "rare");
   }
   const standing: Standing[] = [];
@@ -468,10 +472,10 @@ export function drawWorld(ctx: CanvasRenderingContext2D, views: readonly GameSna
     }
   }
 
-  if (latest.brood && "portal" in latest.brood && latest.brood.portal) {
-    const portal = tileCenter(latest.brood.portal.x, latest.brood.portal.y);
+  if (latest.campaign && "portal" in latest.campaign && latest.campaign.portal) {
+    const portal = tileCenter(latest.campaign.portal.x, latest.campaign.portal.y);
     if (visible(portal)) standing.push({
-      depth: latest.brood.portal.x + latest.brood.portal.y + 0.4,
+      depth: latest.campaign.portal.x + latest.campaign.portal.y + 0.4,
       order: 1, id: 0,
       paint: () => {
         const x = portal.x + offset.x, y = portal.y + offset.y - 13;
@@ -512,10 +516,10 @@ export function drawWorld(ctx: CanvasRenderingContext2D, views: readonly GameSna
       order: 2,
       id: actor.id,
       paint: () => {
-        const art = signals ? broodLooks[actor.definition] : undefined;
+        const art = signals ? campaignLooks[actor.definition] : undefined;
         const form = signals?.forms.find(candidate => candidate.actor === actor.id);
-        const artName = form?.name === "shell open" ? "brood-open" :
-          form?.name === "shell shut" ? "brood-shut" : art?.[0];
+        const artName = form?.name === "shell open" ? "matriarch-open" :
+          form?.name === "shell shut" ? "matriarch-shut" : art?.[0];
         let drawn = false;
         if (art && artName) {
           ctx.save();
@@ -553,7 +557,7 @@ export function drawWorld(ctx: CanvasRenderingContext2D, views: readonly GameSna
         }
         let x = center.x - effects.size * 8 / 2;
         for (const [name, status] of effects) {
-          const icon = broodStatusIcon(name);
+          const icon = campaignStatusIcon(name);
           ctx.save();
           ctx.fillStyle = status.color;
           if (icon) {
@@ -599,6 +603,13 @@ export function drawWorld(ctx: CanvasRenderingContext2D, views: readonly GameSna
   // Depth order with stable tie-breaks keeps nearby actors and walls readable.
   standing.sort((a, b) => a.depth - b.depth || a.order - b.order || a.id - b.id);
   for (const entry of standing) entry.paint();
+  for (const actor of highlighted) {
+    const at = tileCenter(actor.x, actor.y);
+    diamondPath(ctx, { x: at.x + offset.x, y: at.y + offset.y }, TILE_WIDTH, TILE_HEIGHT);
+    ctx.strokeStyle = "#ffda8b";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
   for (const strike of signals?.strikes ?? []) {
     const from = tileCenter(strike.x, strike.y);
     const to = tileCenter(strike.x + strike.dx, strike.y + strike.dy);

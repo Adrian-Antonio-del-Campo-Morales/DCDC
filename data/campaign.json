@@ -281,11 +281,11 @@
       "damageMin": 7, "damageMax": 10, "reach": 400, "arcDegrees": 15, "windupTicks": 50, "recoverTicks": 64, "experience": 55
     },
     {
-      "id": "brood-mother", "name": "Brood Mother", "health": 1000, "radius": 75, "speed": 140, "look": "brood", "color": "#7a3f5c",
+      "id": "nest-matriarch", "name": "The Matriarch", "health": 1000, "radius": 75, "speed": 140, "look": "matriarch", "color": "#7a3f5c",
       "damageMin": 17, "damageMax": 23, "reach": 165, "windupTicks": 50, "recoverTicks": 52, "experience": 0,
       "forms": [
-        { "name": "shell shut", "ticks": 660, "speed": 125, "armor": 8, "grounded": 50, "immune": ["bleeding"], "look": "brood-shut" },
-        { "name": "shell open", "ticks": 540, "speed": 205, "damageMin": 12, "damageMax": 17, "windupTicks": 38, "recoverTicks": 42, "arcDegrees": 90, "immune": ["poison", "frozen"], "look": "brood-open" }
+        { "name": "shell shut", "ticks": 660, "speed": 125, "armor": 8, "grounded": 50, "immune": ["bleeding"], "look": "matriarch-shut" },
+        { "name": "shell open", "ticks": 540, "speed": 205, "damageMin": 12, "damageMax": 17, "windupTicks": 38, "recoverTicks": 42, "arcDegrees": 90, "immune": ["poison", "frozen"], "look": "matriarch-open" }
       ]
     }
   ],
@@ -317,9 +317,9 @@
     { "id": "siege", "name": "Siege", "strength": 120, "size": 15, "pillars": 6, "waves": [{ "enemy": "shellback", "count": 3 }, { "enemy": "spitter", "count": 5 }] },
     { "id": "ogre-den", "name": "Ogre den", "strength": 180, "size": 14, "pillars": 4, "waves": [{ "enemy": "ogre", "count": 2 }, { "enemy": "rat", "count": 8, "group": 8, "atTick": 480 }] },
     {
-      "id": "brood-chamber", "name": "Brood chamber", "strength": 210, "size": 17, "pillars": 4, "boss": true,
+      "id": "matriarch-chamber", "name": "Matriarch's Chamber", "strength": 210, "size": 17, "pillars": 4, "boss": true,
       "waves": [
-        { "enemy": "brood-mother", "count": 1 }, { "enemy": "rat", "count": 5, "group": 5, "atTick": 840 }, { "enemy": "stinger", "count": 3, "group": 3, "atTick": 1740 },
+        { "enemy": "nest-matriarch", "count": 1 }, { "enemy": "rat", "count": 5, "group": 5, "atTick": 840 }, { "enemy": "stinger", "count": 3, "group": 3, "atTick": 1740 },
         { "enemy": "rat", "count": 6, "group": 6, "atTick": 2640 }, { "enemy": "stinger", "count": 4, "group": 4, "atTick": 3540 }, { "enemy": "rat", "count": 7, "group": 7, "atTick": 4440 },
         { "enemy": "stinger", "count": 5, "group": 5, "atTick": 5340 }, { "enemy": "rat", "count": 8, "group": 8, "atTick": 6240 }, { "enemy": "rat", "count": 8, "group": 8, "atTick": 7140 }
       ]
@@ -327,13 +327,13 @@
   ],
 
   "exploration": {
-    "name": "The Brood Warren",
+    "name": "DCDC",
     "floors": [
       { "name": "The Burrows", "rooms": 8, "treasures": 2, "loot": 2, "encounters": ["rat-nest", "goblin-patrol", "toad-pond", "shell-yard"] },
       { "name": "The Sunken Halls", "rooms": 9, "treasures": 2, "loot": 2, "encounters": ["bone-hall", "mite-nest", "stinger-hive", "spitter-gallery", "crossroads"] },
-      { "name": "The Brood", "rooms": 9, "treasures": 2, "loot": 2, "encounters": ["great-nest", "ossuary", "deep-bog", "siege", "ogre-den"] }
+      { "name": "The Deep", "rooms": 9, "treasures": 2, "loot": 2, "encounters": ["great-nest", "ossuary", "deep-bog", "siege", "ogre-den"] }
     ],
-    "boss": "brood-chamber",
+    "boss": "matriarch-chamber",
     "restPercent": 60,
     "breatherPercent": 10,
     "startPoints": 1,

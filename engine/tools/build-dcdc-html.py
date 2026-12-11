@@ -1,4 +1,4 @@
-"""Build the Brood Warren DCDC campaign as a single offline HTML file.
+"""Build the DCDC campaign as a single offline HTML file.
 
 Requires an activated Emscripten SDK, the production Vite build, and nlohmann/json.
 """
@@ -16,11 +16,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", default="em++")
     parser.add_argument("--include", required=True, help="directory containing nlohmann/json.hpp")
-    parser.add_argument("--output", default="build/dcdc-brood.html")
+    parser.add_argument("--output", default="build/dcdc.html")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as work:
         module = Path(work) / "dcdc.js"
-        sources = ("brood", "brood_recording", "brood_study", "combat", "content", "dungeon",
+        sources = ("campaign", "campaign_recording", "campaign_study", "combat", "content", "dungeon",
                    "effects", "enemies", "equipment", "movement", "projectiles", "run",
                    "simulation", "world", "connection", "browser_host")
         subprocess.run(
@@ -30,7 +30,7 @@ def main():
              "-sENVIRONMENT=worker", "-sALLOW_MEMORY_GROWTH=1",
              '-sEXPORTED_RUNTIME_METHODS=["cwrap"]', "--no-entry",
              "--embed-file", "data/catalogue.json@data/catalogue.json",
-             "--embed-file", "data/brood-warren.json@data/brood-warren.json", "-o", str(module)],
+             "--embed-file", "data/campaign.json@data/campaign.json", "-o", str(module)],
             cwd=ROOT, check=True,
         )
         worker = module.read_text(encoding="utf-8") + r"""
@@ -58,9 +58,7 @@ createDcdc().then((module) => {
     html = (dist / "index.html").read_text(encoding="utf-8")
     def inline_script(match):
         app = (dist / match[1].lstrip("/")).read_text(encoding="utf-8")
-        legacy = (dist / "brood-warren/legacy.html").read_text(encoding="utf-8")
         prelude = """
-globalThis.DcdcLegacyHtml = %s;
 const source = %s;
 class EmbeddedSocket extends EventTarget {
   static OPEN = 1;
@@ -88,7 +86,7 @@ class EmbeddedSocket extends EventTarget {
   }
 }
 globalThis.WebSocket = EmbeddedSocket;
-""" % (json.dumps(legacy), json.dumps(worker))
+""" % json.dumps(worker)
         return "<script type='module'>" + (prelude + app).replace("</script", "<\\/script") + "</script>"
     html = re.sub(r'<script type="module"[^>]+src="([^"]+)"[^>]*></script>', inline_script, html)
     html = re.sub(r'<link rel="stylesheet"[^>]+href="([^"]+)"[^>]*>',

@@ -90,7 +90,7 @@ Run from `frontend/`:
 | `npm ci` | Install the toolchain and test dependencies. |
 | `npm run dev` | Serve the client on <http://127.0.0.1:5173>. |
 | `npm run host:demo` | Scripted stand-in host on `ws://127.0.0.1:8765/` for playing in a browser. |
-| `npm run host:native` | Real engine host from `build/host-agent/`, with the MSYS2 runtime on `PATH`. Arguments after `--` go to `dcdc_host`, e.g. `-- --scenario expedition --seed 8`. |
+| `npm run host:native` | Runs the DCDC campaign using the engine host from `build/host-agent/`, with the MSYS2 runtime on `PATH`. Arguments after `--` go to `dcdc_host`. |
 | `npm run typecheck` | TypeScript in strict mode, no emit. |
 | `npm run build` | Type-check, then produce the static bundle in `dist/`. |
 | `npm test` | Playwright suite; starts a Vite dev server and a scripted WebSocket peer. |
@@ -261,16 +261,16 @@ is also the path the v1 fallback takes.
 publishes. It never starts a peer, so nothing is scripted or assumed about positions beyond
 the frozen fixture floor.
 
-Start the engine in one terminal with `npm run host:native`, which runs
+Start the engine in one terminal with `npm run host:native -- --scenario fixture`, which runs
 `build/host-agent/dcdc_host.exe` from the repository root with `C:/msys64/mingw64/bin` on
 `PATH`, so `libwebsockets.dll` resolves:
 
 ```sh
-npm run host:native                                  # fixture floor, seed 1, port 8765
+npm run host:native -- --scenario fixture             # fixture floor, seed 1, port 8765
 npm run host:native -- --scenario expedition --seed 8
 ```
 
-With no arguments it starts the fixture floor this route expects. Then run `npm run test:native`
+With `--scenario fixture` it starts the floor this route expects. Then run `npm run test:native`
 in another terminal. The route selects a character and plays, so the host keeps that run: stop
 it with `Ctrl+C` and start it again before every rerun, or the route fails at the selection
 precondition.
