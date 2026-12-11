@@ -20,6 +20,80 @@ To keep permanent progression, append `--profile <path>` to the host command; th
 
 On floor one, Wanderer can collect the rare `duelist_coat`. Walk onto the marked tile and press **G** or use **Pick up**. The coat replaces any equipped body armor and carries across floors.
 
+## The Brood Warren campaign
+
+The Brood Warren campaign runs on the same DCDC tile simulation and local host. Build the host
+as above, then start the campaign and frontend from separate terminals:
+
+```powershell
+npm --prefix frontend run host:brood
+npm --prefix frontend run dev
+```
+
+Open <http://127.0.0.1:5173/>. Choose Expedition for the three-floor campaign with branching
+rooms and a floor map. For practice, select any of the 22 encounters and use the character's
+preset or configure weapons, armour and skills. The expedition starts with the character's
+weapons and a skill point. Hold the left mouse button to attack in a cardinal direction,
+or use the keyboard. Right-click switches weapons after the current attack recovers.
+
+Clear a room to open its doors. Approach the marked reward tile to take a reward. In safe
+rooms, use Equipment to inspect effective stats, preview a change, equip, replace or remove
+an item. Pause freezes the simulation. End expedition and review records the fight in progress
+and opens the room history. Campaign victories support the optional native SQLite profile.
+
+The lab replays the selected room using its recorded inputs. Try a custom build, remove a
+piece, test replacements in its slot, restore the original build at journal event ticks or
+reroll combat luck. Pin one recording and open a second file to compare their boards, health
+and event ancestry. Use the combat analysis selector to inspect damage, mitigation, recovery,
+attacks, statuses, actors or time intervals. The boards show samples every 12 ticks and on
+events. A variant can end early or still be fighting when the inputs end.
+
+Use **Prepare recording** and **Download recording** to export a `.dcdc-fight` file. **Open
+recording** reconstructs the original fight from the beginning of its run and verifies the
+result and a rolling checksum computed from the state at every tick. New recordings embed
+the BW catalogue definitions, seed and profile damage used by the run. The limit is 2 MiB
+per file, five minutes per recorded fight and 240,000 ticks of expedition history. Original
+BW `.fight` and `.exploration` files open in the bundled BW WebAssembly viewer under their
+original rules.
+
+**Study builds** plays the selected practice encounter, or the most recently recorded room,
+with all five presets on the same eight seeds. Advanced studies accept 1–64 seeds for portal
+groups, rooms with floor-level gear, character × build, ablation across encounters and complete
+expeditions. The tables report wins, remaining health, damage, healing, time and expedition
+progress. The scripted player dodges telegraphed attacks, chooses routes and collects loot.
+An unfinished fight counts as a loss at 9,000 ticks, or 72,000 for an expedition.
+
+`data/brood-warren.json` holds the imported definitions. Reach, cadence and damage are adapted
+to the DCDC tile rules. Regular v1 fixtures and the ordinary DCDC expedition still use
+`data/catalogue.json`. Focused native coverage is available with
+`ctest --test-dir build/host-agent -R dcdc_brood_tests --output-on-failure` after building that target.
+
+### Native lab and offline build
+
+Build the `dcdc_brood` target alongside the host. Invoke the executable in your build
+directory with these commands.
+
+| Commands | Result |
+| --- | --- |
+| `validate`, `catalogue`, `effects`, `encounters` | Validate or inspect the bundled catalogue. Pass an alternate file to inspect it. |
+| `set <file> <pointer> <json> <output>` | Validate a JSON Pointer edit and write a new catalogue. |
+| `sample <encounter-or-expedition> <character> <seed> <file>` | Generate a verified-format recording with the study controller. |
+| `corpus <new directory> <character> <seed>` | Generate every encounter and an index for a shared character and seed. |
+| `check <file>`, `rooms <file>`, `trace <file> [room index]` | Verify a file, list its visited rooms or inspect one journal. |
+| `compare <file> [change]`, `compare-files <first> <second>` | Run an alternative or compare two independently recorded fights. |
+| `study three-goblins`, `study expedition:4:`, `replay-study <file> luck` | Run balance studies or reroll a recorded fight. |
+
+With an activated Emscripten SDK and a directory containing `nlohmann/json.hpp`, build the
+single HTML file. On Windows, pass `--compiler <path to em++.exe>` if needed.
+
+```powershell
+npm --prefix frontend run build
+python engine/tools/build-brood-html.py --include <path-to-headers>
+```
+
+Open `build/dcdc-brood.html` directly. It embeds the DCDC simulation, content, interface and
+original BW viewer. The offline build uses manual recording import and export for history.
+
 ## Implementation and checks
 
 - [Engine](engine/CORE.md) covers simulation, procedural generation, and deterministic tests.
